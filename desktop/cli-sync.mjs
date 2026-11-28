@@ -1,5 +1,6 @@
 // Bootstrap the CLI before starting the sidecar (ADR 0052). Reuse existing copies; on first install let Bun resolve the
-// registry's default release. Compatibility is decided by the RPC handshake, not the package version.
+// registry's default release, except on Windows, where the newest formal GitHub Release picks the version and the registries
+// that have it (ADR 0053). Compatibility is decided by the RPC handshake, not the package version.
 import { spawn as defaultSpawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -9,6 +10,7 @@ import { BunInstallError, installBun } from "./bun-install.mjs";
 import { bunCandidates, cgsCandidates, withBunPath } from "./platform.mjs";
 import { runProcess } from "./run-process.mjs";
 import { createToolchain, ToolchainError } from "./toolchain/install.mjs";
+import { CliReleaseError, latestCliVersion, registriesWithCli } from "./cli-release.mjs";
 import { loadManifest } from "./toolchain/manifest.mjs";
 import { createRacer, proxyEnv, proxyUrlFromPac } from "./toolchain/network.mjs";
 
@@ -335,7 +337,8 @@ export function createCliSync({
           fs: fsOverride ? { ...fs, ...fsOverride } : fs,
         })
       : undefined);
-  const racer = createRacer({ fetch: fetchImpl ?? ((...args) => globalThis.fetch(...args)) });
+  const fetchFn = fetchImpl ?? ((...args) => globalThis.fetch(...args));
+  const racer = createRacer({ fetch: fetchFn });
 
   // While the toolchain is still being prepared, `ready` is held back: the sidecar must not start before the tools it needs exist.
   let gate;
@@ -475,17 +478,26 @@ export function createCliSync({
     }
     // Windows: the npm registry is raced, and the system proxy is handed to bun (ADR 0049 §2, §4). A registry the user configured for
     // the @cicori scope in bunfig.toml still wins over this default.
+    // ADR 0053: the version is the newest formal GitHub Release, and only registries that have it take part in the race.
     let installEnv = childEnv;
+    let spec = CLI_PACKAGE;
     if (toolchain) {
-      const registries = loadManifest({ env }).cgs.registries;
-      const order = await racer.order("cgs-registry", registries, (registry) => `${registry}/@cicori%2Fcgs/latest`);
-      const proxy = await proxyFor?.(order[0]);
-      installEnv = { ...childEnv, BUN_CONFIG_REGISTRY: order[0], ...proxyEnv(proxy) };
+      try {
+        const version = await latestCliVersion({ fetch: fetchFn });
+        const serving = await registriesWithCli({ racer, registries: loadManifest({ env }).cgs.registries, version });
+        const proxy = await proxyFor?.(serving[0]);
+        installEnv = { ...childEnv, BUN_CONFIG_REGISTRY: serving[0], ...proxyEnv(proxy) };
+        spec = `${CLI_PACKAGE}@${version}`;
+        progress(`newest release ${version}; installing from ${serving[0]}`);
+      } catch (error) {
+        if (error instanceof CliReleaseError) return fail(error.code, error.message, error.log);
+        throw error;
+      }
     }
     const result = await runProcess({
       spawn,
       command: bun,
-      args: ["add", "-g", CLI_PACKAGE],
+      args: ["add", "-g", spec],
       env: installEnv,
       platform,
       timeoutMs: INSTALL_TIMEOUT_MS,
@@ -493,7 +505,7 @@ export function createCliSync({
     });
     if (result.code !== 0) {
       const log = [result.stdout, result.stderr, result.error].filter(Boolean).join("\n");
-      return fail(result.timedOut ? "install_failed" : classifyInstallFailure(log), `${INSTALL_COMMAND} failed${result.timedOut ? " (timeout)" : ""}.`, log);
+      return fail(result.timedOut ? "install_failed" : classifyInstallFailure(log), `bun add -g ${spec} failed${result.timedOut ? " (timeout)" : ""}.`, log);
     }
     if (daemon.running) {
       progress("stopping the local service");

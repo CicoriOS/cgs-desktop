@@ -41,6 +41,8 @@ export const hostEn: Record<keyof typeof hostZh, string> = {
   "host.err.bun_missing": "bun is not installed",
   "host.err.bun_install_failed": "Installing bun failed",
   "host.err.install_failed": "Installing the CGS CLI failed",
+  "host.err.cli_version_unknown": "Could not find the newest CGS CLI release on GitHub",
+  "host.err.cli_version_unavailable": "The newest CGS CLI release is not on any npm registry yet",
   "host.err.offline": "No network to install the CGS CLI",
   "host.err.version_unreadable": "The cgs version cannot be read",
   "host.err.install_unverified": "The installed CLI could not be verified",

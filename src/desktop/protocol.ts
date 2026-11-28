@@ -9,6 +9,8 @@ export type HostLinkStatus = "connecting" | "ready" | "down" | "upgrade";
 export type CliSyncErrorCode =
   | "bun_missing"
   | "install_failed"
+  | "cli_version_unknown"
+  | "cli_version_unavailable"
   | "offline"
   | "bundle_missing"
   | "download_failed"

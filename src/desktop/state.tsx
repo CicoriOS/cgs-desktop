@@ -33,6 +33,8 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   bun_missing: "host.err.bun_missing",
   bun_install_failed: "host.err.bun_install_failed",
   install_failed: "host.err.install_failed",
+  cli_version_unknown: "host.err.cli_version_unknown",
+  cli_version_unavailable: "host.err.cli_version_unavailable",
   offline: "host.err.offline",
   version_unreadable: "host.err.version_unreadable",
   install_unverified: "host.err.install_unverified",

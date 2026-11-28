@@ -94,7 +94,7 @@
     "probe": "/pip/"
   },
   "cgs": {
-    "$comment": "bun add -g @cicori/cgs through an npm registry serving the default release.",
+    "$comment": "bun add -g @cicori/cgs@<newest formal cgscli GitHub Release> through the fastest registry that has that version (ADR 0053); a registry's own latest tag is not consulted.",
     "registries": [
       "https://registry.npmmirror.com",
       "https://mirrors.cloud.tencent.com/npm",

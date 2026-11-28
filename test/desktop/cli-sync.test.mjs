@@ -17,6 +17,7 @@ import {
   parseVersionOutput,
   planCliSync,
 } from "../../desktop/cli-sync.mjs";
+import { versionFromTag } from "../../desktop/cli-release.mjs";
 
 const dirs = [];
 function tempDir(prefix = "cgs-cli-sync-") {
@@ -317,4 +318,104 @@ test("a missing CLI is not installed if the user declines restarting an orphaned
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+// --- Windows first install: version from the newest GitHub Release, registries filtered by it (ADR 0053) ----------
+
+const RELEASE_API = "https://api.github.com/repos/CicoriOS/cgscli/releases/latest";
+const RELEASE_PAGE = "https://github.com/CicoriOS/cgscli/releases/latest";
+const REGISTRIES = ["https://registry.npmmirror.com", "https://mirrors.cloud.tencent.com/npm", "https://registry.npmjs.org"];
+
+/** A Response with the final URL a redirect would leave. */
+function reply(status, body = "", url = "") {
+  const response = new Response(body, { status });
+  Object.defineProperty(response, "url", { value: url });
+  return response;
+}
+
+/** `bun` that logs its arguments and the registry it was told to use, then installs a `cgs` of the requested version. */
+function installWinFake() {
+  const fake = fakeInstall({ version: undefined });
+  writeFileSync(
+    path.join(fake.bin, "bun"),
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then echo 1.4.4; exit 0; fi
+echo "$@ @ $BUN_CONFIG_REGISTRY" >> "$BUN_INSTALL/bun.log"
+version="\${3##*@}"
+printf '#!/bin/sh\\necho cgs/%s\\n' "$version" > "$BUN_INSTALL/bin/cgs"
+chmod +x "$BUN_INSTALL/bin/cgs"
+`,
+  );
+  chmodSync(path.join(fake.bin, "bun"), 0o755);
+  return fake;
+}
+
+const stubToolchain = { ensure: async () => ({}), components: () => [], subscribe: () => {} };
+const bunLog = (fake) => (existsSync(path.join(fake.root, "bun.log")) ? readFileSync(path.join(fake.root, "bun.log"), "utf8").trim() : undefined);
+
+/** Release `tag` on GitHub; `has` lists the registries that carry its package. Every other URL answers 404. */
+function world({ api = (tag) => reply(200, JSON.stringify({ tag_name: tag, draft: false, prerelease: false })), tag = "v19.2.1-cgs.5.5", has = REGISTRIES } = {}) {
+  const urls = [];
+  const version = tag.slice(1);
+  const fetch = async (url) => {
+    urls.push(url);
+    if (url === RELEASE_API) return api(tag);
+    if (url === RELEASE_PAGE) return reply(200, "", `https://github.com/CicoriOS/cgscli/releases/tag/${tag}`);
+    const registry = REGISTRIES.find((candidate) => url === `${candidate}/@cicori%2Fcgs/${version}`);
+    return registry && has.includes(registry) ? reply(200, "{}") : reply(404);
+  };
+  return { fetch, urls };
+}
+
+test("Windows: the newest release's version is installed, from a registry that has it even if its latest tag is stale", async () => {
+  const fake = installWinFake();
+  // npmmirror still has nothing newer than .5.3: it is not asked for `latest` and not allowed in the race.
+  const net = world({ has: [REGISTRIES[1], REGISTRIES[2]] });
+  const sync = createCliSync({ app, env: fake.env, home: fake.root, toolchain: stubToolchain, fetch: net.fetch });
+  const state = await sync.start();
+  expect(state).toMatchObject({ phase: "ready", version: "19.2.1-cgs.5.5" });
+  expect(bunLog(fake)).toBe(`add -g @cicori/cgs@19.2.1-cgs.5.5 @ ${REGISTRIES[1]}`);
+  expect(net.urls.some((url) => url.endsWith("/latest") && url.startsWith("https://registry."))).toBe(false);
+});
+
+test("Windows: no registry has the newest release: an error, and no older version is installed", async () => {
+  const fake = installWinFake();
+  const net = world({ has: [] });
+  const sync = createCliSync({ app, env: fake.env, home: fake.root, toolchain: stubToolchain, fetch: net.fetch });
+  const state = await sync.start();
+  expect(state).toMatchObject({ phase: "error", code: "cli_version_unavailable" });
+  expect(bunLog(fake)).toBeUndefined();
+});
+
+test("Windows: when the GitHub API refuses, the release page gives the same answer; a prerelease is never taken", async () => {
+  const limited = installWinFake();
+  const viaPage = world({ api: () => reply(403, "rate limited") });
+  const first = await createCliSync({ app, env: limited.env, home: limited.root, toolchain: stubToolchain, fetch: viaPage.fetch }).start();
+  expect(first).toMatchObject({ phase: "ready", version: "19.2.1-cgs.5.5" });
+
+  const pre = installWinFake();
+  const prerelease = world({ api: (tag) => reply(200, JSON.stringify({ tag_name: "v19.2.1-cgs.9", draft: false, prerelease: true })), tag: "v19.2.1-cgs.5.5" });
+  const second = await createCliSync({ app, env: pre.env, home: pre.root, toolchain: stubToolchain, fetch: prerelease.fetch }).start();
+  expect(second).toMatchObject({ phase: "ready", version: "19.2.1-cgs.5.5" });
+  expect(bunLog(pre)).toContain("@cicori/cgs@19.2.1-cgs.5.5");
+});
+
+test("Windows: the newest release cannot be determined: offline when GitHub is unreachable, otherwise cli_version_unknown; nothing is installed", async () => {
+  const offline = installWinFake();
+  const down = async () => {
+    throw new TypeError("fetch failed");
+  };
+  expect(await createCliSync({ app, env: offline.env, home: offline.root, toolchain: stubToolchain, fetch: down }).start()).toMatchObject({ phase: "error", code: "offline" });
+  expect(bunLog(offline)).toBeUndefined();
+
+  const odd = installWinFake();
+  const untagged = world({ api: () => reply(200, JSON.stringify({ tag_name: "nightly", draft: false, prerelease: false })), tag: "nightly" });
+  expect(await createCliSync({ app, env: odd.env, home: odd.root, toolchain: stubToolchain, fetch: untagged.fetch }).start()).toMatchObject({ phase: "error", code: "cli_version_unknown" });
+  expect(bunLog(odd)).toBeUndefined();
+});
+
+test("a release tag becomes an npm version only when it is a cgscli release number", () => {
+  expect(versionFromTag("v19.2.1-cgs.5.5")).toBe("19.2.1-cgs.5.5");
+  expect(versionFromTag("v19.2.1-cgs.6")).toBe("19.2.1-cgs.6");
+  for (const tag of ["19.2.1-cgs.5.5", "v19.2.1", "v19.2.1-cgs.05", "v19.2.1-cgs.5.0", "v19.2.1-cgs.5.2.1", "nightly", undefined]) expect(versionFromTag(tag)).toBeUndefined();
 });

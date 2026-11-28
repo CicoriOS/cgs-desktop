@@ -65,6 +65,14 @@ export function createRacer({ fetch, now = Date.now, ttlMs = DEFAULT_TTL_MS, tim
       cache.set(key, { at: now(), order });
       return [...order];
     },
+    /**
+     * Only the candidates whose `probeUrl` answered, fastest first; the others are left out, not ranked last. For a source that
+     * may not have the file at all (a mirror that has not synced a release yet). Not cached: the answer is about one file.
+     */
+    async available(candidates, probeUrl) {
+      const results = await Promise.all(candidates.map(async (candidate) => ({ candidate, ...(await probe(probeUrl(candidate))) })));
+      return results.filter((result) => result.ok).sort((a, b) => a.ms - b.ms).map((result) => result.candidate);
+    },
     /** A source failed a real download: the next race must not put it first again. */
     demote(key, candidate) {
       const cached = cache.get(key);

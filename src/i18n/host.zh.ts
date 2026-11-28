@@ -41,6 +41,8 @@ export const hostZh = {
   "host.err.bun_missing": "没有安装 bun",
   "host.err.bun_install_failed": "安装 bun 失败",
   "host.err.install_failed": "安装 CGS CLI 失败",
+  "host.err.cli_version_unknown": "无法从 GitHub 确认最新的 CGS CLI 版本",
+  "host.err.cli_version_unavailable": "最新的 CGS CLI 版本尚未同步到任何 npm 源",
   "host.err.offline": "无法联网安装 CGS CLI",
   "host.err.version_unreadable": "读不到 cgs 的版本",
   "host.err.install_unverified": "无法验证安装后的 CLI",
