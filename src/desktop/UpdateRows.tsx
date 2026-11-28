@@ -1,11 +1,11 @@
 // The desktop update control (ADR 0046 §6): only reachable once a release is known, so the settings screen never shows a
 // disabled row. Downloading and installing are explicit clicks; installing asks again if sessions are running (main).
 import { useState } from "react";
-import { useT } from "../../i18n";
-import { useUpdaterStatus } from "../../desktop/updater";
-import { desktop } from "../desktop";
+import { useT } from "../i18n";
+import { desktop } from "../ui/desktop";
+import { useUpdaterStatus } from "./updater";
 
-export function DesktopUpdateRows() {
+export default function DesktopUpdateRows() {
   const t = useT();
   const api = desktop?.updater;
   const status = useUpdaterStatus();

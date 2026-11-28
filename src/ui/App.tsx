@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SettingsApi } from "../core/settings";
 import { useT } from "../i18n";
 import { BtwPanel } from "./BtwPanel";
@@ -11,7 +11,7 @@ import { desktop } from "./desktop";
 import { FEATURES } from "./features";
 import { HistoryLoading } from "./HistoryLoading";
 import type { NativeProvider, PreviewSignIns } from "./provider-preview";
-import { baseName, cx, plainTitle } from "./format";
+import { cx } from "./format";
 import { RightPanel } from "./right/RightPanel";
 import { RpcDrawer } from "./RpcDrawer";
 import { RunStatus, RunWidgets } from "./RunStatus";
@@ -20,13 +20,15 @@ import { Sidebar } from "./Sidebar";
 import { SubagentWindow } from "./SubagentWindow";
 import { StatsPanel } from "./StatsPanel";
 import { Toast } from "./Toast";
-import { useShellOpenChild } from "../desktop/shell";
 import { Topbar } from "./Topbar";
 import { Transcript } from "./transcript/Transcript";
 import { isMobile } from "./viewport";
 import { WorkspaceDialog, WorkspacePicker } from "./WorkspaceDialog";
 
 const SUBAGENT_Z = 50;
+
+// What only the desktop app does (window title, notification clicks): its own module, never downloaded by the browser build.
+const DesktopEffects = lazy(() => import("../desktop/effects"));
 
 export function App({ profileUrl, settingsApi }: { profileUrl?: string; settingsApi?: SettingsApi }) {
   const t = useT();
@@ -47,24 +49,15 @@ export function App({ profileUrl, settingsApi }: { profileUrl?: string; settings
   const settingsOpener = useRef<HTMLElement>(null);
   const readOnly = useReadOnly();
   const session = useClientState((s) => s.sessionFile);
-  const desktopTitle = useClientState((s) => {
-    if (!desktop) return "";
-    const workspace = s.workspaces.find((w) => w.cwd === s.activeCwd);
-    const saved = s.sessionFile && workspace?.sessions.find((row) => row.path === s.sessionFile);
-    const child = s.children.find((row) => row.id === s.childId);
-    const title = plainTitle((saved && saved.title) || child?.title || "");
-    return title || (s.activeCwd ? baseName(s.activeCwd.replaceAll("\\", "/")) : "");
-  });
   const [subagents, setSubagents] = useState<string[]>([]); // open subagent windows, the last one on top
   const openSubagent = (id: string) => setSubagents((l) => [...l.filter((x) => x !== id), id]);
   const focusSubagent = (id: string) => setSubagents((l) => (l.at(-1) === id ? l : [...l.filter((x) => x !== id), id]));
 
   useFileDrop();
-  useShellOpenChild();
 
   useEffect(() => {
-    document.title = desktop ? (desktopTitle ? `CGS Desktop - ${desktopTitle}` : "CGS Desktop") : t("app.title");
-  }, [t, desktopTitle]);
+    if (!desktop) document.title = t("app.title");
+  }, [t]);
 
   const openSettings = () => {
     settingsOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -126,6 +119,11 @@ export function App({ profileUrl, settingsApi }: { profileUrl?: string; settings
       </div>
       {settings && <SettingsPage profileUrl={profileUrl} api={settingsApi} onClose={() => setSettings(false)} previewSignIns={previewSignIns} onPreviewSignIn={signInPreview} />}
       <Toast />
+      {desktop && (
+        <Suspense fallback={null}>
+          <DesktopEffects />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { CHILD_RETRY_MS, RelayMux, type MuxMessage } from "../src/connect/mux";
+import { splitFrame } from "@cgs/wire";
 
 afterEach(() => vi.useRealTimers());
 
@@ -232,4 +233,40 @@ test("pinning goes to the device as a desktop-only call, and a remote mux has no
   expect(req).toEqual({ type: "req", id: req.id, path: "/api/workspace/pin", body: { cwd: "/w/a", pinned: true } });
   mux.receive({ type: "res", id: req.id, status: 200, body: { cwd: "/w/a", pinned: true } });
   await expect(pinned).resolves.toBeUndefined();
+});
+
+test("a history too long for one wire message arrives as chunks and reaches the client as one frame", () => {
+  const { mux } = harness();
+  const t = mux.transport("a");
+  const frames: string[] = [];
+  t.onFrame((f) => frames.push(f));
+  mux.receive({ type: "ready", cid: "a" });
+  const history = JSON.stringify({ type: "response", id: "1", success: true, data: { entries: Array.from({ length: 60_000 }, (_, i) => ({ id: String(i), text: `entry "${i}" é 漢` })) } });
+  const lines = splitFrame(history);
+  expect(lines.length).toBeGreaterThan(1);
+  for (const text of lines.slice(0, -1)) mux.receive({ type: "frame", cid: "a", text });
+  expect(frames).toEqual([]);
+  mux.receive({ type: "frame", cid: "a", text: lines.at(-1)! });
+  expect(frames).toEqual([history]);
+  mux.receive({ type: "frame", cid: "a", text: '{"type":"agent_start"}' });
+  expect(frames.at(-1)).toBe('{"type":"agent_start"}');
+});
+
+test("a broken chunk sequence closes the stream on the device and attaches it again", () => {
+  vi.useFakeTimers();
+  const { mux, sent } = harness();
+  const t = mux.transport("a");
+  const frames: string[] = [];
+  t.onFrame((f) => frames.push(f));
+  mux.receive({ type: "ready", cid: "a" });
+  const lines = splitFrame("x".repeat(3 * 1024 * 1024));
+  mux.receive({ type: "frame", cid: "a", text: lines[0]! });
+  mux.receive({ type: "frame", cid: "a", text: lines[2]! }); // chunk 1 never came
+  expect(frames).toEqual([]);
+  expect(sent.at(-1)).toEqual({ type: "close", cid: "a" });
+  vi.advanceTimersByTime(CHILD_RETRY_MS);
+  expect(sent.at(-1)).toEqual({ type: "open", cid: "a", path: "/ws" });
+  mux.receive({ type: "ready", cid: "a" });
+  mux.receive({ type: "frame", cid: "a", text: '{"type":"agent_start"}' });
+  expect(frames).toEqual(['{"type":"agent_start"}']);
 });

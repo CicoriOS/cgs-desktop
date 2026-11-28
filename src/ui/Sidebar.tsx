@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { AccountFooter } from "./AccountFooter";
 import { desktop } from "./desktop";
@@ -9,6 +9,9 @@ import { ChevronIcon, EditIcon, FolderIcon, FolderPlusIcon, DeviceIcon, PinIcon 
 import { Ring } from "./ring";
 import type { PreviewSignIns } from "./provider-preview";
 import { useT } from "../i18n";
+
+// The desktop app has its own footer with the signed-in user; the browser build never downloads it.
+const DesktopAccountFooter = lazy(() => import("../desktop/AccountFooter"));
 
 const REFRESH_AGE_MS = 30_000;
 
@@ -179,7 +182,13 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, previewSig
         </div>
       )}
       {menu && <WorkspaceMenu {...menu} onClose={() => setMenu(undefined)} />}
-      <AccountFooter now={now} onOpenSettings={onOpenSettings} previewSignIns={previewSignIns} />
+      {desktop ? (
+        <Suspense fallback={null}>
+          <DesktopAccountFooter now={now} onOpenSettings={onOpenSettings} previewSignIns={previewSignIns} />
+        </Suspense>
+      ) : (
+        <AccountFooter now={now} onOpenSettings={onOpenSettings} previewSignIns={previewSignIns} />
+      )}
       {desktop && <div className="drop-hint">{t("side.dropHint")}</div>}
     </aside>
   );

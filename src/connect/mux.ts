@@ -20,6 +20,7 @@
 // - A device-initiated close reports "closed" and reopens after CHILD_RETRY_MS, except for code 4004 (unknown child).
 //   The mux stops reconnecting when the transport is closed, replaced, or the mux is disconnected.
 
+import { FrameAssembler } from "@cgs/wire";
 import { isReadOnlyFrame } from "../core/frames";
 import type { ChildStatus, HostApi, RpcTransport, Workspace } from "../core/types";
 
@@ -51,6 +52,8 @@ interface Stream {
   /** False once closed by the client, replaced by a newer transport for the same child, or the mux is disconnected. */
   live: boolean;
   cancelRetry?: () => void;
+  /** A frame the wire could not carry in one message (a long conversation's history) arrives as chunks; this puts them back together. */
+  assembler: FrameAssembler;
   readonly frames: Set<(frame: string) => void>;
   readonly statuses: Set<(status: Status) => void>;
   readonly transport: RpcTransport;
@@ -99,6 +102,7 @@ export class RelayMux {
       cid: childId,
       status: "connecting",
       live: true,
+      assembler: new FrameAssembler(),
       frames,
       statuses,
       transport: {
@@ -143,7 +147,17 @@ export class RelayMux {
       }
       case "frame": {
         const stream = this.#streams.get(message.cid);
-        if (stream) for (const cb of stream.frames) cb(message.text);
+        if (!stream) return;
+        let text: string | undefined;
+        try {
+          text = stream.assembler.push(message.text);
+        } catch {
+          // A broken chunk sequence cannot be repaired: end the stream on both sides and attach again for a fresh history.
+          this.#emit({ type: "close", cid: stream.cid });
+          this.#lost(stream);
+          return;
+        }
+        if (text !== undefined) for (const cb of stream.frames) cb(text);
         return;
       }
       case "close": {
@@ -209,6 +223,7 @@ export class RelayMux {
   }
 
   #connect(stream: Stream): void {
+    stream.assembler = new FrameAssembler();
     this.#setStatus(stream, "connecting");
     if (!this.#emit({ type: "open", cid: stream.cid, path: CHILD_PATH })) {
       // Deferred: the caller has not subscribed to status yet when `transport()` returns; a failed open retries like a lost one.

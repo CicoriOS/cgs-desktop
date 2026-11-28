@@ -2,7 +2,7 @@ import { ArrowLeft, ChevronLeft, ExternalLink, Search, UserRound } from "lucide-
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import type { SettingsApi } from "../../core/settings";
 import { useT } from "../../i18n";
-import { Avatar } from "../AccountFooter";
+import { Avatar } from "../Avatar";
 import { useActions, useClientState } from "../client-context";
 import { desktop } from "../desktop";
 import { cx } from "../format";
