@@ -212,7 +212,7 @@ function Screen({ phase, title, body, detail, log, progress, components, onRetry
     <div className="host-screen" data-host-state={phase}>
       <header className="host-titlebar">
         <span className="host-brand">CGS Desktop</span>
-        <WindowControls />
+        <WindowControls maximizable={false} />
       </header>
       <section className={`host-card host-${phase}`} role={phase === "error" ? "alert" : "status"} aria-live="polite">
         <h1 className="host-title">{title}</h1>
@@ -221,7 +221,12 @@ function Screen({ phase, title, body, detail, log, progress, components, onRetry
         {busy && !components?.length ? <div className="host-spinner" aria-hidden="true" /> : null}
         {components?.length ? <ComponentList components={components} /> : null}
         {progress?.length ? (
-          <pre className="host-progress">{progress.join("\n")}</pre>
+          components?.length ? (
+            // Next to the component list the full bun output is noise: the newest line is enough to show it is still working.
+            <p className="host-progress-line">{progress.findLast((line) => line.trim()) ?? ""}</p>
+          ) : (
+            <pre className="host-progress">{progress.join("\n")}</pre>
+          )
         ) : null}
         {onRetry ? (
           <button type="button" className="host-retry" onClick={onRetry}>
@@ -247,15 +252,21 @@ function ComponentList({ components }: { components: ToolchainComponent[] }) {
   return (
     <ul className="host-components">
       {components.map((item) => {
-        const percent = item.total > 0 ? Math.min(100, Math.round((item.received / item.total) * 100)) : undefined;
+        const downloading = item.state === "downloading" && item.total > 0;
+        const stepped = item.state === "installing" && (item.steps ?? 0) > 0;
+        const percent = downloading ? Math.min(100, Math.round((item.received / item.total) * 100)) : stepped ? Math.min(100, Math.round(((item.step ?? 0) / (item.steps ?? 1)) * 100)) : undefined;
+        const text = downloading
+          ? `${mib(item.received)} / ${mib(item.total)} MB`
+          : stepped
+            ? `${item.detail ?? t("host.sync.tools.installing")} ${item.step}/${item.steps}`
+            : t(`host.sync.tools.${item.state}` as MessageKey);
+        const width = item.state === "done" ? "100%" : percent !== undefined ? `${percent}%` : "0%";
         return (
           <li key={item.id} className="host-component" data-state={item.state}>
             <span className="host-component-name">{item.label}</span>
-            <span className="host-component-state">
-              {item.state === "downloading" && item.total > 0 ? `${mib(item.received)} / ${mib(item.total)} MB` : t(`host.sync.tools.${item.state}` as MessageKey)}
-            </span>
+            <span className="host-component-state">{text}</span>
             <span className="host-component-bar" aria-hidden="true">
-              <span style={{ width: item.state === "done" ? "100%" : percent === undefined ? (item.state === "installing" ? "100%" : "0%") : `${percent}%` }} data-indeterminate={item.state === "installing" || undefined} />
+              <span style={{ width }} data-indeterminate={(item.state === "installing" && !stepped) || undefined} />
             </span>
           </li>
         );

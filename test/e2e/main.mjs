@@ -457,7 +457,7 @@ async function item2() {
     await typeInto("#ws-dialog input", repo);
     // The suggestion list is computed from the React state, so it is the proof the state (not just the DOM) moved before
     // Enter; it lists the directory itself once the typed path exists (`store.complete` only suggests directories).
-    await waitFor(async () => ((await page(`document.querySelector('#ws-dialog input')?.value`)) === repo && (await page(`document.querySelector('#ws-list')?.innerText`))?.includes(repo)), 10000, "dialog suggests the typed directory");
+    await waitFor(async () => ((await page(`document.querySelector('#ws-dialog input')?.value`)) === repo && (await page(`document.querySelector('#ws-list')?.innerText`))?.includes(repo.split("/").pop())), 10000, "dialog suggests the typed directory");
     await press("#ws-dialog input", "Enter");
     await waitPage(`document.querySelector('#ws-dialog') === null`, 15000, "dialog closed");
     try {

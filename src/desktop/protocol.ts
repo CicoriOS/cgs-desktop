@@ -29,9 +29,14 @@ export interface ToolchainComponent {
   id: "chromium" | "git" | "python" | "llvm" | "rust" | "lsp";
   label: string;
   state: "pending" | "downloading" | "installing" | "done" | "failed";
-  /** Bytes received and expected while `downloading`; 0 when unknown. */
+  /** Bytes received and expected while `downloading`; 0 when unknown. Never reused for anything else. */
   received: number;
   total: number;
+  /** Steps done and expected while `installing`, for an installer that reports them (rustup); absent otherwise. */
+  step?: number;
+  steps?: number;
+  /** What the install is working on right now (a Rust component's name), while `installing`. */
+  detail?: string;
 }
 
 export interface CliSyncState {

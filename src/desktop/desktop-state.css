@@ -120,6 +120,14 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+.host-progress-line {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font: 11.5px/1.5 var(--mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .host-retry {
   margin-top: 16px;
   padding: 7px 16px;
@@ -171,6 +179,12 @@
   background: var(--accent);
   transition: width 0.3s ease;
 }
+/* No position to report (unpacking, rustup bootstrap): a bar that keeps moving shows the work has not stopped. */
 .host-component-bar > span[data-indeterminate] {
-  opacity: 0.5;
+  width: 35% !important;
+  animation: host-indeterminate 1.2s ease-in-out infinite alternate;
+}
+@keyframes host-indeterminate {
+  from { transform: translateX(0); }
+  to { transform: translateX(185%); }
 }

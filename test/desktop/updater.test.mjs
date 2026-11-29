@@ -59,6 +59,9 @@ test("electron-updater events become the renderer phases", () => {
   expect(reduceStatus(idle, "update-not-available")).toEqual({ phase: "idle" });
   expect(reduceStatus({ phase: "downloaded", version: "0.4.0", percent: 100 }, "error", new Error("late"))).toMatchObject({ phase: "downloaded" });
   expect(reduceStatus(idle, "error", new Error("offline"))).toEqual({ phase: "error", error: "offline" });
+  const feed = new Error("Cannot parse releases feed: Error: Unable to find latest version on GitHub (https://github.com/x/releases/latest), please ensure a production release exists: Error: net::ERR_CONNECTION_TIMED_OUT\n    at newError\nXML: <?xml");
+  expect(reduceStatus(idle, "error", feed)).toEqual({ phase: "error", error: "net::ERR_CONNECTION_TIMED_OUT" });
+  expect(reduceStatus(idle, "error", new Error(`${"x".repeat(300)}\nsecond line`)).error).toHaveLength(120);
 });
 
 test("a development run checks without a network or a download", async () => {

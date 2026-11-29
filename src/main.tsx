@@ -9,6 +9,8 @@ import { getLocale } from "./i18n";
 import { App } from "./ui/App";
 import { ClientProvider } from "./ui/client-context";
 import { desktop } from "./ui/desktop";
+// Applies the stored or system theme to the page at load; the Settings screen is a lazy chunk and cannot be what does it.
+import "./ui/theme";
 import "./ui/styles/base.css";
 import "./ui/styles/chat.css";
 import "./ui/styles/dock.css";

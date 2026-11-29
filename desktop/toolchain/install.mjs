@@ -197,11 +197,21 @@ export function createToolchain({
       if (isDone("rust", token) && io.existsSync(rustup)) return;
       const server = await rustServer(spec);
       const init = await fetchFile("rust", "rustup", { ...spec.rustup, sources: spec.rustup.sources });
-      set("rust", { state: "installing", received: 0, total: 0 });
+      set("rust", { state: "installing", received: 0, total: 0, step: 0, steps: 0, detail: undefined });
       const rustEnv = await childEnv({ RUSTUP_HOME: path.join(root, "rustup"), CARGO_HOME: path.join(root, "cargo"), RUSTUP_DIST_SERVER: server });
       // rustup-init only exists for the gnu host; it installs rustup itself, then the real toolchain is installed for the gnullvm host.
       const bootstrap = await runProcess({ spawn, command: init, args: ["-y", "--no-modify-path", "--default-host", spec.bootstrapHost, "--default-toolchain", "none", "--profile", spec.profile], env: rustEnv, timeoutMs: INSTALL_TIMEOUT_MS, onLine: note });
       const tooling = `${spec.toolchain}-${spec.host}`;
+      // rustup names every component it downloads and installs; counting those lines gives the bar its position (two steps per component).
+      const steps = new Set(["rustc", "cargo", "rust-std", ...spec.components]).size * 2;
+      let seen = 0;
+      const track = (line) => {
+        note(line);
+        const step = /info: (?:downloading|installing) component '([^']+)'/.exec(line);
+        if (!step) return;
+        seen = Math.min(seen + 1, steps);
+        set("rust", { step: seen, steps, detail: step[1] });
+      };
       const result =
         bootstrap.code === 0
           ? await runProcess({
@@ -210,7 +220,7 @@ export function createToolchain({
               args: ["toolchain", "install", tooling, "--profile", spec.profile, ...spec.components.flatMap((name) => ["-c", name]), "--no-self-update"],
               env: rustEnv,
               timeoutMs: INSTALL_TIMEOUT_MS,
-              onLine: note,
+              onLine: track,
             })
           : bootstrap;
       const installed = result.code === 0 ? await runProcess({ spawn, command: rustup, args: ["default", tooling], env: rustEnv, timeoutMs: 120_000, onLine: note }) : result;
@@ -246,7 +256,7 @@ export function createToolchain({
 
   /** The first Rust dist server that answers with the pinned channel manifest (rustup re-reads it from the same server). */
   async function rustServer(spec) {
-    const order = await racer.order("rust-dist", spec.distServers, (server) => `${server}${spec.probe}`);
+    const order = await racer.order("rust-dist", spec.distServers, (server) => `${server}${spec.bulk}`);
     const mismatched = [];
     for (const server of order) {
       try {

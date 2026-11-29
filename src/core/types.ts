@@ -242,6 +242,8 @@ export interface ClientState {
   workspaces: Workspace[];
   /** The host has answered with its workspace list at least once; before that "no workspaces" is only "not known yet". */
   workspacesLoaded: boolean;
+  /** The home directory the user tried to add as a workspace, waiting for the choice between working in it and a temporary project. */
+  homeChoice?: string;
   children: ChildStatus[];
   btw: BtwRecord[];
   /** Questions waiting for an answer, oldest first; the UI shows the first. */
@@ -296,8 +298,10 @@ export interface Actions {
   compact(mode: CompactMode): Promise<void>;
   newSession(cwd?: string): Promise<void>;
   openSession(path: string, cwd: string): Promise<void>;
-  /** Registers a (possibly new) directory as a workspace and opens a new session in it. */
+  /** Registers a (possibly new) directory as a workspace and opens a new session in it. The device's home directory asks first (`homeChoice`). */
   addWorkspace(cwd: string): Promise<void>;
+  /** Answers the question `homeChoice` raised; `cancel` adds nothing. */
+  chooseHome(choice: HomeChoice | "cancel"): Promise<void>;
   /** Takes the workspace off the sidebar; its conversations stay on disk and return when the directory is added again. Does nothing on a host that cannot (everything but CGS Desktop). */
   removeWorkspace(cwd: string): Promise<void>;
   /** Pins or unpins a workspace on the device. Does nothing on a host that cannot (everything but CGS Desktop). */
@@ -382,12 +386,20 @@ export interface Controller {
   mine?: boolean;
 }
 
+/** What to do with the home directory when it is added as a workspace. */
+export type HomeChoice = "work" | "temp";
+
 /** What the host provides beyond omp (session files, workspaces, process ownership). */
 export interface HostApi {
   info(): Promise<{ cwd: string; device?: string }>;
   sessions(): Promise<Workspace[]>;
   complete(typed: string): Promise<{ exists: boolean; entries: string[] }>;
-  addWorkspace(cwd: string): Promise<void>;
+  /**
+   * Registers a directory as a workspace. Adding the device's home directory the first time is refused with the error
+   * `home_choice_required`: omp would move such a session to a temporary folder, so the user decides, and `home` carries the answer
+   * (`work`: stay in the home directory; `temp`: a new temporary project, whose directory comes back as `cwd`).
+   */
+  addWorkspace(cwd: string, home?: HomeChoice): Promise<{ cwd: string }>;
   /**
    * Takes a workspace off the list without deleting its conversations; adding the directory again brings them back. Only the
    * desktop host offers it (the workspace list belongs to the device; a remote browser shows what the device says).

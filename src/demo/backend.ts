@@ -85,7 +85,7 @@ export function createDemoBackend(): DemoBackend {
       const entries = DIRS.filter((d) => d.startsWith(prefix)).map((d) => `${base}${d}`);
       return { exists: DIRS.includes(prefix), entries };
     },
-    addWorkspace: async (cwd) => void (removedWorkspaces.delete(cwd), extraWorkspaces.add(cwd)),
+    addWorkspace: async (cwd) => (removedWorkspaces.delete(cwd), extraWorkspaces.add(cwd), { cwd }),
     removeWorkspace: async (cwd) => void (removedWorkspaces.add(cwd), extraWorkspaces.delete(cwd), pinnedAt.delete(cwd)),
     pinWorkspace: async (cwd, pinned) => void (pinned ? pinnedAt.set(cwd, pinnedAt.get(cwd) ?? Date.now()) : pinnedAt.delete(cwd)),
     openChild: async (cwd, sessionPath): Promise<ChildStatus> => {

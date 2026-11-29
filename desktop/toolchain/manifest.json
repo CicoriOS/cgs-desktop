@@ -70,6 +70,7 @@
       "https://static.rust-lang.org"
     ],
     "probe": "/dist/channel-rust-1.100.1.toml",
+    "bulk": "/dist/2026-11-27/rust-std-1.100.1-x86_64-pc-windows-gnullvm.tar.xz",
     "channelSha256": "5b7037aed7436905b9c8ebc5af92554df9e045408a294a8f08f216ff7687d273",
     "$comment": "rustup verifies each component against the channel manifest it downloads from the same server, so the manifest itself is pinned here: a server whose channel file hashes differently is skipped.",
     "bootstrapHost": "x86_64-pc-windows-gnu",

@@ -44,6 +44,18 @@ function textsFor(app) {
 }
 
 /** Maps electron-updater's events onto the four phases the renderer knows. */
+/**
+ * What the update row shows: the network error code when there is one (electron-updater wraps it in the whole releases feed),
+ * otherwise the first line of the message, cut short. The full text stays in the main process log.
+ */
+export function briefError(payload) {
+  const text = payload instanceof Error ? payload.message : String(payload);
+  const net = /net::ERR_[A-Z_]+/.exec(text);
+  if (net) return net[0];
+  const first = text.split(/\r?\n/)[0].trim();
+  return first.length > 120 ? `${first.slice(0, 117)}...` : first;
+}
+
 export function reduceStatus(state, event, payload) {
   switch (event) {
     case "checking-for-update":
@@ -59,7 +71,7 @@ export function reduceStatus(state, event, payload) {
     case "error":
       // A failed check after a finished download keeps the downloaded state: the install is still valid.
       if (state.phase === "downloaded") return state;
-      return { phase: "error", version: state.version, error: payload instanceof Error ? payload.message : String(payload) };
+      return { phase: "error", version: state.version, error: briefError(payload) };
     default:
       return state;
   }
@@ -113,6 +125,7 @@ export function createUpdater({
     try {
       await updater.checkForUpdates();
     } catch (error) {
+      console.error(`[updater] check failed: ${error instanceof Error ? error.stack : error}`);
       emit("error", error);
       throw error;
     }

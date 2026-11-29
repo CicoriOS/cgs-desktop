@@ -40,6 +40,34 @@ test("aria2's summary line gives bytes received, expected and speed", () => {
   expect(parseAria2Summary("11/28 16:45:02 [NOTICE] Download complete")).toBeUndefined();
 });
 
+test("the racer ranks by how long the first megabyte takes, so a source that answers at once but delivers slowly loses", async () => {
+  let clock = 0;
+  const MiB = 1024 * 1024;
+  // `edge` answers instantly and then trickles 100 KiB per 1000 ms; `bulk` answers after 400 ms and then delivers the whole sample.
+  const stream = (chunks) => ({
+    cancel: async () => {},
+    getReader: () => {
+      let index = 0;
+      return {
+        read: async () => {
+          if (index >= chunks.length) return { done: true };
+          const [bytes, ms] = chunks[index++];
+          clock += ms;
+          return { done: false, value: new Uint8Array(bytes) };
+        },
+        cancel: async () => {},
+      };
+    },
+  });
+  const fetch = async (url) => {
+    if (url === "https://edge/x") return { status: 206, body: stream(Array.from({ length: 10 }, () => [100 * 1024, 1000])) };
+    clock += 400;
+    return { status: 206, body: stream([[MiB, 100]]) };
+  };
+  const racer = createRacer({ fetch, now: () => clock });
+  expect(await racer.order("k", ["https://edge/x", "https://bulk/x"])).toEqual(["https://bulk/x", "https://edge/x"]);
+});
+
 test("the racer puts the fastest answering source first, silent ones last, and demotes a source that failed", async () => {
   let clock = 0;
   const delays = { "https://slow/x": 300, "https://fast/x": 20, "https://mid/x": 100 };
@@ -162,7 +190,7 @@ function fakeToolchain({ failing, calls = [] } = {}) {
     git: { asset: "git.exe", sha256: "g", sources: ["https://x/git.exe"] },
     python: { asset: "py.zip", sha256: "p", sources: ["https://x/py.zip"] },
     llvm: { asset: "llvm.zip", sha256: "l", topDir: "llvm-x", sources: ["https://x/llvm.zip"] },
-    rust: { rustup: { asset: "rustup-init.exe", sha256: "r", sources: ["https://x/r.exe"] }, toolchain: "1", host: "h", profile: "minimal", components: [], distServers: ["https://d"], probe: "/c.toml", channelSha256: "x" },
+    rust: { rustup: { asset: "rustup-init.exe", sha256: "r", sources: ["https://x/r.exe"] }, toolchain: "1", host: "h", profile: "minimal", components: [], distServers: ["https://d"], probe: "/c.toml", bulk: "/b.tar.xz", channelSha256: "x" },
     languageServers: { registries: ["https://npm"], probe: "/p" },
     pip: { indexes: ["https://pypi"], probe: "/pip/" },
     cgs: { registries: ["https://npm"] },

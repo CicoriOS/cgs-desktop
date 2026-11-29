@@ -7,6 +7,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { toolchainEnv } from "./toolchain/manifest.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -43,8 +44,9 @@ const KIND_OF_STATUS = (code) => STATUS_KINDS[code] ?? "modified";
 
 /** Paths and Git state must never leak the user's shell environment into a different repository. */
 function gitEnv() {
+  // The Git the installer unpacked (`toolchain\\git\\cmd`) is not on the user's PATH: the panel runs with the agent's PATH.
   const env = {
-    ...process.env,
+    ...toolchainEnv(),
     GIT_TERMINAL_PROMPT: "0",
     // Status must not rewrite the index's stat cache: that write would itself look like a workspace change and retrigger the watcher.
     GIT_OPTIONAL_LOCKS: "0",

@@ -21,7 +21,17 @@ const PRIVATE_USE = /[\uE000-\uF8FF\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}]/gu;
 /** A session title as the page shows it: without terminal-only icon glyphs. An emoji icon stays. */
 export const plainTitle = (title: string) => title.replace(PRIVATE_USE, "").trim();
 
-export const baseName = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
+/** A Windows path (`C:\Users\me`, `C:/Users`, `\Users`, `\\server\share`): its folders are separated by `\` as well as `/`. */
+export const isWindowsPath = (p: string) => /^([A-Za-z]:[\\/]|\\)/.test(p);
+
+/** Where the folders of `p` are separated: a POSIX name may contain a backslash, a Windows path may not. */
+const separators = (p: string) => (isWindowsPath(p) ? /[\\/]+/ : /\/+/);
+
+/** The folder or file name of `p` (a drive root keeps its `C:\`). */
+export const baseName = (p: string) => {
+  const name = p.split(separators(p)).filter(Boolean).pop() ?? p;
+  return /^[A-Za-z]:$/.test(name) ? `${name}\\` : name;
+};
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(" ");
 

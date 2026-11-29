@@ -103,6 +103,8 @@ async function closeSmoke() {
   console.error("smoke: window created");
   await waitFor(win, "document.querySelector('#app') !== null");
   console.error("smoke: app mounted");
+  // The workspace (the fake sidecar is signed in) draws minimize, maximize and close.
+  await waitFor(win, "document.querySelectorAll('.win-controls button').length === 3");
   win.focus();
   win.close();
   await waitFor(win, "document.querySelector('[data-close-prompt]') !== null");
@@ -178,7 +180,10 @@ async function syncErrorSmoke() {
   const win = createWindow();
   await waitFor(win, "document.querySelector('[data-host-state=\"sync\"]') !== null");
   await screenshot(win, "/tmp/cgs-cli-sync-error.png");
-  console.log("SMOKE sync: unreadable CLI error page: OK");
+  // The compact window before the workspace cannot be maximized: minimize and close only.
+  const buttons = await win.webContents.executeJavaScript("document.querySelectorAll('.win-controls button').length");
+  if (buttons !== 2) throw new Error(`the sync page should draw minimize and close only, found ${buttons} window buttons`);
+  console.log("SMOKE sync: unreadable CLI error page, no maximize button: OK");
 }
 
 // No top-level await: Electron emits `ready` only after the entry module settles, so awaiting it there deadlocks.

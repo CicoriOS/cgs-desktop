@@ -92,7 +92,7 @@ export function SignedOutGate({ state }: { state: HostState }) {
     <div className="host-screen" data-host-state="signed-out">
       <header className="host-titlebar">
         <span className="host-brand">CGS Desktop</span>
-        <WindowControls />
+        <WindowControls maximizable={false} />
       </header>
       <section className="host-card login-card">
         {host ? <LoginPage host={host} /> : <p className="host-body">{t("login.err.link_down")}</p>}

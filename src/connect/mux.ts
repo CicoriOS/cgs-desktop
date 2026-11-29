@@ -82,7 +82,7 @@ export class RelayMux {
     info: () => this.#request("/api/info"),
     sessions: async () => (await this.#request<{ workspaces: Workspace[] }>("/api/sessions")).workspaces,
     complete: (typed) => this.#request(`/api/complete?path=${encodeURIComponent(typed)}`),
-    addWorkspace: async (cwd) => void (await this.#request("/api/workspace", { cwd }, true)),
+    addWorkspace: (cwd, home) => this.#request("/api/workspace", { cwd, ...(home ? { home } : {}) }, true),
     children: async () => (await this.#request<{ children: ChildStatus[] }>("/api/children")).children,
     openChild: (cwd, sessionPath, options) => this.#request("/api/children", { cwd, sessionPath, ...options }, true),
     account: () => this.#request("/api/account"),

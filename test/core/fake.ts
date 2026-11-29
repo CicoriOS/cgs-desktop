@@ -65,7 +65,7 @@ export const fakeHost: HostApi = {
   info: async () => ({ cwd: "/work" }),
   sessions: async () => [],
   complete: async () => ({ exists: false, entries: [] }),
-  addWorkspace: async () => {},
+  addWorkspace: async (cwd) => ({ cwd }),
   children: async () => [childA],
   openChild: async (cwd, sessionPath) => ({ ...childA, cwd, sessionPath }),
 };

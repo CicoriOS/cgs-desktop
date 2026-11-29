@@ -22,6 +22,7 @@ import { Toast } from "./Toast";
 import { Topbar } from "./Topbar";
 import { Transcript } from "./transcript/Transcript";
 import { isMobile } from "./viewport";
+import { HomeChoiceDialog } from "./HomeChoiceDialog";
 import { WorkspaceDialog, WorkspacePicker } from "./WorkspaceDialog";
 
 const SUBAGENT_Z = 50;
@@ -113,6 +114,7 @@ export function App({ profileUrl, settingsApi }: { profileUrl?: string; settings
           </div>
         </div>
         {workspaceDialog && !noWorkspace && <WorkspaceDialog onClose={() => setWorkspaceDialog(false)} />}
+        {!readOnly && <HomeChoiceDialog />}
         {!readOnly && !desktop && <button type="button" id="rpc-pill" title={t("rpc.pill")} onClick={() => setRpc((v) => !v)}>RPC</button>}
         {rpc && !readOnly && !desktop && <RpcDrawer onClose={() => setRpc(false)} />}
         {subagents.map((id, slot) => (

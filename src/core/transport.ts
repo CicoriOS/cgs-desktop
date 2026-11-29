@@ -66,7 +66,7 @@ export const bridgeHost: HostApi = {
   sessions: async () => (await call<{ workspaces: Workspace[] }>("/api/sessions")).workspaces,
   children: async () => (await call<{ children: ChildStatus[] }>("/api/children")).children,
   complete: (typed) => call(`/api/complete?path=${encodeURIComponent(typed)}`),
-  addWorkspace: async (cwd) => void (await call("/api/workspace", { cwd })),
+  addWorkspace: (cwd, home) => call("/api/workspace", { cwd, ...(home ? { home } : {}) }),
   openChild: (cwd, sessionPath, options) => call("/api/children", { cwd, sessionPath, ...options }),
   account: () => call("/api/account"),
   takeControl: async (childId) => void (await call(`/api/children/${encodeURIComponent(childId)}/control`, { take: true })),

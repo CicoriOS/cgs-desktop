@@ -6,7 +6,7 @@ import type { RawMessage } from "./messages";
 import { buildStats, type SessionTotals, type StatsView, type SubagentSnapshot, type UsageMessage } from "./stats";
 import { mergeSubagents, reconcileRoster, subagentsFromSnapshot } from "./subagents";
 import { parsePhases } from "./todos";
-import type { Actions, BtwRecord, ChildStatus, Client, ClientState, DialogAnswer, HistoryWindow, HostApi, ImageRef, ModelPicker, RawLog, RingState, RpcTransport, SubagentTranscript, ThinkingLevel, ToolCall, Turn } from "./types";
+import type { Actions, BtwRecord, ChildStatus, Client, ClientState, DialogAnswer, HistoryWindow, HomeChoice, HostApi, ImageRef, ModelPicker, RawLog, RingState, RpcTransport, SubagentTranscript, ThinkingLevel, ToolCall, Turn } from "./types";
 import { getLocale, subscribeLocale, t } from "../i18n";
 
 const RAW_CAP = 3000;
@@ -201,6 +201,22 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     } catch (e) {
       if (current === epoch && !closed) toast(errorMessage(e));
     }
+  }
+
+  /** Adds the directory and opens a new session in it; the home directory is held back until the user has chosen what to do with it. */
+  async function addWorkspaceAs(cwd: string, home?: HomeChoice): Promise<void> {
+    let added: { cwd: string };
+    try {
+      added = await host.addWorkspace(cwd, home);
+    } catch (e) {
+      if (e instanceof Error && e.message === "home_choice_required") {
+        set((s) => ({ ...s, homeChoice: cwd }));
+        return;
+      }
+      throw e;
+    }
+    void refreshSessions();
+    await actions.newSession(added.cwd);
   }
 
   // ------------------------------------------------------------------ ring (ADR 0030)
@@ -926,11 +942,13 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     openSession: async (path, cwd) => {
       if (path !== state.sessionFile || state.connection === "closed") await navigate(cwd, path);
     },
-    addWorkspace: (cwd) =>
+    addWorkspace: (cwd) => guard(() => addWorkspaceAs(cwd)),
+    chooseHome: (choice) =>
       guard(async () => {
-        await host.addWorkspace(cwd);
-        void refreshSessions();
-        await actions.newSession(cwd);
+        const cwd = state.homeChoice;
+        if (!cwd) return;
+        set((s) => ({ ...s, homeChoice: undefined }));
+        if (choice !== "cancel") await addWorkspaceAs(cwd, choice);
       }),
     pinWorkspace: (cwd, pinned) =>
       guard(async () => {
