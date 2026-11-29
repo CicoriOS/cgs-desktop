@@ -1,6 +1,6 @@
 import { avatarColor, avatarLetter } from "./avatar";
 
-export function Avatar({ name, url }: { name: string; url?: string }) {
+export function AccountAvatar({ name, url }: { name: string; url?: string }) {
   return url ? (
     <img className="avatar" src={url} alt="" />
   ) : (

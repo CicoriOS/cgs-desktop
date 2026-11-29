@@ -2,7 +2,7 @@ import { ArrowLeft, ChevronLeft, ExternalLink, Search, UserRound } from "lucide-
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import type { SettingsApi } from "../../core/settings";
 import { useT } from "../../i18n";
-import { Avatar } from "../../ui/Avatar";
+import { AccountAvatar } from "../../ui/AccountAvatar";
 import { useActions, useClientState } from "../../ui/client-context";
 import { desktop } from "../../ui/desktop";
 import { cx } from "../../ui/format";
@@ -94,13 +94,13 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api, p
           <div className="set-nav-head">{t("set.profile")}</div>
           {profileUrl ? (
             <a className="set-nav-item set-profile" href={profileUrl} target={desktop ? "_blank" : undefined} rel={desktop ? "noopener noreferrer" : undefined} aria-label={t("set.ui.openProfile")}>
-              {account ? <Avatar name={account.username} url={account.avatarUrl} /> : <UserRound className="i" />}
+              {account ? <AccountAvatar name={account.username} url={account.avatarUrl} /> : <UserRound className="i" />}
               <span>{account?.username ?? t("set.ui.openProfile")}</span>
               <ExternalLink className="i" />
             </a>
           ) : (
             <div className="set-nav-item set-profile" title={t("set.ui.noSite")} aria-disabled="true">
-              {account ? <Avatar name={account.username} url={account.avatarUrl} /> : <UserRound className="i" />}
+              {account ? <AccountAvatar name={account.username} url={account.avatarUrl} /> : <UserRound className="i" />}
               <span>{account?.username ?? t("set.ui.noSite")}</span>
             </div>
           )}

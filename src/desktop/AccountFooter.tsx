@@ -1,6 +1,6 @@
 import { Settings } from "lucide-react";
 import { useT } from "../i18n";
-import { Avatar } from "../ui/Avatar";
+import { AccountAvatar } from "../ui/AccountAvatar";
 import { useClientState } from "../ui/client-context";
 import { desktop } from "../ui/desktop";
 import { NATIVE_PROVIDERS, type PreviewSignIns } from "../ui/provider-preview";
@@ -36,7 +36,7 @@ export default function DesktopAccountFooter({ now, onOpenSettings, previewSignI
       <div id="side-user">
         {account ? (
           <>
-            <Avatar name={account.username} url={account.avatarUrl} />
+            <AccountAvatar name={account.username} url={account.avatarUrl} />
             <span className="user-name" title={account.username}>
               {account.username}
             </span>
