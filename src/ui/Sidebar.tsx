@@ -76,6 +76,9 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, previewSig
   const level = useClientState((s) => s.thinking.resolved);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [menu, setMenu] = useState<{ cwd: string; pinned: boolean; x: number; y: number }>();
+  /** The workspace the user last clicked: "New chat" starts there. Opening any conversation makes its own workspace the target again. */
+  const [picked, setPicked] = useState<string>();
+  useEffect(() => setPicked(undefined), [activeCwd]);
   const now = useNow(REFRESH_AGE_MS);
   const hasWorkspace = !!activeCwd || workspaces.length > 0;
   const byPath = useMemo(() => new Map(children.filter((c) => c.sessionPath).map((c) => [c.sessionPath!, c])), [children]);
@@ -97,6 +100,8 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, previewSig
     return [...byCwd].map(([cwd, sessions]) => ({ cwd, sessions, pinnedAt: pins.get(cwd) })).sort((a, b) => (b.pinnedAt !== undefined ? 1 : 0) - (a.pinnedAt !== undefined ? 1 : 0) || (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
   }, [workspaces, children, activeCwd, sessionFile, title, now]);
 
+  const target = tree.some((w) => w.cwd === picked) ? picked : undefined;
+
   return (
     <aside id="sidebar" data-drop={desktop ? WORKSPACE_DROP : undefined}>
       <div className="brand">
@@ -107,7 +112,7 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, previewSig
       <div className="side-top">
         {hasWorkspace ? (
           <>
-            <button type="button" id="new-chat" className="pill primary" title={t("side.newChat")} onClick={() => (onNavigate(), void actions.newSession())}>
+            <button type="button" id="new-chat" className="pill primary" title={t("side.newChat")} onClick={() => (onNavigate(), void actions.newSession(target))}>
               <EditIcon />
               <span>{t("side.newChat")}</span>
             </button>
@@ -126,16 +131,22 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, previewSig
       <nav id="tree">
         {tree.map((w) => {
           const current = w.cwd === activeCwd;
+          const aimed = (target ?? activeCwd) === w.cwd;
           const open = expanded[w.cwd] ?? (current || w.sessions.some((s) => {
             const c = byPath.get(s.path);
             return c && (c.ring !== "idle" || c.unseen);
           }));
           return (
-            <div key={w.cwd} className={cx("ws", open && "open", current && "current")}>
+            <div key={w.cwd} className={cx("ws", open && "open", current && "current", aimed && "aimed")}>
               <div
                 className="ws-head"
                 title={w.cwd}
-                onClick={() => setExpanded((x) => ({ ...x, [w.cwd]: !open }))}
+                onClick={() => {
+                  setExpanded((x) => ({ ...x, [w.cwd]: !open }));
+                  // A workspace with no conversation has nothing else to click: it starts one, so it never needs to be dropped in again.
+                  if (!w.sessions.length && !readOnly) return onNavigate(), void actions.newSession(w.cwd);
+                  setPicked(w.cwd);
+                }}
                 onContextMenu={desktop && !readOnly ? (e) => { e.preventDefault(); setMenu({ cwd: w.cwd, pinned: w.pinnedAt !== undefined, x: e.clientX, y: e.clientY }); } : undefined}
               >
                 <ChevronIcon />

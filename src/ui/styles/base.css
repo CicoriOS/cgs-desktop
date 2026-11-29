@@ -64,6 +64,7 @@ input, textarea, select { font: inherit; color: inherit; }
 .ws-head .pin .i { width: 13px; height: 13px; }
 .ws-head .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws.current > .ws-head { color: var(--text); font-weight: 600; }
+.ws.aimed > .ws-head { color: var(--text); }
 .sess { display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; padding: 0 10px 0 30px; border-radius: 9px; text-align: left; }
 .sess:hover { background: var(--hover); }
 .sess.active { background: var(--active); }
@@ -131,6 +132,8 @@ input, textarea, select { font: inherit; color: inherit; }
 #app.empty #main { justify-content: center; }
 #app.empty #transcript { display: none; }
 #app.empty #topbar { position: absolute; top: 0; left: 0; right: 0; z-index: 2; } /* above #main, which paints later in the same stack */
+/* It no longer takes room in the column, so whatever sits beside #main (the right side bar) starts below it instead of under it. */
+#app.empty #right { margin-top: var(--topbar-h); }
 #stage { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
 #body { flex: 1; min-height: 0; display: flex; }
 
@@ -293,7 +296,6 @@ input, textarea, select { font: inherit; color: inherit; }
   #sidebar { position: absolute; z-index: 35; top: var(--topbar-h); left: 0; bottom: 0; width: min(320px, 88vw); margin-left: 0 !important; box-shadow: 0 8px 30px rgba(0, 0, 0, .18); transition: transform .2s; }
   #app.side-hidden #sidebar { transform: translateX(-105%); box-shadow: none; }
   #app:not(.side-hidden) .side-scrim { display: block; position: absolute; z-index: 34; inset: var(--topbar-h) 0 0 0; background: rgba(0, 0, 0, .12); }
-  #right { position: absolute; z-index: 35; top: var(--topbar-h); right: 0; bottom: 0; width: min(340px, 90vw); box-shadow: 0 8px 30px rgba(0, 0, 0, .18); }
   #transcript { padding: 8px 14px 20px; }
   #composer-wrap { padding: 0 12px 12px; }
   /* Several lines of text: the buttons stay centred on the box instead of hanging at the bottom edge. */
