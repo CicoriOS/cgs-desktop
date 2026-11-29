@@ -1,0 +1,11 @@
+CGS Desktop
+Copyright (c) Cicori Open Source contributors. Licensed under AGPL-3.0 (LICENSE).
+
+Additional terms under section 7(b) of the GNU Affero General Public License v3
+Any distribution of this work, or of a work based on it, in source or object form, must preserve the attribution
+"Cicori Good Service" together with its website, https://ai.cicori.com, in the legal notices the work displays or
+ships (this NOTICE, the README and the application's about/footer text). You may not remove or alter them, and may
+not suggest that the original authors endorse a modified version.
+
+Third-party notices
+- Oh-My-Pi (can1357/oh-my-pi), MIT: the CGS command-line core cgscli is built from it; see the cgscli repository's NOTICE.
