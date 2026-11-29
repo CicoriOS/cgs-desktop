@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, session, shell, Tray } from "electron";
 import { APP_URL, handleAppRequests, registerAppScheme } from "./app-protocol.mjs";
 import { SHELL_SYNC, createCliSync, registerCliSyncIpc, restartConfirmer } from "./cli-sync.mjs";
+import { CORE_CHANNELS, createCoreUpdate, registerCoreUpdateIpc } from "./core-update.mjs";
 import { requestHost, shutdownLocalHost, startLocalHost } from "./host-ipc.mjs";
 import { startResident } from "./resident.mjs";
 import { createUpdater, registerUpdaterIpc } from "./updater.mjs";
@@ -45,8 +46,16 @@ const sync = demo
       resolveProxy: (target) => session.defaultSession.resolveProxy(target),
     });
 let hostStarted = false;
+/** An upgrade of the core stops the sidecar, which cannot start again in this process: the app restarts once the CLI is usable (ADR 0058). */
+let hostStoppedForUpgrade = false;
 /** The sidecar starts exactly once, when the CLI sync reports a usable CLI (also after a retry from its error page). */
 function startHostFromSync(state) {
+  if (hostStoppedForUpgrade && state.phase === "ready") {
+    resident.allowQuit();
+    app.relaunch();
+    app.quit();
+    return;
+  }
   if (hostStarted || state.phase !== "ready") return;
   hostStarted = true;
   startLocalHost({ cgs: state.cgs, env: process.env });
@@ -66,6 +75,23 @@ const resident = startResident({ app, Tray, Menu, Notification, dialog, ipcMain,
 const updater = createUpdater({ app, requestHost, dialog, shutdownHost: async () => { await shutdownLocalHost(); resident.allowQuit(); }, env: process.env });
 registerUpdaterIpc(ipcMain, updater);
 updater.subscribe((status) => broadcast("cgs:updater:changed", status));
+
+// The core (cgscli): checked at startup, upgraded only when the user presses the button (ADR 0058).
+const coreUpdate = sync
+  ? createCoreUpdate({
+      sync,
+      fetch: (...args) => net.fetch(...args),
+      autoCheck: () => updater.getAutoCheck(),
+      stopHost: shutdownLocalHost,
+      onHostStopped: () => {
+        hostStoppedForUpgrade = true;
+      },
+    })
+  : undefined;
+if (coreUpdate) {
+  registerCoreUpdateIpc(ipcMain, coreUpdate);
+  coreUpdate.subscribe((status) => broadcast(CORE_CHANNELS.changed, status));
+}
 
 app.on("second-instance", () => {
   const [win] = BrowserWindow.getAllWindows();
@@ -186,6 +212,7 @@ app.whenReady().then(() => {
   updater.start();
   // The sidecar waits for the CLI sync; a failure shows its page and `shell.retry` runs the same start path again.
   if (sync) void sync.start();
+  coreUpdate?.start();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) resident.attach(createWindow());
   });

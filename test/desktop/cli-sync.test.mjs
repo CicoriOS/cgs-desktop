@@ -6,7 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { deflateRawSync } from "node:zlib";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { bunAssetName, readZipEntry } from "../../desktop/bun-install.mjs";
 import {
   classifyInstallFailure,
@@ -318,6 +318,37 @@ test("a missing CLI is not installed if the user declines restarting an orphaned
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+// --- upgrading the managed core (ADR 0058) --------------------------------------------------------------------------
+
+test("an upgrade stops the host first, installs the pinned version and reports the new one", async () => {
+  const fake = fakeInstall({ version: "19.2.1-cgs.5.3" });
+  const sync = createCliSync({ app, env: fake.env, home: fake.root });
+  await sync.start();
+  let installedBeforeStop;
+  const state = await sync.upgrade({ version: "19.2.1-cgs.5.4", beforeInstall: async () => { installedBeforeStop = existsSync(path.join(fake.root, "bun.log")); } });
+  expect(installedBeforeStop).toBe(false);
+  expect(readFileSync(path.join(fake.root, "bun.log"), "utf8").trim()).toBe("add -g @cicori/cgs@19.2.1-cgs.5.4");
+  expect(state).toMatchObject({ phase: "ready", version: "19.2.1-cgs.5.4", managed: true });
+});
+
+test("declining the restart leaves the core and the host alone", async () => {
+  const fake = fakeInstall({ version: "19.2.1-cgs.5.3" });
+  const sync = createCliSync({ app, env: fake.env, home: fake.root, confirmRestart: async () => false });
+  await sync.start();
+  const beforeInstall = vi.fn();
+  const state = await sync.upgrade({ version: "19.2.1-cgs.5.4", beforeInstall });
+  expect(beforeInstall).not.toHaveBeenCalled();
+  expect(state).toMatchObject({ phase: "ready", version: "19.2.1-cgs.5.3" });
+  expect(existsSync(path.join(fake.root, "bun.log"))).toBe(false);
+});
+
+test("a CLI the user chose with CGS_BIN is not upgradable", async () => {
+  const fake = fakeInstall({ version: "19.2.1-cgs.5.3" });
+  const sync = createCliSync({ app, env: { ...fake.env, CGS_BIN: fake.cgs }, home: fake.root });
+  await sync.start();
+  await expect(sync.upgrade({ version: "19.2.1-cgs.5.4" })).rejects.toThrow("not_upgradable");
 });
 
 // --- Windows first install: version from the newest GitHub Release, registries filtered by it (ADR 0053) ----------

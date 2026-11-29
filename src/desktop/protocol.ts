@@ -80,6 +80,22 @@ export interface DesktopUpdater {
   onStatus(cb: (status: UpdaterStatus) => void): () => void;
 }
 
+/** `core.status()`: the newest formal cgscli release against the installed one (ADR 0058). `error` is a code (`offline`, `cli_version_unknown`, `install_failed`, ...). */
+export interface CoreUpdateStatus {
+  phase: "idle" | "checking" | "current" | "available" | "unmanaged" | "upgrading" | "error";
+  current?: string;
+  latest?: string;
+  error?: string;
+}
+
+/** `window.cgsDesktop.core`: checking only informs; `upgrade` installs after the user's confirmation and the app restarts. */
+export interface DesktopCore {
+  check(): Promise<CoreUpdateStatus>;
+  status(): Promise<CoreUpdateStatus>;
+  upgrade(): Promise<CoreUpdateStatus>;
+  onStatus(cb: (status: CoreUpdateStatus) => void): () => void;
+}
+
 /** Where a notification click wants the page to go: the conversation that finished or needs attention. */
 export interface ShellChildTarget {
   id: string;

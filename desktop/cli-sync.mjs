@@ -416,9 +416,7 @@ export function createCliSync({
     if (explicit && !found) {
       return fail("cgs_not_found", `CGS_BIN=${env.CGS_BIN} is not an executable file.`);
     }
-    let bun = inspectBun({ env, platform, home, fs: io });
-    // Windows: the installer ships a bun (ADR 0049 §1); the user's own bun, found above, still wins (ADR 0046 §3).
-    if (!bun && toolchain?.bun && io.existsSync(toolchain.bun)) bun = toolchain.bun;
+    let bun = findBun();
     let childEnv = withBunPath(env, bun, platform);
     let installed;
     let versionLog;
@@ -481,18 +479,39 @@ export function createCliSync({
     // Windows: the npm registry is raced, and the system proxy is handed to bun (ADR 0049 §2, §4). A registry the user configured for
     // the @cicori scope in bunfig.toml still wins over this default.
     // ADR 0053: the version is the newest formal GitHub Release, and only registries that have it take part in the race.
+    const result = await installPackage({ bun, childEnv });
+    if (result.failure) return fail(...result.failure);
+    if (daemon.running) {
+      progress("stopping the local service");
+      const stop = await stopDaemon({ cgs: inspectInstall({ env, platform, home, fs: io }).winner?.path, home, env: childEnv, spawn, fs: io, platform });
+      progress(stop.stopped ? "local service stopped" : `local service not stopped (${stop.reason}); the new sidecar will restart it`);
+    }
+    return finishInstall({ childEnv, common });
+  }
+
+  /** Windows: the installer ships a bun (ADR 0049 §1); the user's own bun, found first, still wins (ADR 0046 §3). */
+  function findBun() {
+    const bun = inspectBun({ env, platform, home, fs: io });
+    return !bun && toolchain?.bun && io.existsSync(toolchain.bun) ? toolchain.bun : bun;
+  }
+
+  /**
+   * `bun add -g` of the CLI. `version` pins it; without one, Windows takes the newest formal release (ADR 0053) and the other
+   * platforms let bun resolve the registry's default. Resolves with `{ failure: [code, detail, log] }` for `fail(...)`.
+   */
+  async function installPackage({ bun, childEnv, version }) {
     let installEnv = childEnv;
-    let spec = CLI_PACKAGE;
+    let spec = version ? `${CLI_PACKAGE}@${version}` : CLI_PACKAGE;
     if (toolchain) {
       try {
-        const version = await latestCliVersion({ fetch: fetchFn });
-        const serving = await registriesWithCli({ racer, registries: loadManifest({ env }).cgs.registries, version });
+        const wanted = version ?? (await latestCliVersion({ fetch: fetchFn }));
+        const serving = await registriesWithCli({ racer, registries: loadManifest({ env }).cgs.registries, version: wanted });
         const proxy = await proxyFor?.(serving[0]);
         installEnv = { ...childEnv, BUN_CONFIG_REGISTRY: serving[0], ...proxyEnv(proxy) };
-        spec = `${CLI_PACKAGE}@${version}`;
-        progress(`newest release ${version}; installing from ${serving[0]}`);
+        spec = `${CLI_PACKAGE}@${wanted}`;
+        progress(`release ${wanted}; installing from ${serving[0]}`);
       } catch (error) {
-        if (error instanceof CliReleaseError) return fail(error.code, error.message, error.log);
+        if (error instanceof CliReleaseError) return { failure: [error.code, error.message, error.log] };
         throw error;
       }
     }
@@ -505,15 +524,13 @@ export function createCliSync({
       timeoutMs: INSTALL_TIMEOUT_MS,
       onLine: progress,
     });
-    if (result.code !== 0) {
-      const log = [result.stdout, result.stderr, result.error].filter(Boolean).join("\n");
-      return fail(result.timedOut ? "install_failed" : classifyInstallFailure(log), `bun add -g ${spec} failed${result.timedOut ? " (timeout)" : ""}.`, log);
-    }
-    if (daemon.running) {
-      progress("stopping the local service");
-      const stop = await stopDaemon({ cgs: inspectInstall({ env, platform, home, fs: io }).winner?.path, home, env: childEnv, spawn, fs: io, platform });
-      progress(stop.stopped ? "local service stopped" : `local service not stopped (${stop.reason}); the new sidecar will restart it`);
-    }
+    if (result.code === 0) return {};
+    const log = [result.stdout, result.stderr, result.error].filter(Boolean).join("\n");
+    return { failure: [result.timedOut ? "install_failed" : classifyInstallFailure(log), `bun add -g ${spec} failed${result.timedOut ? " (timeout)" : ""}.`, log] };
+  }
+
+  /** Reads the version of what was just installed and records the desktop marker; the state becomes `ready` with it. */
+  async function finishInstall({ childEnv, common }) {
     const after = inspectInstall({ env, platform, home, fs: io });
     const read = after.winner ? await readCgsVersion({ cgs: after.winner.path, spawn, env: childEnv, platform }) : { version: undefined, log: "cgs not found after install" };
     if (!read.version) {
@@ -546,10 +563,40 @@ export function createCliSync({
     return inflight;
   };
 
+  /**
+   * Installs `version` over the CLI this app manages (ADR 0058), after the user confirmed the restart of the local service.
+   * `beforeInstall` stops what runs from the old copy (the sidecar). Resolves with the state: `ready` and the new version, an
+   * `error` page state, or the unchanged `ready` state when the user declined.
+   */
+  async function upgrade({ version, beforeInstall }) {
+    if (inflight || state.phase !== "ready" || !state.managed) throw new Error("not_upgradable");
+    const accepted = confirmRestart ? await confirmRestart({}) : true;
+    if (!accepted) return state;
+    inflight = (async () => {
+      const inspection = inspectInstall({ env, platform, home, fs: io });
+      const bun = findBun();
+      const childEnv = withBunPath(env, bun, platform);
+      const common = { progress: [], cgs: inspection.winner?.path, version: state.version, shadowed: inspection.shadowed };
+      if (!bun) return set({ ...common, phase: "error", code: "bun_missing", detail: "bun was not found." });
+      set({ ...common, phase: "installing", progress: [`${INSTALL_COMMAND}@${version}`] });
+      await beforeInstall?.();
+      progress("stopping the local service");
+      const stop = await stopDaemon({ cgs: inspection.winner?.path, home, env: childEnv, spawn, fs: io, platform });
+      progress(stop.stopped ? "local service stopped" : `local service not stopped (${stop.reason})`);
+      const result = await installPackage({ bun, childEnv, version });
+      if (result.failure) return fail(...result.failure);
+      return finishInstall({ childEnv, common });
+    })().finally(() => {
+      inflight = undefined;
+    });
+    return inflight;
+  }
+
   return {
     /** Current state; the first call of `start()` runs the sync. */
     state: () => state,
     start,
+    upgrade,
     retry() {
       if (!inflight) void start();
     },

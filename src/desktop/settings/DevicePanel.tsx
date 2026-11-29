@@ -3,6 +3,7 @@ import type { DeviceSettings, SettingsApi } from "../../core/settings";
 import { getLocale, useT } from "../../i18n";
 import { useActions, useClientState, useReadOnly } from "../../ui/client-context";
 import { desktop } from "../../ui/desktop";
+import { CoreRow } from "./CoreRow";
 import { PasswordDialog } from "./PasswordDialog";
 
 // The desktop app's own update rows live with the desktop code; the browser build never downloads them.
@@ -114,15 +115,7 @@ export function DevicePanel({ api }: { api?: SettingsApi["device"] }) {
               setMessage(result.available ? t("set.ui.updateAvailable", { version: result.available }) : t("set.ui.upToDate", { version: result.version }));
             })}>{t("set.row.checkUpdate")}</button>
           </div>
-          {info?.packageVersion && (
-            <div className="set-row">
-              <div className="set-text-col">
-                <div className="set-label">{t("set.row.core")}</div>
-                <div className="set-desc">{info.version}</div>
-                <div className="set-desc">{t("set.row.core.d")}</div>
-              </div>
-            </div>
-          )}
+          {info?.packageVersion && <CoreRow version={info.version} disabled={disabled} />}
           <div className="set-row">
             <div className="set-text-col">
               <div className="set-label">{t("set.row.autoUpdate")}</div>

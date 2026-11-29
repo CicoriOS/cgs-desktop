@@ -1,6 +1,6 @@
 // What the Electron shell tells the page (desktop/preload.cjs). Absent in a browser: code that needs it branches on `desktop`, so the
 // web build and the desktop build stay one source (ADR 0032).
-import type { DesktopHost, DesktopShell, DesktopUpdater } from "../desktop/protocol";
+import type { DesktopCore, DesktopHost, DesktopShell, DesktopUpdater } from "../desktop/protocol";
 
 interface CgsDesktop {
   platform: string;
@@ -12,6 +12,8 @@ interface CgsDesktop {
   host?: DesktopHost;
   /** Desktop updates (ADR 0046 §6); absent in a browser and in the demo. */
   updater?: DesktopUpdater;
+  /** The core's update check and manual upgrade (ADR 0058); absent in a browser and in the demo. */
+  core?: DesktopCore;
   /** CLI sync, close prompt and notification clicks (ADR 0046 §3, §5). */
   shell?: DesktopShell;
   window: {

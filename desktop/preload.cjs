@@ -143,6 +143,17 @@ contextBridge.exposeInMainWorld("cgsDesktop", {
       return () => ipcRenderer.removeListener("cgs:updater:changed", forward);
     },
   },
+  /** The core (cgscli): `check` asks GitHub, `upgrade` installs after the user's confirmation (ADR 0058). Absent where there is no CLI sync. */
+  core: {
+    check: () => ipcRenderer.invoke("cgs:core:check"),
+    status: () => ipcRenderer.invoke("cgs:core:status"),
+    upgrade: () => ipcRenderer.invoke("cgs:core:upgrade"),
+    onStatus(callback) {
+      const forward = (_event, status) => callback(status);
+      ipcRenderer.on("cgs:core:changed", forward);
+      return () => ipcRenderer.removeListener("cgs:core:changed", forward);
+    },
+  },
   /**
    * The shell's own behaviour (ADR 0046 §3, §5): CLI sync before the sidecar starts, the close prompt, and notification
    * clicks. State is pushed on change; the `syncState()` call covers a page that loaded after the last push.
