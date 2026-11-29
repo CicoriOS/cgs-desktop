@@ -6,7 +6,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig(({ mode }) => ({
   plugins: [react()],
   // The connect wire library is shared with the cgscli daemon: one source, in the sibling checkout (ADR 0036).
-  resolve: { alias: { "@cgs/wire": path.resolve(__dirname, "../cgscli/packages/connect/src/remote/wire/index.ts") } },
+  // CI has no sibling directory; it checks cgscli out inside the workspace and names it in CGSCLI_DIR.
+  resolve: { alias: { "@cgs/wire": path.resolve(__dirname, process.env.CGSCLI_DIR ?? "../cgscli", "packages/connect/src/remote/wire/index.ts") } },
   base: mode === "connect" ? "/connect/" : "/",
   root: ".",
   // `vendor/` holds sources of the old ompweb; scanning it for imports only produces errors.
