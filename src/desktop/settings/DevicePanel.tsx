@@ -29,13 +29,18 @@ export function DevicePanel({ api }: { api?: SettingsApi["device"] }) {
     return () => { active = false; };
   }, [api, t]);
 
+  /** The generic text plus the host's code, so a failure that has no page of its own can still be reported and traced. */
+  const failure = (error: unknown): string => {
+    const code = error instanceof Error ? error.message : "";
+    return code ? `${t("set.ui.actionFailed")} (${code})` : t("set.ui.actionFailed");
+  };
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
     setMessage("");
     try {
       await action();
-    } catch {
-      setMessage(t("set.ui.actionFailed"));
+    } catch (error) {
+      setMessage(failure(error));
     } finally {
       setBusy(false);
     }
@@ -51,7 +56,7 @@ export function DevicePanel({ api }: { api?: SettingsApi["device"] }) {
       setDialog(null);
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
-      setDialogError(code === "remote_not_allowed" ? t("set.ui.remoteNotAllowed") : code === "password_too_short" ? t("set.pw.short") : t("set.ui.actionFailed"));
+      setDialogError(code === "remote_not_allowed" ? t("set.ui.remoteNotAllowed") : code === "password_too_short" ? t("set.pw.short") : failure(error));
     } finally {
       setBusy(false);
     }
