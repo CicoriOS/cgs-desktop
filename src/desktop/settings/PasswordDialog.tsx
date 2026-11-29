@@ -14,6 +14,7 @@ export function PasswordDialog({ first, busy, error, onSubmit, onClose }: { firs
   const [again, setAgain] = useState("");
   const [touched, setTouched] = useState(false);
   const field = useRef<HTMLInputElement>(null);
+  const confirm = useRef<HTMLInputElement>(null);
   useEffect(() => field.current?.focus(), []);
   const problem = password.length < MIN_PASSWORD ? t("set.pw.short") : password !== again ? t("set.pw.mismatch") : "";
   const submit = () => {
@@ -34,11 +35,24 @@ export function PasswordDialog({ first, busy, error, onSubmit, onClose }: { firs
         <p>{t(first ? "set.pw.bodyFirst" : "set.pw.bodyChange")}</p>
         <label>
           <span>{t("set.pw.new")}</span>
-          <input ref={field} type="password" autoComplete="new-password" value={password} disabled={busy} onChange={(e) => setPassword(e.target.value)} />
+          <input
+            ref={field}
+            type="password"
+            autoComplete="new-password"
+            value={password}
+            disabled={busy}
+            onChange={(e) => setPassword(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter moves on to the confirmation line; it is the second one that submits.
+              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              e.preventDefault();
+              confirm.current?.focus();
+            }}
+          />
         </label>
         <label>
           <span>{t("set.pw.again")}</span>
-          <input type="password" autoComplete="new-password" value={again} disabled={busy} onChange={(e) => setAgain(e.target.value)} />
+          <input ref={confirm} type="password" autoComplete="new-password" value={again} disabled={busy} onChange={(e) => setAgain(e.target.value)} />
         </label>
         {(touched && problem) || error ? <p className="pw-error" role="alert">{touched && problem ? problem : error}</p> : null}
         <div className="pw-btns">

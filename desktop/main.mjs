@@ -94,8 +94,8 @@ ipcMain.on("window:toggleMaximize", (event) => {
 });
 ipcMain.on("window:close", (event) => windowOf(event)?.close());
 // The window stays hidden while the app starts (CLI sync, sidecar, sign-in check): the page asks for it once it has something to show,
-// so nobody watches "connecting" pages. A start that goes quiet for too long shows the window anyway, so it never looks dead.
-const REVEAL_FALLBACK_MS = 20_000;
+// so nobody watches "connecting" pages. There is no timer that shows it anyway: a normal start is silent however long it takes, and
+// only an update or install (progress), a failure, or the login page asks for the window. Launching the app again, or the tray, shows it.
 function reveal(win) {
   if (!win || win.isDestroyed() || win.isVisible() || win.isMinimized()) return;
   win.show();
@@ -175,7 +175,6 @@ function createWindow() {
   });
   // The demo has no startup to wait for.
   if (demo) win.once("ready-to-show", () => reveal(win));
-  else setTimeout(() => reveal(win), REVEAL_FALLBACK_MS).unref();
   void win.loadURL(url);
   return win;
 }
