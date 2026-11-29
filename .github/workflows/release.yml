@@ -1,0 +1,84 @@
+# A pushed tag v<version> builds the Windows installer and both Linux AppImages on their native runners, then publishes
+# them with the electron-updater metadata (latest.yml, latest-linux.yml, blockmap) as the GitHub release that packaged
+# apps update from (docs: desktop/release.md). Unsigned; the build steps are the ones Package Desktop runs.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-latest
+            script: dist:linux
+            files: |
+              dist-desktop/*.AppImage
+              dist-desktop/latest-linux.yml
+          - target: windows-x64
+            runner: windows-latest
+            script: dist:win
+            files: |
+              dist-desktop/*.exe
+              dist-desktop/*.exe.blockmap
+              dist-desktop/latest.yml
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches package.json version
+        shell: bash
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != package.json v$version"; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends squashfs-tools
+      - uses: actions/checkout@v4
+        with:
+          repository: CicoriOS/cgscli
+          path: cgscli
+      - run: bun install --frozen-lockfile
+        working-directory: cgscli
+      - run: bun install --frozen-lockfile
+      - run: bun run ${{ matrix.script }}
+        env:
+          CGSCLI_DIR: cgscli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cgs-desktop-${{ matrix.target }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l out
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" out/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" out/* --title "CGS Desktop $GITHUB_REF_NAME" --generate-notes
+          fi
