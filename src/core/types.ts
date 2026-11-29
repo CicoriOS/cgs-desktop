@@ -72,8 +72,17 @@ export interface ImageRef {
   data: string;
 }
 
+/** A compaction as the transcript shows it: the summary that stands for what came before it (a `compaction` session entry). */
+export interface CompactionMark {
+  id: string;
+  summary: string;
+  shortSummary?: string;
+  tokensBefore?: number;
+}
+
 /** Everything between one user message and the end of the reply. */
 export interface Turn {
+  /** The session entry that started the turn (so it is the same across pages and reloads); a random id for a turn made live. */
   id: string;
   user: { text: string; images?: ImageRef[] };
   assistant: AssistantMessage[];
@@ -84,6 +93,17 @@ export interface Turn {
   errorText?: string;
   /** Optimistic: sent by this client, `message_start` has not confirmed it yet. */
   pending?: boolean;
+  /** The conversation was compacted right before this turn: drawn above it. */
+  compaction?: CompactionMark;
+}
+
+/** How much of the conversation this page holds (ADR 0042): the loaded turns are the newest ones, older ones come on request. */
+export interface HistoryWindow {
+  /** The cursor for the page before the first loaded turn; absent when the first loaded turn is the start of the session, or the history came whole. */
+  before?: string;
+  /** The older part starts behind a compaction: it stays closed until the user asks for it. */
+  folded: boolean;
+  status: "idle" | "loading" | "failed";
 }
 
 export interface ModelRef {
@@ -191,6 +211,7 @@ export interface ClientState {
   connection: "connecting" | "ready" | "closed";
   /** A conversation's history is being fetched (opening a session, a reconnect, a fork). What is on screen may be the browser's copy. */
   loading: boolean;
+  history: HistoryWindow;
   /** A manual compaction is running (asked by `compact`, ended by omp's `command_output`). */
   compacting: boolean;
   /** Name of the machine being controlled (from the host; empty when unknown). */
@@ -284,6 +305,8 @@ export interface Actions {
   renameSession(name: string): Promise<void>;
   /** `fork` at the end of a turn (its last assistant message): the new session holds the path up to there and becomes current. */
   fork(turnIndex: number): Promise<void>;
+  /** Loads the page of turns before the first one on screen (ADR 0042). Does nothing when there is none, or one is on its way. */
+  loadOlder(): Promise<void>;
   setModel(provider: string, modelId: string, role?: string): Promise<void>;
   setThinking(level: ThinkingLevel | "auto"): Promise<void>;
   pickerRows(query?: string): Promise<ModelPicker>;

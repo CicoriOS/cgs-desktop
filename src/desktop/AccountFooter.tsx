@@ -3,9 +3,21 @@ import { useT } from "../i18n";
 import { Avatar } from "../ui/Avatar";
 import { useClientState } from "../ui/client-context";
 import { desktop } from "../ui/desktop";
-import type { PreviewSignIns } from "../ui/provider-preview";
-import { ProviderPreviews, UsageCard } from "../ui/UsageCard";
+import { NATIVE_PROVIDERS, type PreviewSignIns } from "../ui/provider-preview";
+import { UsageCard } from "../ui/UsageCard";
 import { updateBadge, useUpdaterStatus } from "./updater";
+
+/** Preview rows of the native providers a user has "signed in" to in the settings preview. */
+function ProviderPreviews({ signIns }: { signIns?: PreviewSignIns }) {
+  const t = useT();
+  if (!signIns) return null;
+  return NATIVE_PROVIDERS.map(({ id, name, logo, plan }) => signIns[id] ? (
+    <div className="side-provider-preview" key={id}>
+      <span className="providers-brand"><img src={`${import.meta.env.BASE_URL}${logo}`} alt="" />{name}</span>
+      <small>{plan} · {t("set.providers.previewLabel")}</small>
+    </div>
+  ) : null);
+}
 
 /**
  * The bottom of the sidebar in the desktop app: the CGS balance and plan, then who is signed in (picture and name) with the

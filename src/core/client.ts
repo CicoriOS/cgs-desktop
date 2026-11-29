@@ -1,12 +1,12 @@
 import { type CompactMode, compactCommand, compactFailed, compactFallback } from "./compact";
 import { isReadOnlyFrame } from "./frames";
 import { type EventFrame, applyFrame, initialState, newTurnId, ringFor, subagentsFromTools } from "./reducer";
-import { type HistoryCache, type SessionEntry, activeBranch, turnsFromEntries, turnsFromMessages, turnTailIds } from "./history";
+import { type HistoryCache, type SessionEntry, activeBranch, resumePoint, turnsFromEntries, turnsFromMessages, turnTailIds } from "./history";
 import type { RawMessage } from "./messages";
 import { buildStats, type SessionTotals, type StatsView, type SubagentSnapshot, type UsageMessage } from "./stats";
 import { mergeSubagents, reconcileRoster, subagentsFromSnapshot } from "./subagents";
 import { parsePhases } from "./todos";
-import type { Actions, BtwRecord, ChildStatus, Client, ClientState, DialogAnswer, HostApi, ImageRef, ModelPicker, RawLog, RingState, RpcTransport, SubagentTranscript, ThinkingLevel, ToolCall, Turn } from "./types";
+import type { Actions, BtwRecord, ChildStatus, Client, ClientState, DialogAnswer, HistoryWindow, HostApi, ImageRef, ModelPicker, RawLog, RingState, RpcTransport, SubagentTranscript, ThinkingLevel, ToolCall, Turn } from "./types";
 import { getLocale, subscribeLocale, t } from "../i18n";
 
 const RAW_CAP = 3000;
@@ -43,6 +43,29 @@ interface Response {
   success: boolean;
   data?: unknown;
   error?: string;
+  /** Machine-readable reason of a failure (`stale_cursor`, `unknown_since`). */
+  code?: string;
+}
+
+/** What `get_entries` and `get_history_page` answer: entries of the session file, and for a page where it ends (ADR 0042). */
+interface EntriesData {
+  entries: SessionEntry[];
+  leafId?: string | null;
+  before?: string;
+  boundary?: "compaction";
+}
+
+/** How a history reached the screen: the whole conversation, one page of its newest turns, or the tail that replaces the last turns after a reconnect. */
+type HistoryLoad = { kind: "whole" } | { kind: "page"; before?: string; boundary?: "compaction" } | { kind: "tail"; anchor: string };
+
+const NEWEST_WINDOW: HistoryWindow = { folded: false, status: "idle" };
+const hasUserMessage = (turn: Turn): boolean => turn.user.text !== "" || !!turn.user.images?.length;
+
+/** The tool calls the given turns refer to. */
+function toolsOf(turns: Turn[], tools: Record<string, ToolCall>): Record<string, ToolCall> {
+  const out: Record<string, ToolCall> = {};
+  for (const turn of turns) for (const message of turn.assistant) for (const item of message.items) if (item.kind === "tool" && tools[item.callId]) out[item.callId] = tools[item.callId]!;
+  return out;
 }
 
 interface PromptResult {
@@ -126,6 +149,10 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   let attached: PromiseWithResolvers<boolean> | undefined;
   let closed = false;
   let hydrating = false;
+  /** Whether the device answers `get_history_page` (ADR 0042); unknown until the first load, and per attached child. */
+  let paging: boolean | undefined;
+  /** Where a reconnect picks the conversation up (see `resumePoint`); set by every load that reached the screen. */
+  let resume: { turnId: string; since: string } | undefined;
   let snapshot: (EventFrame & { ring?: ChildStatus["ring"]; level?: ThinkingLevel; partial?: EventFrame; toolUpdates?: EventFrame[]; dialogs?: EventFrame[]; queue?: EventFrame }) | undefined;
 
   /** True while this page may change the conversation: it holds control, or nobody does (ADR 0047). */
@@ -366,16 +393,23 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     endInfo = undefined;
     deliveringQueue = false;
     dropToolUpdates();
+    if (!keepView) resume = undefined;
     set((s) => ({
       ...s,
       ...(keepView ? {} : { turns: [], tools: {}, subagents: [], title: "" }),
+      // An older page on its way when the link dropped will not arrive.
+      history: keepView ? { ...s.history, status: "idle" } : NEWEST_WINDOW,
       queue: [], todos: [], dialogs: [], btw: [], loading: true, compacting: false, run: { state: "idle", streaming: false },
       progress: { warnings: 0, statuses: {}, widgets: [] },
     }));
   }
 
   // ------------------------------------------------------------------ browser copy of conversations
-  /** Keeps the finished conversation. A running turn is not kept: the settle that ends it saves the whole. */
+  /**
+   * Keeps the finished conversation as it is on screen: the newest turns, and the older pages the user has loaded since (ADR 0042).
+   * The copy is a preview only: when the device answers, its newest page replaces it, and older pages load again on demand.
+   * A running turn is not kept: the settle that ends it saves the whole.
+   */
   function remember(): void {
     const path = state.sessionFile;
     if (!cache || !path || state.connection !== "ready" || !state.turns.length) return;
@@ -400,6 +434,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
 
   /** Opening a saved session: the previous one is let go at once (its frames must not paint over the next), and its copy shows while the child starts. */
   function beginOpening(cwd: string, path: string): void {
+    paging = undefined;
     detach();
     resetSession();
     set((s) => ({ ...s, childId: undefined, activeCwd: cwd, sessionFile: path, connection: "connecting", model: undefined, draftRestore: undefined, control: undefined }));
@@ -414,21 +449,29 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       const st = await rpc<StateData>({ type: "get_state" });
       if (current !== epoch) return;
       applyState(st);
-      const applyHistory = (built: { turns: Turn[]; tools: Record<string, ToolCall> }) => {
+      const applyHistory = (built: { turns: Turn[]; tools: Record<string, ToolCall> }, load: HistoryLoad, resumeAt: typeof resume) => {
         const nowMs = now();
         const { ring, level, partial, toolUpdates, dialogs, queue } = snapshot ?? {};
         const streaming = ring ? ring !== "idle" : state.run.streaming;
-        const last = built.turns.at(-1);
+        // A tail replaces the turns from the anchor on and keeps the older ones the user already scrolled through.
+        const anchorAt = load.kind === "tail" ? state.turns.findIndex((t) => t.id === load.anchor) : -1;
+        const head = anchorAt < 0 ? [] : state.turns.slice(0, anchorAt);
+        const turns = [...head, ...built.turns];
+        const tools = load.kind === "tail" ? { ...toolsOf(head, state.tools), ...built.tools } : built.tools;
+        const last = turns.at(-1);
         if (last && streaming) {
           last.state = "running";
           for (const a of last.assistant) for (const item of a.items) {
-            const tool = item.kind === "tool" ? built.tools[item.callId] : undefined;
+            const tool = item.kind === "tool" ? tools[item.callId] : undefined;
             if (tool && !tool.result) tool.status = "running";
           }
         }
         set((s) => {
+          const window: HistoryWindow = load.kind === "tail" ? { ...s.history, status: "idle" } : load.kind === "page" ? { ...(load.before ? { before: load.before } : {}), folded: load.boundary === "compaction", status: "idle" } : NEWEST_WINDOW;
+          // The first message names a conversation only when the first turn is on screen.
+          const title = load.kind !== "tail" && !window.before ? turns[0]?.user.text.slice(0, 60) || s.title : s.title;
           let next: ClientState = {
-            ...s, ...built, subagents: subagentsFromTools(built.tools), title: built.turns[0]?.user.text.slice(0, 60) || s.title,
+            ...s, turns, tools, history: window, subagents: subagentsFromTools(tools), title,
             run: { streaming, state: ring ?? (streaming ? "work" : "idle") },
             thinking: { ...s.thinking, resolved: level ?? s.thinking.resolved },
             dialogs: [],
@@ -440,19 +483,47 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
           for (const dialog of dialogs ?? []) next = applyFrame(next, dialog, nowMs);
           return { ...next, connection: "ready", loading: false };
         });
+        resume = resumeAt;
         remember();
         hydrating = false;
         snapshot = undefined;
         attached?.resolve(true);
       };
       // Apply on the response frame itself, before any subsequent live event. Earlier persisted events are in the entries.
-      try {
-        await rpc<{ entries: SessionEntry[]; leafId?: string | null }>({ type: "get_entries", bridgeSnapshot: true },
-          (d) => applyHistory(turnsFromEntries(d.entries, d.leafId)));
-      } catch (e) {
-        if (current !== epoch) return;
-        await rpc<{ messages?: RawMessage[] } | RawMessage[]>({ type: "get_messages", bridgeSnapshot: true },
-          (d) => applyHistory(turnsFromMessages((Array.isArray(d) ? d : (d.messages ?? [])).map((message) => ({ message })))));
+      const applyEntries = (d: EntriesData, load: HistoryLoad) => applyHistory(turnsFromEntries(d.entries, d.leafId), load, resumePoint(d.entries, d.leafId));
+      let loaded = false;
+      // A reconnect asks only for the entries after the turn it can pick up at (ADR 0042); anything unexpected loads the conversation afresh.
+      const point = resume;
+      if (point && state.turns.some((t) => t.id === point.turnId)) {
+        try {
+          await rpc<EntriesData>({ type: "get_entries", since: point.since, bridgeSnapshot: true }, (d) => {
+            if (activeBranch(d.entries, d.leafId)[0]?.id !== point.turnId) throw new Error("the conversation moved on");
+            applyEntries(d, { kind: "tail", anchor: point.turnId });
+          });
+          loaded = true;
+        } catch {
+          if (current !== epoch) return;
+        }
+      }
+      if (!loaded && paging !== false) {
+        try {
+          await rpc<EntriesData>({ type: "get_history_page", bridgeSnapshot: true }, (d) => applyEntries(d, { kind: "page", before: d.before, boundary: d.boundary }));
+          paging = true;
+          loaded = true;
+        } catch {
+          if (current !== epoch) return;
+          // A device that does not know the command (an older cgscli, the development bridge, the desktop's omp) sends the whole conversation, as before.
+          paging = false;
+        }
+      }
+      if (!loaded) {
+        try {
+          await rpc<EntriesData>({ type: "get_entries", bridgeSnapshot: true }, (d) => applyEntries(d, { kind: "whole" }));
+        } catch (e) {
+          if (current !== epoch) return;
+          await rpc<{ messages?: RawMessage[] } | RawMessage[]>({ type: "get_messages", bridgeSnapshot: true },
+            (d) => applyHistory(turnsFromMessages((Array.isArray(d) ? d : (d.messages ?? [])).map((message) => ({ message }))), { kind: "whole" }, undefined));
+        }
       }
     } catch (e) {
       if (current !== epoch) return;
@@ -463,6 +534,39 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     }
     if (current === epoch && state.connection === "ready") void syncSubagents();
     if (current === epoch) void refreshSessions();
+  }
+
+  /** ADR 0042: the page before the first turn on screen, put in front of it. */
+  async function loadOlderPage(): Promise<void> {
+    const { before, status } = state.history;
+    if (!before || status === "loading" || state.connection !== "ready") return;
+    const current = epoch;
+    set((s) => ({ ...s, history: { ...s.history, status: "loading" } }));
+    try {
+      await rpc<EntriesData>({ type: "get_history_page", before }, (d) => {
+        if (current !== epoch || state.history.before !== before) return;
+        const built = turnsFromEntries(d.entries, d.leafId);
+        set((s) => {
+          const tools = { ...built.tools, ...s.tools };
+          const turns = [...built.turns, ...s.turns];
+          return {
+            ...s, turns, tools, subagents: subagentsFromTools(tools),
+            title: d.before ? s.title : turns[0]?.user.text.slice(0, 60) || s.title,
+            history: { ...(d.before ? { before: d.before } : {}), folded: d.boundary === "compaction", status: "idle" },
+          };
+        });
+      });
+    } catch (e) {
+      if (current !== epoch) return;
+      if ((e as { code?: string }).code === "stale_cursor") {
+        // The conversation moved under the cursor (a rewind, a fork elsewhere): start again from its newest page.
+        resume = undefined;
+        resetSession(true);
+        await hydrate();
+        return;
+      }
+      set((s) => ({ ...s, history: { ...s.history, status: "failed" } }));
+    }
   }
 
   function rejectPending(): void {
@@ -484,6 +588,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   function attach(child: ChildStatus): void {
     if (state.childId === child.id && state.connection !== "closed") return;
     const keepView = !!child.sessionPath && child.sessionPath === state.sessionFile && state.turns.length > 0;
+    paging = undefined;
     detach();
     resetSession(keepView);
     hydrating = true;
@@ -618,7 +723,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       if (!p) return;
       pending.delete(r.id);
       if (r.success) p.resolve(r.data);
-      else p.reject(new Error(r.error ?? "failed"));
+      else p.reject(Object.assign(new Error(r.error ?? "failed"), r.code ? { code: r.code } : {}));
       return;
     }
     const ev = f as EventFrame & Record<string, unknown>;
@@ -855,10 +960,13 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         set((s) => ({ ...s, title: name }));
         await refreshSessions();
       }),
+    loadOlder: loadOlderPage,
     fork: (turnIndex) =>
       guard(async () => {
         const d = await rpc<{ entries: SessionEntry[]; leafId?: string | null }>({ type: "get_entries" });
-        const entryId = turnTailIds(d.entries, d.leafId)[turnIndex];
+        // The page holds the newest turns only, so the turn is found from the end of the conversation.
+        const fromEnd = state.turns.slice(turnIndex + 1).filter(hasUserMessage).length;
+        const entryId = turnTailIds(d.entries, d.leafId).at(-1 - fromEnd);
         if (!entryId) throw new Error(t("err.forkTarget"));
         const r = await rpc<{ cancelled?: boolean }>({ type: "fork", entryId });
         if (r?.cancelled) {

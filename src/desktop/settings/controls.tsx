@@ -1,8 +1,8 @@
 import { useId } from "react";
 import type { MessageKey } from "../../i18n";
 import { setLocale, useLocalePreference, useT } from "../../i18n";
-import { cx } from "../format";
-import { setTheme, useTheme } from "../theme";
+import { cx } from "../../ui/format";
+import { setTheme, useTheme } from "../../ui/theme";
 import { type Control, type OptId, type Row, type Value, isOpt } from "./schema";
 
 const choiceText = (tr: (key: MessageKey) => string, choice: string) => (isOpt(choice) ? tr(choice) : choice);

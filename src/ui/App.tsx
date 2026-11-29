@@ -15,7 +15,6 @@ import { cx } from "./format";
 import { RightPanel } from "./right/RightPanel";
 import { RpcDrawer } from "./RpcDrawer";
 import { RunStatus, RunWidgets } from "./RunStatus";
-import { SettingsPage } from "./settings/SettingsPage";
 import { Sidebar } from "./Sidebar";
 import { SubagentWindow } from "./SubagentWindow";
 import { StatsPanel } from "./StatsPanel";
@@ -28,7 +27,10 @@ import { WorkspaceDialog, WorkspacePicker } from "./WorkspaceDialog";
 const SUBAGENT_Z = 50;
 
 // What only the desktop app does (window title, notification clicks): its own module, never downloaded by the browser build.
-const DesktopEffects = lazy(() => import("../desktop/effects"));
+// The PWA build does not have them at all: the condition is a build constant, so the imports are dropped with it.
+const DesktopEffects = import.meta.env.MODE === "connect" ? undefined : lazy(() => import("../desktop/effects"));
+// The settings screen is the desktop's.
+const SettingsPage = import.meta.env.MODE === "connect" ? undefined : lazy(() => import("../desktop/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 
 export function App({ profileUrl, settingsApi }: { profileUrl?: string; settingsApi?: SettingsApi }) {
   const t = useT();
@@ -117,9 +119,13 @@ export function App({ profileUrl, settingsApi }: { profileUrl?: string; settings
           <SubagentWindow key={id} id={id} slot={slot} z={SUBAGENT_Z + slot} onClose={() => setSubagents((l) => l.filter((x) => x !== id))} onFocus={() => focusSubagent(id)} />
         ))}
       </div>
-      {settings && <SettingsPage profileUrl={profileUrl} api={settingsApi} onClose={() => setSettings(false)} previewSignIns={previewSignIns} onPreviewSignIn={signInPreview} />}
+      {settings && SettingsPage && (
+        <Suspense fallback={null}>
+          <SettingsPage profileUrl={profileUrl} api={settingsApi} onClose={() => setSettings(false)} previewSignIns={previewSignIns} onPreviewSignIn={signInPreview} />
+        </Suspense>
+      )}
       <Toast />
-      {desktop && (
+      {desktop && DesktopEffects && (
         <Suspense fallback={null}>
           <DesktopEffects />
         </Suspense>

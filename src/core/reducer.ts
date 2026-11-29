@@ -19,6 +19,7 @@ export function initialState(): ClientState {
   return {
     connection: "connecting",
     loading: false,
+    history: { folded: false, status: "idle" },
     compacting: false,
     device: "",
     activeCwd: "",

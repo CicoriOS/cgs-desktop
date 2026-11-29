@@ -371,7 +371,8 @@ test("Windows: the newest release's version is installed, from a registry that h
   const fake = installWinFake();
   // npmmirror still has nothing newer than .5.3: it is not asked for `latest` and not allowed in the race.
   const net = world({ has: [REGISTRIES[1], REGISTRIES[2]] });
-  const sync = createCliSync({ app, env: fake.env, home: fake.root, toolchain: stubToolchain, fetch: net.fetch });
+  // Both answer at once: with the clock fixed they tie, and the manifest's order decides, not the milliseconds between two fake answers.
+  const sync = createCliSync({ app, env: fake.env, home: fake.root, toolchain: stubToolchain, fetch: net.fetch, now: () => 0 });
   const state = await sync.start();
   expect(state).toMatchObject({ phase: "ready", version: "19.2.1-cgs.5.5" });
   expect(bunLog(fake)).toBe(`add -g @cicori/cgs@19.2.1-cgs.5.5 @ ${REGISTRIES[1]}`);

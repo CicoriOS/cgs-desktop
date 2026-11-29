@@ -4,6 +4,8 @@
 export const READ_ONLY_FRAMES: Record<string, true> = {
   get_state: true,
   get_entries: true,
+  // Answered by the host from a read of get_entries (ADR 0042).
+  get_history_page: true,
   get_messages: true,
   get_session_stats: true,
   get_subagents: true,

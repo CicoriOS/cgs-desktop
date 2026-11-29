@@ -2,10 +2,10 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { SettingsApi, UsageReport } from "../../core/settings";
 import { useLocale, useT } from "../../i18n";
-import { percentText, planTimeText, usedPercent } from "../account";
-import { useClientState } from "../client-context";
-import { formatTokens } from "../format";
-import { UsageMeter } from "../UsageMeter";
+import { percentText, planTimeText, usedPercent } from "../../ui/account";
+import { useClientState } from "../../ui/client-context";
+import { formatTokens } from "../../ui/format";
+import { UsageMeter } from "../../ui/UsageMeter";
 import type { Dimension } from "./usage";
 import { groupUsage, sumUsage, usageWindow } from "./usage";
 

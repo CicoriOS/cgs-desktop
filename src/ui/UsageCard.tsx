@@ -1,24 +1,10 @@
-import type { ReactNode } from "react";
 import { useT } from "../i18n";
 import type { AccountSnapshot } from "../core/types";
 import { badgeText, percentText, planTimeText, planTitle, usedPercent } from "./account";
-import { NATIVE_PROVIDERS, type PreviewSignIns } from "./provider-preview";
 import { UsageMeter } from "./UsageMeter";
 
-/** Preview rows of the native providers a user has "signed in" to in the settings preview. */
-export function ProviderPreviews({ signIns }: { signIns?: PreviewSignIns }) {
-  const t = useT();
-  if (!signIns) return null;
-  return NATIVE_PROVIDERS.map(({ id, name, logo, plan }) => signIns[id] ? (
-    <div className="side-provider-preview" key={id}>
-      <span className="providers-brand"><img src={`${import.meta.env.BASE_URL}${logo}`} alt="" />{name}</span>
-      <small>{plan} · {t("set.providers.previewLabel")}</small>
-    </div>
-  ) : null);
-}
-
-/** The balance and plan of the signed-in CGS account. `action` sits at the end of the first row (the web client puts its settings button there). */
-export function UsageCard({ account, now, action }: { account: AccountSnapshot; now: number; action?: ReactNode }) {
+/** The balance and plan of the signed-in CGS account. */
+export function UsageCard({ account, now }: { account: AccountSnapshot; now: number }) {
   const t = useT();
   const sub = account.subscriptions[0];
   const percent = sub ? usedPercent(sub) : 0;
@@ -29,7 +15,6 @@ export function UsageCard({ account, now, action }: { account: AccountSnapshot; 
         <span className="usage-badge">{badgeText(account)}</span>
         <span className="usage-plan">{planTitle(account)}</span>
         {account.stale && <i className="usage-stale" aria-label={t("acct.stale")} />}
-        {action}
       </div>
       <div className="usage-line">
         <span className="usage-balance">

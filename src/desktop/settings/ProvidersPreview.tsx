@@ -1,9 +1,9 @@
 import { Check, ExternalLink, KeyRound, Plus, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { useT } from "../../i18n";
-import { UsageMeter } from "../UsageMeter";
-import { OMP_PROVIDERS } from "../omp-providers";
-import { NATIVE_PROVIDERS, type NativeProvider, type PreviewSignIns } from "../provider-preview";
+import { UsageMeter } from "../../ui/UsageMeter";
+import { OMP_PROVIDERS } from "../../ui/omp-providers";
+import { NATIVE_PROVIDERS, type NativeProvider, type PreviewSignIns } from "../../ui/provider-preview";
 
 interface Custom {
   name: string;

@@ -1,5 +1,5 @@
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
 import { createClient } from "../src/core/client";
@@ -17,7 +17,7 @@ const snapshot: AccountSnapshot = {
 };
 
 /** The footer as the user sees it once the device has answered `GET /api/account` (or has not: `account` undefined). */
-async function footer(Footer: typeof AccountFooter | typeof DesktopAccountFooter, account: AccountSnapshot | undefined): Promise<Document> {
+async function footer(Footer: (props: { now: number; onOpenSettings: () => void }) => ReactNode, account: AccountSnapshot | undefined): Promise<Document> {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   vi.stubGlobal("window", window);
   vi.stubGlobal("document", document);
@@ -46,4 +46,11 @@ test("the desktop footer keeps the signed-in user under the usage", async () => 
   expect(document.querySelector("#usage")?.textContent).toContain("¥19.90");
   expect(document.querySelector("#side-user .user-name")?.textContent).toBe("alice");
   expect(document.querySelector("#side-user .avatar")).not.toBeNull();
+});
+
+test("the browser footer stays empty when the device reports no account: no settings button stands in for it", async () => {
+  const document = await footer(AccountFooter, undefined);
+  expect(document.querySelector("#usage")).toBeNull();
+  expect(document.querySelector("#side-user")).toBeNull();
+  expect(document.querySelector("button")).toBeNull();
 });

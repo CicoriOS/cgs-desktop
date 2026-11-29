@@ -75,8 +75,6 @@ input, textarea, select { font: inherit; color: inherit; }
 /* Bottom of the sidebar: the balance and plan; the desktop app adds the signed-in user with settings on the right. */
 #usage { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 9px 14px 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.35; }
 .usage-head, .usage-line, .usage-meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.side-provider-preview { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; padding: 5px 10px; font-size: 12px; }
-.side-provider-preview small { color: var(--muted); }
 .usage-line, .usage-meta { justify-content: space-between; }
 .usage-badge { flex: none; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); font: 700 10px/1.7 ui-monospace, monospace; }
 .usage-plan { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; }
@@ -101,12 +99,9 @@ input, textarea, select { font: inherit; color: inherit; }
 #side-user .avatar.skeleton { color: transparent; }
 @keyframes skeleton-sweep { to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
-#side-user .gear, .usage-head .gear { flex: none; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); }
-#side-user .gear:hover, .usage-head .gear:hover { background: var(--hover); color: var(--text); }
-#side-user .gear .i, .usage-head .gear .i { width: 17px; height: 17px; }
-/* The browser's footer has no user row: the settings button sits at the end of the usage card's first row, or alone when there is no usage. */
-.usage-head .gear { margin: -6px -6px -6px 0; }
-#side-user.gear-only { justify-content: flex-end; }
+#side-user .gear { flex: none; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); }
+#side-user .gear:hover { background: var(--hover); color: var(--text); }
+#side-user .gear .i { width: 17px; height: 17px; }
 #device { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 #device span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #device .dev-status { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 12px; }

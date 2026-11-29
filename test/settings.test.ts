@@ -3,8 +3,8 @@ import type { UsageEntry } from "../src/core/settings";
 import type { MessageKey } from "../src/i18n";
 import { en } from "../src/i18n/en";
 import { zh } from "../src/i18n/zh";
-import { searchSettings } from "../src/ui/settings/schema";
-import { groupUsage, sumUsage, usageWindow } from "../src/ui/settings/usage";
+import { searchSettings } from "../src/desktop/settings/schema";
+import { groupUsage, sumUsage, usageWindow } from "../src/desktop/settings/usage";
 
 const chinese = (k: MessageKey) => zh[k];
 const english = (k: MessageKey) => en[k];

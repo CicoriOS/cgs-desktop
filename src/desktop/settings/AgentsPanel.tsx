@@ -2,7 +2,7 @@ import { Bot, GitBranch, Globe, Plus, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ModelOption, Orchestration, RoleModel, SettingsApi } from "../../core/settings";
 import { useT } from "../../i18n";
-import { useReadOnly } from "../client-context";
+import { useReadOnly } from "../../ui/client-context";
 
 function ModelChoices({ models, value }: { models: ModelOption[]; value: string }) {
   return <>

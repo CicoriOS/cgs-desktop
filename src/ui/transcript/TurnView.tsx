@@ -8,6 +8,7 @@ import { CheckIcon, CompactIcon, CopyIcon, ForkIcon } from "../icons";
 import { Ring } from "../ring";
 import { Markdown } from "./Markdown";
 import { callNames, type Step, viewTurn } from "./process";
+import { CompactionNote } from "./CompactionNote";
 import { NoticeCard } from "./NoticeCard";
 import { useInSubagent, useRunScope } from "./scope";
 import { AskCard } from "./tools/AskCard";
@@ -136,6 +137,7 @@ export const TurnView = memo(function TurnView({ turn, index, isLast, tools }: {
 
   return (
     <>
+      {turn.compaction && <CompactionNote mark={turn.compaction} />}
       {turn.user.text && (
         <div className="msg user">
           <div className="bubble">

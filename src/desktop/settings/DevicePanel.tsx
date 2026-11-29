@@ -1,8 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import type { DeviceSettings, SettingsApi } from "../../core/settings";
 import { getLocale, useT } from "../../i18n";
-import { useActions, useClientState, useReadOnly } from "../client-context";
-import { desktop } from "../desktop";
+import { useActions, useClientState, useReadOnly } from "../../ui/client-context";
+import { desktop } from "../../ui/desktop";
 import { PasswordDialog } from "./PasswordDialog";
 
 // The desktop app's own update rows live with the desktop code; the browser build never downloads them.

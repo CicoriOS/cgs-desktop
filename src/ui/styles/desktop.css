@@ -60,3 +60,6 @@ html[data-shell="desktop"] :is(#transcript, .sub-body, .file-body, .chg-diff, #r
 #ws-menu button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; padding: 7px 10px; border-radius: 8px; text-align: left; font-size: 13.5px; }
 #ws-menu button:hover, #ws-menu button:focus-visible { background: var(--hover); outline: 0; }
 #ws-menu small { color: var(--muted); font-size: 11.5px; }
+/* Rows the settings preview adds above the footer (the preview is the desktop's). */
+.side-provider-preview { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; padding: 5px 10px; font-size: 12px; }
+.side-provider-preview small { color: var(--muted); }

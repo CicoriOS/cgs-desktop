@@ -312,6 +312,8 @@ export function createCliSync({
   confirmRestart,
   bunPin,
   fetch: fetchImpl,
+  /** The clock the registry race ranks answers with; a test fixes it so that equal answers keep the manifest's order. */
+  now,
   arch = process.arch,
   resolveProxy,
   toolchain: toolchainOverride,
@@ -338,7 +340,7 @@ export function createCliSync({
         })
       : undefined);
   const fetchFn = fetchImpl ?? ((...args) => globalThis.fetch(...args));
-  const racer = createRacer({ fetch: fetchFn });
+  const racer = createRacer({ fetch: fetchFn, ...(now ? { now } : {}) });
 
   // While the toolchain is still being prepared, `ready` is held back: the sidecar must not start before the tools it needs exist.
   let gate;
