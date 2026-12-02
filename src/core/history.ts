@@ -1,4 +1,4 @@
-import { assistantFrom, imagesOf, isReply, noticeFrom, type RawMessage, resultFrom, textOf } from "./messages";
+import { assistantFrom, imagesOf, isReply, noticeFrom, type RawMessage, resultFrom, safeguardFrom, textOf } from "./messages";
 import { newTurnId } from "./reducer";
 import type { CompactionMark, ToolCall, Turn } from "./types";
 
@@ -92,7 +92,15 @@ export function turnsFromMessages(items: Item[]): { turns: Turn[]; tools: Record
         turn.errorText = m.errorMessage;
       }
     } else if (m.role === "developer" || m.role === "custom") {
-      const notice = noticeFrom(id ?? `h${n}`, m);
+      const entryId = id ?? `h${n}`;
+      const sg = safeguardFrom(entryId, m);
+      if (sg) {
+        let turn = mark ? undefined : turns.at(-1);
+        if (!turn) turn = begin({ id: id ?? newTurnId(), user: { text: "" }, assistant: [], state: "done", startedAt: m.timestamp ?? 0 });
+        turn.assistant.push({ id: `sg-${sg.id}`, items: [sg] });
+        continue;
+      }
+      const notice = noticeFrom(entryId, m);
       if (!notice) continue;
       let turn = mark ? undefined : turns.at(-1);
       if (!turn) turn = begin({ id: id ?? newTurnId(), user: { text: "" }, assistant: [], state: "done", startedAt: m.timestamp ?? 0 });

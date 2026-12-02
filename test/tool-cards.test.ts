@@ -13,6 +13,7 @@ test("every registered omp tool has an explicit card policy", () => {
     if (name !== "think") expect(toolCardKind(name)).not.toBe("generic");
   }
   expect(toolCardKind("apply_patch")).toBe("edit");
+  expect(toolCardKind("sensitive_input")).toBe("safeguard");
   expect(toolCardKind("search")).toBe("text");
   expect(toolCardKind("mcp__example_read")).toBe("mcp");
   expect(toolCardKind("gh_pr_view")).toBe("operation");

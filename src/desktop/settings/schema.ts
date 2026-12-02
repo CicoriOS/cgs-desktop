@@ -128,11 +128,11 @@ export const PAGES: Page[] = [
     id: "safety",
     group: "agent",
     icon: ShieldCheck,
+    keywords: ["set.row.approval", "set.row.approval.d", "set.opt.safeguard", "set.opt.autoEdits", "set.opt.ask", "set.opt.yolo"],
     sections: [
       {
         title: "set.sec.approvals",
         rows: [
-          select("set.row.approval", "set.opt.ask", ["set.opt.ask", "set.opt.autoEdits", "set.opt.yolo"]),
           toggle("set.row.bashOverride", true),
           select("set.row.extTools", "set.opt.ask", ASK),
           { id: "set.row.protectedPaths", control: { kind: "area", value: ".env\n~/.ssh\n~/.cgs", rows: 3 } },

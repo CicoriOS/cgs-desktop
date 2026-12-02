@@ -8,7 +8,11 @@ import { createSettingsApi } from "./settings";
 import { createWorkspaceApi } from "./workspace";
 
 function isAccountSnapshot(value: unknown): value is AccountSnapshot {
-  return typeof value === "object" && value !== null && typeof (value as { username?: unknown }).username === "string";
+  if (typeof value !== "object" || value === null) return false;
+  return (
+    ("displayName" in value && typeof value.displayName === "string")
+    || ("email" in value && typeof value.email === "string")
+  );
 }
 
 export interface DesktopBackend {

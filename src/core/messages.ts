@@ -1,6 +1,5 @@
 import { isRecord } from "./guards";
-import type { AssistantMessage, NoticeItem, ToolCall, ToolResult } from "./types";
-
+import type { AssistantMessage, NoticeItem, SafeguardCardItem, ToolCall, ToolResult } from "./types";
 /** An omp message as it appears in frames and session entries (only the fields the client reads). */
 export interface RawMessage {
   role: string;
@@ -74,12 +73,60 @@ const TONES: Record<string, NoticeItem["tone"]> = { "system-reminder": "reminder
  * Text the harness put in front of the model, not the user: a rule injected after a stream rewind (`custom` message of type
  * `ttsr-injection`) and the reminders and notices omp adds as `developer` messages. They are shown as quiet cards (ADR 0037).
  */
+export function safeguardFrom(id: string, m: RawMessage): SafeguardCardItem | undefined {
+  if (m.role !== "custom") return undefined;
+  const isReminderRedaction =
+    m.customType === "cgs-safeguard-reminder" && isRecord(m.details) && m.details.kind === "redaction";
+  if (m.customType !== "cgs-safeguard" && !isReminderRedaction) return undefined;
+  const d = isRecord(m.details) ? m.details : {};
+  const text = textOf(m.content).trim();
+  if (d.kind === "redaction") {
+    const labels = Array.isArray(d.labels) ? d.labels.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
+    return {
+      kind: "safeguard",
+      id,
+      cardKind: "redaction",
+      source: d.source === "input" ? "input" : "tool_result",
+      ...(typeof d.toolName === "string" && d.toolName ? { toolName: d.toolName } : {}),
+      redactedCount: typeof d.redactedCount === "number" && Number.isFinite(d.redactedCount) ? d.redactedCount : labels.length,
+      labels,
+      ...(d.sensitivePath === true ? { sensitivePath: true } : {}),
+      text,
+    };
+  }
+  const outcome = d.outcome === "confirmed" || d.outcome === "blocked" ? d.outcome : "approved";
+  const triggerReasons = Array.isArray(d.triggerReasons)
+    ? d.triggerReasons.filter((x): x is string => typeof x === "string" && x.length > 0)
+    : [];
+  const humanReview =
+    d.humanReview === "approved" || d.humanReview === "denied" || d.humanReview === "timeout" || d.humanReview === "no_ui"
+      ? d.humanReview
+      : undefined;
+  return {
+    kind: "safeguard",
+    id,
+    cardKind: "audit",
+    outcome,
+    toolName: typeof d.toolName === "string" && d.toolName ? d.toolName : "bash",
+    ...(typeof d.model === "string" && d.model ? { model: d.model } : {}),
+    ...(typeof d.affinityProfile === "string" && d.affinityProfile ? { affinityProfile: d.affinityProfile } : {}),
+    reason: typeof d.reason === "string" ? d.reason : text,
+    triggerReasons,
+    commandPreview: typeof d.commandPreview === "string" ? d.commandPreview : "",
+    ...(humanReview ? { humanReview } : {}),
+    text,
+  };
+}
+
 export function noticeFrom(id: string, m: RawMessage): NoticeItem | undefined {
   const raw = textOf(m.content).trim();
   if (m.role === "custom" && m.customType === "irc") return raw ? { kind: "notice", id, tone: "ipc", text: HARNESS_BLOCK.exec(raw)?.[2] ?? raw } : undefined;
   if (m.role === "custom" && m.customType === "ttsr-injection") {
     const rules = isRecord(m.details) && Array.isArray(m.details.rules) ? m.details.rules.filter((r): r is string => typeof r === "string") : [];
     return { kind: "notice", id, tone: "rule", ...(rules.length ? { names: rules.join(", ") } : {}), text: HARNESS_BLOCK.exec(raw)?.[2] ?? raw };
+  }
+  if (m.role === "custom" && m.customType === "cgs-safeguard-reminder" && raw) {
+    return { kind: "notice", id, tone: "reminder", text: HARNESS_BLOCK.exec(raw)?.[2] ?? raw };
   }
   if (m.role !== "developer" || !raw) return undefined;
   const block = HARNESS_BLOCK.exec(raw);

@@ -27,7 +27,7 @@ export function Notice({ title, body, children }: { title: string; body?: string
   );
 }
 
-/** Shown at `/connect` without `?device=`. Nothing here constructs a connection. */
+/** Shown at `/connect` without `/{user_id}/{device_id}`. Nothing here constructs a connection. */
 export function MissingPage() {
   const t = useT();
   return <Notice title={t("connect.missing.title")} body={t("connect.missing.body")} />;

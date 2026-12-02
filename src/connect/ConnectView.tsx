@@ -7,10 +7,10 @@ import { ClientProvider } from "../ui/client-context";
 import { RelayConnection } from "./connection";
 import { StateScreen } from "./screens";
 
-/** The connect page for one device. The controller owns the link; this view only renders its state and forwards user intent. */
-export function ConnectView({ device }: { device: string }) {
+/** The connect page for one `(userId, deviceId)`. The controller owns the link; this view only renders its state and forwards user intent. */
+export function ConnectView({ userId, deviceId }: { userId: string; deviceId: string }) {
   const t = useT();
-  const relay = useMemo(() => new RelayConnection(device), [device]);
+  const relay = useMemo(() => new RelayConnection(userId, deviceId), [userId, deviceId]);
   const state = useSyncExternalStore(relay.subscribe, relay.getSnapshot);
   const [client, setClient] = useState<Client>();
   const live = state.phase === "ready" || state.phase === "readonly";

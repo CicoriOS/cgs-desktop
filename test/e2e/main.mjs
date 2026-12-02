@@ -92,8 +92,11 @@ async function runItem(number, title, fn) {
 // ---- the page --------------------------------------------------------------------------------------------------------
 let win;
 
+const shotDir = process.env.E2E_SHOTS_DIR?.trim() || "/tmp";
+
 async function shot(name) {
-  const file = `/tmp/e2e-${name}.png`;
+  fs.mkdirSync(shotDir, { recursive: true });
+  const file = path.join(shotDir, `e2e-${name}.png`);
   const image = await win.webContents.capturePage();
   fs.writeFileSync(file, image.toPNG());
   screenshots.push(file);
@@ -424,42 +427,44 @@ async function item1() {
     await waitFor(() => fake.state.device.opened, 20000, "the page opened the verification URL");
     await waitPage(`document.querySelector('#sidebar') !== null`, 40000, "main UI after login");
     log(`login: server saw ${JSON.stringify(fake.state.device)}, request log ${JSON.stringify(fake.requests.slice(0, 12))}`);
-    assert(fake.state.device.approved, "the device flow never reached approved");
+    assert(fake.state.device.approved, "the OAuth flow never reached approved");
     assert(fake.state.device.openedAt > 0 && fake.state.device.approvedAt >= fake.state.device.openedAt, "approval did not follow the opened URL");
-    assert(fake.state.device.polls >= 1, "the sidecar never polled the device session");
+    assert(fake.state.device.tokenExchanges >= 1, "the sidecar never exchanged the OAuth token");
 
-    await waitPage(`document.querySelector('#usage .usage-badge')?.textContent === "Pro"`, 30000, "account badge Pro");
+    await waitPage(`document.querySelector('#usage .usage-badge')?.textContent === "CGS"`, 30000, "account badge CGS");
     const account = await page(`({
       badge: document.querySelector('#usage .usage-badge')?.textContent,
-      plan: document.querySelector('#usage .usage-plan')?.textContent,
       balance: document.querySelector('#usage .usage-balance .usage-value')?.textContent,
       user: document.querySelector('#account .name, #account-name, .account-name')?.textContent ?? ""
     })`);
     log(`account footer: ${JSON.stringify(account)}`);
-    assert(account.balance === "$199.99", `balance is ${account.balance}, expected $199.99 from the fake usage endpoint`);
-    assert(account.plan === "Pro Max", `plan is ${account.plan}, expected Pro Max`);
+    assert(account.balance === "$199.99", `balance is ${account.balance}, expected $199.99 from /cgi/client/account`);
     const snapshot = await hostCall("account.snapshot");
-    assert(snapshot?.username === "alice" && snapshot?.tier === "pro", `snapshot ${JSON.stringify(snapshot)}`);
+    assert(snapshot?.displayName === "alice" && snapshot?.balance === "$199.99", `snapshot ${JSON.stringify(snapshot)}`);
     assert((await hostCall("state")).phase === "ready", "the sidecar is not ready after login");
 
-    // The unit is configured: its host answers, and its account poller asked the fake server for tier and usage.
+    // The unit is configured: its host answers, and its account poller asked the fake server for bootstrap and account.
     const children = await hostRequest("/api/children");
     assert(children.status === 200, `/api/children answered ${children.status}`);
-    await waitFor(() => fake.requests.includes("GET /api/device/tier") && fake.requests.includes("GET /api/device/usage"), 15000, "unit account polls");
+    await waitFor(() => fake.requests.includes("GET /cgi/client/bootstrap") && fake.requests.includes("GET /cgi/client/account"), 15000, "unit account polls");
     await shot("03-main-account");
   });
 }
 
 async function item2() {
   await runItem(2, "workspace via the UI, new conversation, streamed fake-model reply, sidebar ring, session file", async () => {
-    await click("#new-ws");
-    await waitPage(`document.querySelector('#ws-dialog input') !== null`, 10000, "workspace dialog");
-    await typeInto("#ws-dialog input", repo);
+    const firstRunPicker = await page(`document.querySelector('.ws-first input') !== null`);
+    const wsInput = firstRunPicker ? ".ws-first input" : "#ws-dialog input";
+    if (!firstRunPicker) {
+      await click("#new-ws");
+      await waitPage(`document.querySelector('#ws-dialog input') !== null`, 10000, "workspace dialog");
+    }
+    await typeInto(wsInput, repo);
     // The suggestion list is computed from the React state, so it is the proof the state (not just the DOM) moved before
     // Enter; it lists the directory itself once the typed path exists (`store.complete` only suggests directories).
-    await waitFor(async () => ((await page(`document.querySelector('#ws-dialog input')?.value`)) === repo && (await page(`document.querySelector('#ws-list')?.innerText`))?.includes(repo.split("/").pop())), 10000, "dialog suggests the typed directory");
-    await press("#ws-dialog input", "Enter");
-    await waitPage(`document.querySelector('#ws-dialog') === null`, 15000, "dialog closed");
+    await waitFor(async () => ((await page(`document.querySelector(${JSON.stringify(wsInput)})?.value`)) === repo && (await page(`document.querySelector('#ws-list')?.innerText`))?.includes(repo.split("/").pop())), 10000, "dialog suggests the typed directory");
+    await press(wsInput, "Enter");
+    await waitPage(`document.querySelector('#ws-dialog') === null && document.querySelector('.ws-first') === null && document.querySelector('#main textarea') !== null`, 15000, "workspace selected and composer ready");
     try {
       await waitFor(async () => {
         const response = await hostRequest("/api/children");
@@ -519,6 +524,54 @@ async function item2() {
     const sessions = await hostRequest("/api/sessions");
     const listed = sessions.body?.workspaces?.find((w) => w.cwd === repo)?.sessions ?? [];
     assert(listed.some((s) => s.path === sessionPath), `the session is not listed in /api/sessions: ${JSON.stringify(listed.map((s) => s.path))}`);
+  });
+}
+
+async function itemSafeguard() {
+  await runItem("2b", "Safeguard: sensitive_input masked prompt, 15s confirm dialog, live blocked SafeguardCard above reply, and zero secret leak", async () => {
+    const secretValue = "e2e-vault-s3cr3t-99";
+    const prompt = "SAFEGUARD-E2E: store secret and run curl";
+    await typeInto("#main textarea", prompt);
+    await waitPage(`document.querySelector('#send') && !document.querySelector('#send').disabled`, 10000, "send enabled for Safeguard prompt");
+    await click("#send");
+
+    // 1. sensitive_input triggers masked input dialog with secret hint.
+    await waitPage(`document.querySelector('.dlg input[type="password"]') !== null`, 25000, "masked sensitive_input dialog");
+    const secretNote = await page(`document.querySelector('.dlg .dlg-secret-note')?.textContent ?? ''`);
+    assert(secretNote.length > 0, "sensitive_input dialog did not display local-only secret hint");
+    await typeInto('.dlg input[type="password"]', secretValue);
+    await click(".dlg-btns .primary");
+
+    // 2. Safeguard reviews bash curl $CGS_SLOT_1, returns denied, and shows 15s confirm countdown dialog.
+    await waitPage(`document.querySelector('.dlg .dlg-countdown') !== null`, 25000, "Safeguard 15s confirm dialog");
+    const confirmText = await page(`document.querySelector('.dlg')?.innerText ?? ''`);
+    assert(confirmText.includes("External secret exfiltration blocked by E2E"), `unexpected confirm text: ${confirmText}`);
+    await shot("05a-safeguard-confirm");
+    await click(".dlg-btns button:not(.primary)");
+
+    // 3. Final reply settles while SafeguardCard remains visible above the reply (not collapsed inside process).
+    await waitFor(async () => (await bodyText()).includes("SAFEGUARD-E2E-DONE Command blocked by Safeguard."), 30000, "Safeguard final reply");
+    await waitFor(async () => !(await page(`document.querySelector('[data-s="work"]') !== null`)), 15000, "work ring gone after Safeguard turn");
+
+    const sgCard = await page(`(() => {
+      const card = document.querySelector('.body > .sg-card[data-tone="err"]');
+      if (!card) return null;
+      return {
+        open: card.hasAttribute('open'),
+        text: card.innerText,
+      };
+    })()`);
+    log(`SafeguardCard DOM: ${JSON.stringify(sgCard)}`);
+    assert(sgCard && sgCard.open, "blocked SafeguardCard is missing or not expanded above reply");
+    assert(sgCard.text.includes("External secret exfiltration blocked by E2E"), `SafeguardCard missing reason: ${sgCard.text}`);
+    assert(sgCard.text.includes("bash"), `SafeguardCard missing tool name: ${sgCard.text}`);
+
+    const allBody = await bodyText();
+    assert(!allBody.includes(secretValue), "secret value leaked into desktop DOM");
+    for (const req of fake.state.chat) {
+      assert(!String(req.payload ?? "").includes(secretValue), "secret value leaked to fake provider request");
+    }
+    await shot("05b-safeguard-cards");
   });
 }
 
@@ -659,7 +712,10 @@ async function item5() {
     log(`reload: provider calls for the second prompt ${JSON.stringify(secondCalls.map((c) => ({ stream: c.stream, reply: c.reply })))}`);
     assert(secondCalls.length === 1, `expected one provider call for the second prompt, got ${secondCalls.length}`);
     await shot("11-prompt-two-done");
-
+    const reloadedSgCard = await page(`document.querySelector('.body > .sg-card[data-tone="err"]')?.innerText ?? ''`);
+    assert(reloadedSgCard.includes("External secret exfiltration blocked by E2E"), `SafeguardCard missing after reload: ${reloadedSgCard}`);
+    const reloadedBody = await bodyText();
+    assert(!reloadedBody.includes("e2e-vault-s3cr3t-99"), "secret leaked after history reload");
     // Settings reads the three APIs on their real screens; each panel renders only on a successful read.
     await click("#side-user .gear");
     await waitPage(`document.querySelector('#settings') !== null`, 10000, "settings screen");
@@ -729,6 +785,7 @@ async function signOut() {
     if (!(await page(`document.querySelector('#settings') !== null`))) await click("#side-user .gear");
     await waitPage(`document.querySelector('#settings') !== null`, 10000, "settings screen");
     await clickByText("#settings-nav .set-nav-item", "Devices|设备");
+    await waitPage(`(() => { const b = document.querySelector('#settings-main .set-btn.danger'); return b && !b.disabled; })()`, 15000, "sign out button enabled");
     await clickByText("#settings-main .set-btn.danger", "Sign out|退出登录");
     await sleep(300);
     await clickByText("#settings-main .set-btn.danger", "Confirm|确认");
@@ -768,6 +825,9 @@ app.whenReady().then(async () => {
     ipcMain.handle("cgs:updater:getAutoCheck", () => true);
     ipcMain.handle("cgs:updater:setAutoCheck", () => undefined);
     ipcMain.handle("cgs:updater:check", () => ({ version: app.getVersion() }));
+    ipcMain.handle("cgs:core:status", () => ({ phase: "idle" }));
+    ipcMain.handle("cgs:core:check", () => ({ phase: "idle" }));
+    ipcMain.handle("cgs:core:upgrade", () => ({ phase: "idle" }));
     ipcMain.handle("fs:areDirectories", () => []);
     // The right panel's files and Git, exactly as main.mjs exposes them.
     registerWorkspaceIpc(ipcMain);
@@ -778,6 +838,7 @@ app.whenReady().then(async () => {
 
     await item1();
     await item2();
+    await itemSafeguard();
     await item3();
     await item4();
     await item5();

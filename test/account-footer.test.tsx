@@ -12,8 +12,18 @@ import { fakeHost, tick } from "./core/fake";
 afterEach(() => vi.unstubAllGlobals());
 
 const snapshot: AccountSnapshot = {
-  username: "alice", tier: "pro", balance: "¥19.90", stale: false, fetchedAt: 0,
-  subscriptions: [{ id: 1, planTitle: "Pro", unlimited: false, amountUsed: 25, amountTotal: 100, usedDisplay: "25", totalDisplay: "100", resetPeriod: "never", nextResetAt: 0, endTime: 0 }],
+  displayName: "alice",
+  email: "alice@example.com",
+  balance: "¥19.90",
+  wallet: {
+    balance: "¥15.00",
+    bonus: "¥4.90",
+    available: "¥19.90",
+    totalSpent: "¥25.00",
+    requestCount: 8,
+  },
+  stale: false,
+  fetchedAt: 0,
 };
 
 /** The footer as the user sees it once the device has answered `GET /api/account` (or has not: `account` undefined). */
@@ -32,10 +42,11 @@ async function footer(Footer: (props: { now: number; onOpenSettings: () => void 
   return document as unknown as Document;
 }
 
-test("the browser footer shows the usage straight away and no signed-in user row", async () => {
+test("the browser footer shows the wallet balance straight away and no signed-in user row", async () => {
   const document = await footer(AccountFooter, snapshot);
   expect(document.querySelector("#usage")?.textContent).toContain("¥19.90");
-  expect(document.querySelector("#usage .usage-plan")?.textContent).toBe("Pro");
+  expect(document.querySelector("#usage .usage-badge")?.textContent).toBe("CGS");
+  expect(document.querySelector("#usage .usage-meta")).toBeNull();
   expect(document.querySelector("#side-user")).toBeNull();
   expect(document.querySelector(".avatar")).toBeNull();
   expect(document.body.textContent).not.toContain("alice");

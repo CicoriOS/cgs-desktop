@@ -11,11 +11,24 @@ export interface UsageEntry {
   cacheSavings: number;
 }
 
+export type ServerUsageStatus = "ok" | "unavailable" | "error";
+
 export interface UsageReport {
   currency: string;
+  /** Local session usage on this device. */
   entries: UsageEntry[];
+  /** Account-wide historical usage read from the API server (`GET /cgi/billing/usage`, ADR 0061). */
+  serverEntries?: UsageEntry[];
+  serverStatus?: ServerUsageStatus;
 }
 
+export const APPROVAL_MODES = ["safeguard", "write", "always-ask", "yolo"] as const;
+export type ApprovalMode = (typeof APPROVAL_MODES)[number];
+export const DEFAULT_APPROVAL_MODE: ApprovalMode = "safeguard";
+
+export interface SafetySettings {
+  approvalMode: ApprovalMode;
+}
 export interface ModelOption {
   id: string;
   label: string;
@@ -55,8 +68,12 @@ export interface DeviceSettings {
 export interface SettingsApi {
   /** The development host stores changes in memory and never controls a real device. */
   preview?: true;
-  /** Rates are for the local usage report, not the account ledger. */
+  /** Local session usage plus optional API server account usage history. */
   usage(): Promise<UsageReport>;
+  safety?: {
+    read(): Promise<SafetySettings>;
+    save(settings: SafetySettings): Promise<SafetySettings>;
+  };
   agents: {
     read(): Promise<{ models: ModelOption[]; layout: Orchestration; defaults: Orchestration }>;
     save(layout: Orchestration): Promise<Orchestration>;

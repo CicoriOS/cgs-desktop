@@ -38,9 +38,9 @@ export default function DesktopAccountFooter({ now, onOpenSettings, previewSignI
       <div id="side-user">
         {account ? (
           <>
-            <AccountAvatar name={account.username} url={account.avatarUrl} />
-            <span className="user-name" title={account.username}>
-              {account.username}
+            <AccountAvatar name={account.displayName || account.email || "CGS"} url={account.avatarUrl} />
+            <span className="user-name" title={account.email || account.displayName}>
+              {account.displayName || account.email}
             </span>
           </>
         ) : loading ? (

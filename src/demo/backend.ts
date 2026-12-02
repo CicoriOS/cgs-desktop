@@ -15,31 +15,22 @@ export interface DemoBackend {
   host: HostApi;
 }
 
-const DAY_S = 86_400;
-
-/** Pay-as-you-go balance plus one monthly plan that is about a third used. */
+/** Demo nano-converted wallet account snapshot. */
 function demoAccount(): AccountSnapshot {
   const now = Date.now();
   return {
-    username: "林枫",
-    tier: "pro",
+    displayName: "林枫",
+    email: "linfeng@example.com",
     balance: "¥128.40",
+    wallet: {
+      balance: "¥108.40",
+      bonus: "¥20.00",
+      available: "¥128.40",
+      totalSpent: "¥36.80",
+      requestCount: 142,
+    },
     stale: false,
     fetchedAt: now,
-    subscriptions: [
-      {
-        id: 1,
-        planTitle: "Pro 月度套餐",
-        unlimited: false,
-        amountUsed: 36.8,
-        amountTotal: 100,
-        usedDisplay: "¥36.80",
-        totalDisplay: "¥100.00",
-        resetPeriod: "monthly",
-        nextResetAt: Math.floor(now / 1000) + 12 * DAY_S,
-        endTime: 0,
-      },
-    ],
   };
 }
 

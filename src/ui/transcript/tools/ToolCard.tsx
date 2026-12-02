@@ -17,6 +17,12 @@ import { type CardKind, toolCardKind } from "./cardKinds";
 /** One-line description of what a call does, for the card header. */
 export function argSummary(call: ToolCall): string {
   const a = call.args;
+  if (call.name === "sensitive_input") {
+    const d = rec(call.result?.details);
+    const varName = str(d.varName) ?? (typeof a.slot === "number" ? `CGS_SLOT_${a.slot}` : undefined);
+    const label = str(d.label) ?? str(a.label);
+    return [str(a.action), varName, label].filter(Boolean).join(" · ").slice(0, 140);
+  }
   const firstTask = rec(list(a.tasks)[0]);
   const preferred = call.name === "task" || call.name === "subagent" ? firstTask.name ?? a.name ?? firstTask.task ?? a.task : undefined;
   const operation = str(a.action ?? a.op);
@@ -131,11 +137,58 @@ function GenericBody({ call }: { call: ToolCall }) {
   );
 }
 
+function SafeguardSlotBody({ call }: { call: ToolCall }) {
+  const t = useT();
+  const details = rec(call.result?.details);
+  const action = str(call.args.action);
+  if (action === "list") {
+    const slots = list(details.slots).map(rec);
+    if (!slots.length) return <Pre>{call.result ? resultText(call) || t("tool.empty") : t("tool.running")}</Pre>;
+    return (
+      <div className="sg-slots">
+        {slots.map((s, i) => {
+          const varName = str(s.varName) ?? `CGS_SLOT_${typeof s.slot === "number" ? s.slot : i + 1}`;
+          const occupied = s.occupied === true;
+          const label = str(s.label);
+          return (
+            <div key={varName} className="sg-slot-row" data-occupied={occupied ? "1" : "0"}>
+              <span className="sg-tag">{varName}</span>
+              <span>{occupied ? (label || t("sg.slot.occupied")) : t("sg.slot.free")}</span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+  const varName = str(details.varName) ?? (typeof call.args.slot === "number" ? `CGS_SLOT_${call.args.slot}` : undefined);
+  const label = str(details.label) ?? str(call.args.label);
+  const cancelled = details.cancelled === true;
+  const overwritten = details.overwritten === true;
+  const statusText = !call.result
+    ? t("sg.slot.waiting")
+    : cancelled || call.result.isError
+      ? resultText(call) || t("sg.slot.cancelled")
+      : overwritten
+        ? t("sg.slot.overwritten")
+        : t("sg.slot.saved");
+  return (
+    <div className="sg-slot-box">
+      <div className="sg-row">
+        {varName && <span className="sg-tag">{varName}</span>}
+        {label && <span>{label}</span>}
+      </div>
+      <div className={call.result?.isError ? "errline" : "sg-note"}>{statusText}</div>
+      <div className="sg-note">{t("dialog.secretHint")}</div>
+    </div>
+  );
+}
+
 const BODY: Record<CardKind, (p: { call: ToolCall }) => JSX.Element> = {
   bash: BashBody, read: ReadBody, edit: EditBody, write: WriteBody, text: TextBody,
   eval: EvalBody, task: TaskBody, todo: TodoBody, web: WebBody, ast: AstBody,
   jobs: JobsBody, operation: OperationBody, media: OperationBody, mcp: McpBody,
   ask: TextBody, // AskCard is routed separately by the transcript.
+  safeguard: SafeguardSlotBody,
   generic: GenericBody,
 };
 

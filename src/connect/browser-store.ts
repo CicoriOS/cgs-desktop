@@ -24,8 +24,8 @@ async function open(idb: IDBFactory): Promise<IDBDatabase> {
   request.onupgradeneeded = () => request.result.createObjectStore(STORE);
   return done(request);
 }
-
-export function deviceStore(idb: IDBFactory, deviceId: string): DeviceStore {
+/** IndexedDB-backed pairing store scoped per origin and `scopeKey` (`${userId}:${deviceId}`). */
+export function deviceStore(idb: IDBFactory, scopeKey: string): DeviceStore {
   let db: Promise<IDBDatabase> | undefined;
   const run = async <T>(mode: IDBTransactionMode, act: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
     db ??= open(idb);
@@ -33,13 +33,13 @@ export function deviceStore(idb: IDBFactory, deviceId: string): DeviceStore {
   };
   return {
     async load() {
-      return ((await run("readonly", (s) => s.get(deviceId))) as SavedBrowser | undefined) ?? null;
+      return ((await run("readonly", (s) => s.get(scopeKey))) as SavedBrowser | undefined) ?? null;
     },
     async save(value) {
-      await run("readwrite", (s) => s.put(value, deviceId));
+      await run("readwrite", (s) => s.put(value, scopeKey));
     },
     async clear() {
-      await run("readwrite", (s) => s.delete(deviceId));
+      await run("readwrite", (s) => s.delete(scopeKey));
     },
   };
 }

@@ -53,13 +53,41 @@ export interface NoticeItem {
   text: string;
 }
 
+/** Structured Safeguard security audit or local redaction card emitted by cgs-safeguard (ADR 0059). */
+export type SafeguardCardItem =
+  | {
+      kind: "safeguard";
+      id: string;
+      cardKind: "audit";
+      outcome: "approved" | "confirmed" | "blocked";
+      toolName: string;
+      model?: string;
+      affinityProfile?: string;
+      reason: string;
+      triggerReasons: string[];
+      commandPreview: string;
+      humanReview?: "approved" | "denied" | "timeout" | "no_ui";
+      text: string;
+    }
+  | {
+      kind: "safeguard";
+      id: string;
+      cardKind: "redaction";
+      source: "input" | "tool_result";
+      toolName?: string;
+      redactedCount: number;
+      labels: string[];
+      sensitivePath?: boolean;
+      text: string;
+    };
+
 /** One block of an assistant message, in stream order. Notices sit in a message of their own. */
 export type AssistantItem =
   | { kind: "thinking"; text: string }
   | { kind: "text"; text: string }
   | { kind: "tool"; callId: string }
-  | NoticeItem;
-
+  | NoticeItem
+  | SafeguardCardItem;
 export interface AssistantMessage {
   id: string;
   items: AssistantItem[];
@@ -177,8 +205,8 @@ export interface QueuedMessage {
 export type Dialog =
   | { id: string; method: "form"; html: string }
   | { id: string; method: "select"; title: string; options: string[]; details?: (string | undefined)[]; initialIndex?: number; marker?: "radio" | "checkbox"; checkedIndices?: number[]; markableCount?: number }
-  | { id: string; method: "confirm"; title: string; message: string }
-  | { id: string; method: "input"; title: string; placeholder?: string; secret?: boolean }
+  | { id: string; method: "confirm"; title: string; message: string; timeout?: number }
+  | { id: string; method: "input"; title: string; placeholder?: string; secret?: boolean; timeout?: number }
   | { id: string; method: "editor"; title: string; prefill?: string };
 
 /** What goes back in `extension_ui_response` (the id is added by the client). */
@@ -421,36 +449,25 @@ export interface HostApi {
   settings?: SettingsApi;
 }
 
-export type AccountTier = "free" | "go" | "pro" | "dedicated";
-
-export interface Subscription {
-  id: number;
-  planTitle: string;
-  /** No total amount: the plan is unlimited. */
-  unlimited: boolean;
-  amountUsed: number;
-  amountTotal: number;
-  /** Display strings come from the server, formatted as in its console. */
-  usedDisplay: string;
-  totalDisplay: string;
-  resetPeriod: "never" | "daily" | "weekly" | "monthly" | "custom";
-  /** Unix seconds; 0 when none. */
-  nextResetAt: number;
-  /** Unix seconds; 0 when it does not expire. */
-  endTime: number;
+export interface AccountWalletSummary {
+  balance: string;
+  bonus: string;
+  available: string;
+  totalSpent: string;
+  requestCount: number;
 }
 
-/** `GET /api/device/usage` as the host normalises it (docs: desktop/account-billing.md, `account.snapshot`). */
+/** `GET /cgi/client/account` as the host normalises it (docs: desktop/account-billing.md, ADR 0062). */
 export interface AccountSnapshot {
-  username: string;
+  displayName: string;
+  email?: string;
   /** A picture for the account; the page draws a placeholder from the name when it is absent. */
   avatarUrl?: string;
   /** The service's website, where the account's profile page lives; a host without one (the demo) leaves it out. */
   siteUrl?: string;
-  tier: AccountTier;
-  /** The balance as the server displays it, e.g. `¥199.99`. */
+  /** The available balance as the server displays it, e.g. `¥199.99`. */
   balance: string;
-  subscriptions: Subscription[];
+  wallet?: AccountWalletSummary;
   /** The host could not refresh; this is the last value it has. */
   stale: boolean;
   /** Unix milliseconds. */

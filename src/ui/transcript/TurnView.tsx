@@ -10,6 +10,7 @@ import { Markdown } from "./Markdown";
 import { callNames, type Step, viewTurn } from "./process";
 import { CompactionNote } from "./CompactionNote";
 import { NoticeCard } from "./NoticeCard";
+import { SafeguardCard } from "./SafeguardCard";
 import { useInSubagent, useRunScope } from "./scope";
 import { AskCard } from "./tools/AskCard";
 import { ToolCard } from "./tools/ToolCard";
@@ -90,6 +91,7 @@ function CallChain({ calls }: { calls: ToolCall[] }) {
 function StepLine({ step, thinkingNow, live }: { step: Step; thinkingNow: boolean; live: boolean }) {
   const t = useT();
   if (step.kind === "ask") return <AskCard call={step.call} live={live} />;
+  if (step.kind === "safeguard") return <SafeguardCard item={step.item} />;
   if (step.kind === "calls") return <CallChain calls={step.calls} />;
   if (step.kind === "notice") return <NoticeCard item={step.item} />;
   if (step.kind === "note")
@@ -131,9 +133,10 @@ export const TurnView = memo(function TurnView({ turn, index, isLast, tools }: {
   const failedCall = view.steps.some((s) => s.kind === "calls" && s.calls.some((c) => c.status === "fail"));
   const lastStep = view.steps.length - 1;
   const line = (s: Step, i: number) => <StepLine key={i} step={s} live={live} thinkingNow={!hasReply && live && isLast && run.state === "think" && i === lastStep} />;
-  const processSteps = view.steps.flatMap((s, i) => (hasReply && s.kind === "ask" ? [] : [line(s, i)]));
-  // Once the reply starts the process folds, but the questions asked and their answers stay in view above it.
-  const keptAsks = hasReply ? view.steps.flatMap((s, i) => (s.kind === "ask" ? [line(s, i)] : [])) : [];
+  const isKept = (s: Step) => s.kind === "ask" || s.kind === "safeguard";
+  const processSteps = view.steps.flatMap((s, i) => (hasReply && isKept(s) ? [] : [line(s, i)]));
+  // Once the reply starts the process folds, but questions and Safeguard cards stay in view above it.
+  const keptAsks = hasReply ? view.steps.flatMap((s, i) => (isKept(s) ? [line(s, i)] : [])) : [];
 
   return (
     <>

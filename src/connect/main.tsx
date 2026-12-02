@@ -14,7 +14,9 @@ import { trackVisualViewport } from "./viewport";
 trackVisualViewport();
 document.documentElement.lang = getLocale() === "zh" ? "zh-CN" : "en";
 
-// `/connect?device=<client id>` (ADR 0036 §3). Without the parameter nothing is constructed: the plain page says how to get here.
-const device = new URLSearchParams(location.search).get("device")?.trim() ?? "";
+// `/connect/{user_id}/{device_id}` (ADR 0036, ADR 0060). Without valid positive integer IDs nothing is constructed.
+const MATCH = /^\/connect\/([1-9][0-9]*)\/([1-9][0-9]*)(?:\/|$)/.exec(location.pathname);
 
-createRoot(document.getElementById("root")!).render(device ? <ConnectView device={device} /> : <MissingPage />);
+createRoot(document.getElementById("root")!).render(
+  MATCH ? <ConnectView userId={MATCH[1]!} deviceId={MATCH[2]!} /> : <MissingPage />,
+);

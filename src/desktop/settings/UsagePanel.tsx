@@ -2,12 +2,10 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { SettingsApi, UsageReport } from "../../core/settings";
 import { useLocale, useT } from "../../i18n";
-import { percentText, planTimeText, usedPercent } from "../../ui/account";
 import { useClientState } from "../../ui/client-context";
 import { formatTokens } from "../../ui/format";
-import { UsageMeter } from "../../ui/UsageMeter";
 import type { Dimension } from "./usage";
-import { groupUsage, sumUsage, usageWindow } from "./usage";
+import { alignUsageSeries, groupUsage, shouldOverlayLocalUsage, sumUsage, usageWindow } from "./usage";
 
 const RANGES = [7, 30, 90] as const;
 type Range = typeof RANGES[number];
@@ -40,27 +38,61 @@ export function UsagePanel({ load }: { load?: SettingsApi["usage"] }) {
     return () => { active = false; };
   }, [load, revision]);
 
-  const entries = useMemo(() => snapshot ? usageWindow(snapshot.report.entries, range, snapshot.now) : [], [snapshot, range]);
-  const total = useMemo(() => sumUsage(entries), [entries]);
-  const series = useMemo(() => groupUsage(entries, trendBy), [entries, trendBy]);
-  const breakdown = useMemo(() => groupUsage(entries, breakdownBy), [entries, breakdownBy]);
+  const localEntries = useMemo(() => (snapshot ? usageWindow(snapshot.report.entries, range, snapshot.now) : []), [snapshot, range]);
+  const serverEntries = useMemo(
+    () => (snapshot?.report.serverEntries ? usageWindow(snapshot.report.serverEntries, range, snapshot.now) : []),
+    [snapshot, range],
+  );
+  const hasServerSeries = serverEntries.length > 0;
+  const localTotal = useMemo(() => sumUsage(localEntries), [localEntries]);
+  const serverTotal = useMemo(() => sumUsage(serverEntries), [serverEntries]);
+  const primaryTotal = hasServerSeries ? serverTotal : localTotal;
+
+  const localSeries = useMemo(() => groupUsage(localEntries, trendBy), [localEntries, trendBy]);
+  const serverSeries = useMemo(() => (trendBy === "project" ? [] : groupUsage(serverEntries, trendBy)), [serverEntries, trendBy]);
+  const localDaily = useMemo(() => groupUsage(localEntries, "day"), [localEntries]);
+  const serverDaily = useMemo(() => groupUsage(serverEntries, "day"), [serverEntries]);
+  const breakdown = useMemo(
+    () => groupUsage(breakdownBy === "project" || !hasServerSeries ? localEntries : serverEntries, breakdownBy),
+    [localEntries, serverEntries, hasServerSeries, breakdownBy],
+  );
   const money = useMemo(() => new Intl.NumberFormat(locale, { style: "currency", currency: snapshot?.report.currency ?? "USD" }), [locale, snapshot?.report.currency]);
   const format = metric === "cost" ? money.format : formatTokens;
 
   const width = 360;
   const height = 110;
   const temporal = trendBy !== "project";
-  const max = series.reduce((highest, point) => Math.max(highest, point[metric]), 1);
-  // Real time spacing: a quiet week is wider than a quiet day.
-  const points = temporal && series.length ? (() => {
-    const first = Date.parse(series[0]!.key);
-    const span = Date.parse(series.at(-1)!.key) - first;
-    return series.map((point) => ({
-      x: span ? 8 + (Date.parse(point.key) - first) / span * (width - 16) : width / 2,
-      y: height - 8 - point[metric] / max * (height - 16),
+  const usingServerTrend = temporal && hasServerSeries;
+  const showLocalOverlay = usingServerTrend && shouldOverlayLocalUsage(serverSeries, localSeries, metric);
+  const showLocalCostDiff = hasServerSeries && shouldOverlayLocalUsage(serverDaily, localDaily, "cost");
+
+  const aligned = useMemo(
+    () => (usingServerTrend ? alignUsageSeries(serverSeries, showLocalOverlay ? localSeries : []) : null),
+    [usingServerTrend, serverSeries, localSeries, showLocalOverlay],
+  );
+  const primarySeries = usingServerTrend ? aligned!.server : localSeries;
+  const overlaySeries = usingServerTrend && showLocalOverlay ? aligned!.local : [];
+
+  const rawMax = Math.max(
+    primarySeries.reduce((highest, point) => Math.max(highest, point[metric]), 0),
+    overlaySeries.reduce((highest, point) => Math.max(highest, point[metric]), 0),
+  );
+  const max = rawMax > 0 ? rawMax : 1;
+
+  // Real time spacing: a quiet week is wider than a quiet day; both lines share the exact X/Y coordinates.
+  const plot = (items: typeof primarySeries) => {
+    if (!temporal || !items.length) return [];
+    const first = Date.parse(items[0]!.key);
+    const span = Date.parse(items.at(-1)!.key) - first;
+    return items.map((point) => ({
+      x: span ? 8 + ((Date.parse(point.key) - first) / span) * (width - 16) : width / 2,
+      y: height - 8 - (point[metric] / max) * (height - 16),
       point,
     }));
-  })() : [];
+  };
+  const primaryPoints = plot(primarySeries);
+  const overlayPoints = plot(overlaySeries);
+  const hasAnyUsage = localEntries.length > 0 || serverEntries.length > 0;
 
   const tabs = <T extends Dimension>(choices: readonly T[], active: T, change: (value: T) => void, label: string) => (
     <div className="set-tabs" role="group" aria-label={label}>
@@ -71,22 +103,23 @@ export function UsagePanel({ load }: { load?: SettingsApi["usage"] }) {
   return (
     <>
       {account && (
-        <section className="set-card">
-          <div className="set-plan-head"><b>{t("acct.balance")}</b><span className="usage-value">{account.balance || "—"}</span></div>
-          {account.stale && <p className="set-desc">{t("acct.stale")}</p>}
-          {account.subscriptions.map((sub) => {
-            const percent = usedPercent(sub);
-            return (
-              <div key={sub.id} className="set-plan">
-                <div className="set-plan-head"><b>{sub.planTitle || t("set.ui.planUsage")}</b><span className="muted">{planTimeText(sub, Date.now())}</span></div>
-                {!sub.unlimited && <UsageMeter used={percent} label={sub.planTitle || t("set.ui.planUsage")} />}
-                <div className="set-plan-foot">
-                  <span className="usage-value">{sub.unlimited ? t("acct.used", { used: sub.usedDisplay || String(sub.amountUsed) }) : `${sub.usedDisplay || sub.amountUsed} / ${sub.totalDisplay || sub.amountTotal}`}</span>
-                  <span className="usage-value">{sub.unlimited ? t("acct.unlimited") : percentText(percent)}</span>
-                </div>
+        <section className="set-card set-wallet-card">
+          {account.wallet ? (
+            <>
+              {account.stale && <p className="set-desc set-wallet-stale">{t("acct.stale")}</p>}
+              <div className="set-stats set-wallet-stats">
+                <div className="set-stat"><div className="set-desc">{t("acct.wallet")}</div><b>{account.wallet.balance}</b></div>
+                <div className="set-stat"><div className="set-desc">{t("acct.bonus")}</div><b>{account.wallet.bonus}</b></div>
+                <div className="set-stat"><div className="set-desc">{t("acct.spent")}</div><b>{account.wallet.totalSpent}</b></div>
+                <div className="set-stat"><div className="set-desc">{t("acct.requests")}</div><b>{account.wallet.requestCount.toLocaleString(locale)}</b></div>
               </div>
-            );
-          })}
+            </>
+          ) : (
+            <>
+              <div className="set-plan-head"><b>{t("acct.balance")}</b><span className="usage-value">{account.balance || "—"}</span></div>
+              {account.stale && <p className="set-desc">{t("acct.stale")}</p>}
+            </>
+          )}
         </section>
       )}
       {load ? (
@@ -103,13 +136,19 @@ export function UsagePanel({ load }: { load?: SettingsApi["usage"] }) {
             <button className="set-btn" type="button" aria-label={t("set.ui.refresh")} disabled={loading} onClick={() => setRevision((n) => n + 1)}><RefreshCw className="i" /></button>
           </div>
           {(failed || loading) && <p className="set-desc" role="status">{t(failed ? "set.ui.loadFailed" : "set.ui.loading")}</p>}
-          {snapshot && (entries.length ? (
+          {snapshot?.report.serverStatus === "error" && (
+            <p className="set-desc" role="status">{t("set.ui.serverUsageError")}</p>
+          )}
+          {snapshot && (hasAnyUsage ? (
             <>
               <div className="set-usage-overview">
                 <div className="set-card">
-                  <div className="set-sec">{t("set.ui.rawCost")}</div>
-                  <strong>{money.format(total.cost)}</strong>
-                  <p className="set-desc">{t("set.ui.rawCostHelp")}</p>
+                  <div className="set-sec">{t(hasServerSeries ? "set.ui.accountSpend" : "set.ui.rawCost")}</div>
+                  <strong>{money.format(primaryTotal.cost)}</strong>
+                  {showLocalCostDiff && (
+                    <p className="set-desc set-usage-sub">{t("set.ui.localEstimate", { value: money.format(localTotal.cost) })}</p>
+                  )}
+                  <p className="set-desc">{t(hasServerSeries ? "set.ui.accountSpendHelp" : "set.ui.rawCostHelp")}</p>
                 </div>
                 <div className="set-card">
                   <div className="set-usage-chart-head">
@@ -120,27 +159,53 @@ export function UsagePanel({ load }: { load?: SettingsApi["usage"] }) {
                   </div>
                   {temporal ? (
                     <figure className="set-trend">
+                      {showLocalOverlay && (
+                        <div className="set-trend-legend">
+                          <span className="set-legend-item primary"><i aria-hidden="true" />{t("set.ui.seriesServer")}</span>
+                          <span className="set-legend-item local"><i aria-hidden="true" />{t("set.ui.seriesLocal")}</span>
+                        </div>
+                      )}
                       <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={t(`set.ui.${metric}`)}>
                         <path className="set-grid" d={`M8 ${height - 8}H${width - 8} M8 ${height / 2}H${width - 8} M8 8H${width - 8}`} />
-                        {points.length > 1 && <polyline points={points.map(({ x, y }) => `${x},${y}`).join(" ")} />}
-                        {points.map(({ x, y, point }) => <circle key={point.key} cx={x} cy={y} r={points.length > 45 ? 1.5 : 2.8}><title>{`${point.key}: ${format(point[metric])}`}</title></circle>)}
+                        {overlayPoints.length > 1 && (
+                          <polyline className="set-trend-local" data-series="local" points={overlayPoints.map(({ x, y }) => `${x},${y}`).join(" ")} />
+                        )}
+                        {primaryPoints.length > 1 && (
+                          <polyline className="set-trend-primary" data-series={usingServerTrend ? "server" : "local"} points={primaryPoints.map(({ x, y }) => `${x},${y}`).join(" ")} />
+                        )}
+                        {overlayPoints.map(({ x, y, point }) => (
+                          <circle className="set-trend-local-dot" key={`local-${point.key}`} cx={x} cy={y} r={overlayPoints.length > 45 ? 1.4 : 2.4}>
+                            <title>{`${point.key} · ${t("set.ui.seriesLocal")}: ${format(point[metric])}`}</title>
+                          </circle>
+                        ))}
+                        {primaryPoints.map(({ x, y, point }, idx) => {
+                          const localPoint = overlayPoints[idx]?.point;
+                          const label = localPoint
+                            ? `${point.key} · ${t("set.ui.seriesServer")}: ${format(point[metric])} · ${t("set.ui.seriesLocal")}: ${format(localPoint[metric])}`
+                            : `${point.key}: ${format(point[metric])}`;
+                          return (
+                            <circle className="set-trend-primary-dot" key={point.key} cx={x} cy={y} r={primaryPoints.length > 45 ? 1.5 : 2.8}>
+                              <title>{label}</title>
+                            </circle>
+                          );
+                        })}
                       </svg>
-                      <figcaption><span>{series[0]?.key}</span><span>{series.length > 1 && series.at(-1)?.key}</span></figcaption>
+                      <figcaption><span>{primarySeries[0]?.key}</span><span>{primarySeries.length > 1 && primarySeries.at(-1)?.key}</span></figcaption>
                     </figure>
                   ) : (
                     <div className="set-project-bars">
-                      {series.map((point) => <div key={point.key}><span>{point.key}</span><meter aria-label={point.key} value={point[metric]} max={max} /><span>{format(point[metric])}</span></div>)}
+                      {primarySeries.map((point) => <div key={point.key}><span>{point.key}</span><meter aria-label={point.key} value={point[metric]} max={max} /><span>{format(point[metric])}</span></div>)}
                     </div>
                   )}
                 </div>
               </div>
               <div className="set-stats">
                 {([
-                  ["tokens", formatTokens(total.tokens)],
-                  ["cached", formatTokens(total.cacheRead)],
-                  ["input", formatTokens(total.input)],
-                  ["output", formatTokens(total.output)],
-                  ["cacheSaved", money.format(total.cacheSavings)],
+                  ["tokens", formatTokens(primaryTotal.tokens)],
+                  ["cached", formatTokens(primaryTotal.cacheRead)],
+                  ["input", formatTokens(primaryTotal.input)],
+                  ["output", formatTokens(primaryTotal.output)],
+                  ["cacheSaved", money.format(primaryTotal.cacheSavings)],
                 ] as const).map(([id, value]) => (
                   <div className="set-card" key={id}><div className="set-desc">{t(`set.ui.${id}`)}</div><b>{value}</b></div>
                 ))}

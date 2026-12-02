@@ -63,7 +63,7 @@ const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30_000;
 const IDLE_RETRY_MS = 10_000;
 const LIMITED_RETRY_MS = 60_000;
-const AUTH_LOCK = "new-api:auth-refresh";
+const AUTH_LOCK = "cgs:auth-refresh";
 /**
  * How long a fingerprint the user confirmed stays good while the password is typed and the link is re-made. The first
  * connection is split in two (fingerprint, then password) and the browser may be suspended or lose the network between
@@ -122,9 +122,10 @@ class Failure extends Error {
 
 export class RelayConnection {
   readonly #deps: RelayDeps;
+  readonly #userId: number;
   readonly #deviceId: number;
   readonly #store: DeviceStore;
-  /** The conversations this browser keeps for the device; forgotten together with the pin. */
+  /** The conversations this browser keeps for `(userId, deviceId)`; forgotten together with the pin. */
   readonly history: DeviceHistory;
   readonly #listeners = new Set<() => void>();
   #state: RelayState;
@@ -151,11 +152,14 @@ export class RelayConnection {
   /** The confirmed key this socket's password handshake was answered for: no second fingerprint after it. */
   #trusted: string | null = null;
 
-  constructor(device: string, deps: RelayDeps = browserDeps()) {
+  constructor(userId: string, deviceId: string, deps: RelayDeps = browserDeps()) {
     this.#deps = deps;
-    this.#deviceId = /^[1-9][0-9]*$/.test(device) ? Number(device) : 0;
-    this.#store = deviceStore(deps.idb, device);
-    this.history = deviceHistory(deps.idb, device);
+    const positiveInt = /^[1-9][0-9]*$/;
+    this.#userId = positiveInt.test(userId) ? Number(userId) : 0;
+    this.#deviceId = positiveInt.test(deviceId) ? Number(deviceId) : 0;
+    const scopeKey = `${userId}:${deviceId}`;
+    this.#store = deviceStore(deps.idb, scopeKey);
+    this.history = deviceHistory(deps.idb, scopeKey);
     this.#state = { phase: "connecting", emoji: [], name: defaultBrowserName(deps.userAgent) };
   }
 
@@ -197,7 +201,7 @@ export class RelayConnection {
    * fingerprint, and only after the user confirmed it ask for the password (`password()` connects again).
    */
   async start(): Promise<void> {
-    if (this.#deviceId === 0) return this.#set({ phase: "missing" });
+    if (this.#userId === 0 || this.#deviceId === 0) return this.#set({ phase: "missing" });
     const saved = await this.#store.load();
     if (saved) {
       this.#set({ phase: "connecting", emoji: marksOf(saved.pin) });
@@ -317,34 +321,47 @@ export class RelayConnection {
     }, ms);
   }
 
-  async #accessToken(): Promise<string> {
+  async #refreshSession(): Promise<void> {
     const refresh = async () => {
-      const res = await this.#deps.fetch("/api/user/auth/refresh", { method: "POST", credentials: "same-origin" });
+      const res = await this.#deps.fetch("/cgi/auth/refresh", { method: "POST", credentials: "same-origin" });
       if (res.status === 401 || res.status === 403) throw new Failure("login");
       if (res.status === 429) throw new Failure("limited", undefined, retryAfterMs(res));
       if (!res.ok) throw new Failure("error", `HTTP ${res.status}`);
-      const body = (await res.json()) as { success?: boolean; data?: { access_token?: string } };
-      if (!body.success || !body.data?.access_token) throw new Failure("login");
-      return body.data.access_token;
+      const body = (await res.json().catch(() => null)) as { user_id?: unknown } | null;
+      if (typeof body?.user_id !== "number") throw new Failure("login");
     };
     return this.#deps.locks ? this.#deps.locks.request(AUTH_LOCK, { mode: "exclusive" }, refresh) : refresh();
   }
 
-  async #ticket(): Promise<string> {
-    const token = await this.#accessToken();
-    const res = await this.#deps.fetch("/api/remote/ticket", {
+  async #requestTicket(): Promise<Response> {
+    return this.#deps.fetch("/cgi/remote/tickets", {
       method: "POST",
       credentials: "same-origin",
-      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-      body: JSON.stringify({ device: this.#deviceId }),
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ user_id: this.#userId, device_id: this.#deviceId }),
     });
+  }
+
+  async #ticket(): Promise<string> {
+    let res = await this.#requestTicket();
+    if (res.status === 401) {
+      await this.#refreshSession();
+      res = await this.#requestTicket();
+    }
     if (res.status === 401) throw new Failure("login");
     if (res.status === 403) throw new Failure("forbidden");
     if (res.status === 404) throw new Failure("missing");
     if (res.status === 429) throw new Failure("limited", undefined, retryAfterMs(res));
-    const body = (await res.json().catch(() => null)) as { success?: boolean; data?: { ticket?: string } } | null;
-    if (!res.ok || !body?.success || !body.data?.ticket) throw new Failure("error", `HTTP ${res.status}`);
-    return body.data.ticket;
+    const body = (await res.json().catch(() => null)) as {
+      ticket?: unknown;
+      error?: { code?: unknown };
+    } | null;
+    if (res.status === 409) {
+      const code = body?.error?.code;
+      throw new Failure(code === "remote_disabled" ? "disabled" : "offline");
+    }
+    if (!res.ok || typeof body?.ticket !== "string" || !body.ticket) throw new Failure("error", `HTTP ${res.status}`);
+    return body.ticket;
   }
 
   async #connect(name: string): Promise<void> {
@@ -352,7 +369,7 @@ export class RelayConnection {
     try {
       const ticket = await this.#ticket();
       if (generation !== this.#generation) return;
-      const url = new URL("/relay", this.#deps.origin);
+      const url = new URL("/cgi/relay", this.#deps.origin);
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       url.searchParams.set("ticket", ticket);
       this.#open(this.#deps.createSocket(url.href), generation, name);

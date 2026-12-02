@@ -1,4 +1,4 @@
-export type CardKind = "bash" | "read" | "edit" | "write" | "text" | "eval" | "task" | "todo" | "web" | "ast" | "ask" | "jobs" | "operation" | "media" | "mcp" | "generic";
+export type CardKind = "bash" | "read" | "edit" | "write" | "text" | "eval" | "task" | "todo" | "web" | "ast" | "ask" | "jobs" | "operation" | "media" | "mcp" | "safeguard" | "generic";
 
 /** Canonical names from omp's BUILTIN_TOOLS/HIDDEN_TOOLS, plus wire names and older transcripts. */
 export const TOOL_CARD_KINDS: Readonly<Record<string, CardKind>> = {
@@ -8,6 +8,7 @@ export const TOOL_CARD_KINDS: Readonly<Record<string, CardKind>> = {
   task: "task", subagent: "task", wait: "jobs", cancel: "jobs", cancel_subagent: "jobs", send: "jobs",
   vibe_spawn: "operation", vibe_send: "operation", vibe_wait: "jobs", vibe_list: "jobs", vibe_kill: "jobs",
   web_search: "web", fetch: "web", browser: "operation", computer: "operation", github: "operation",
+  sensitive_input: "safeguard",
   lsp: "operation", debug: "operation", security_scan: "operation",
   checkpoint: "operation", rewind: "operation", context_notes: "operation", new_context: "operation",
   memory_edit: "operation", retain: "operation", recall: "operation", reflect: "operation", learn: "operation",

@@ -1,9 +1,9 @@
 import { t } from "../i18n";
 import { isRecord } from "./guards";
-import { assistantFrom, imagesOf, isReply, noticeFrom, type RawMessage, resultFrom, textOf } from "./messages";
+import { assistantFrom, imagesOf, isReply, noticeFrom, type RawMessage, resultFrom, safeguardFrom, textOf } from "./messages";
 import { mergeSubagents, subagentFromFrame, subagentsFromTaskDetails } from "./subagents";
 import { parsePhases } from "./todos";
-import type { ClientState, Controller, Dialog, NoticeItem, RingState, RunProgress, SubagentInfo, ToolCall, Turn } from "./types";
+import type { ClientState, Controller, Dialog, NoticeItem, RingState, RunProgress, SafeguardCardItem, SubagentInfo, ToolCall, Turn } from "./types";
 
 /** A streaming tool preview is kept to its tail: a long build log must not grow the state without bound. */
 export const TOOL_STREAM_LIMIT = 64 * 1024;
@@ -75,6 +75,7 @@ export interface EventFrame {
   markableCount?: number;
   placeholder?: string;
   secret?: boolean;
+  timeout?: number;
   prefill?: string;
   html?: string;
   targetId?: string;
@@ -119,9 +120,9 @@ export function dialogFrom(f: EventFrame): Dialog | undefined {
     case "select":
       return { id: f.id, method: "select", title: f.title ?? "", options: f.options ?? [], details: f.optionDetails?.map((d) => d.description), initialIndex: f.initialIndex, marker: f.selectionMarker, checkedIndices: f.checkedIndices, markableCount: f.markableCount };
     case "confirm":
-      return { id: f.id, method: "confirm", title: f.title ?? "", message: typeof f.message === "string" ? f.message : "" };
+      return { id: f.id, method: "confirm", title: f.title ?? "", message: typeof f.message === "string" ? f.message : "", ...(typeof f.timeout === "number" && Number.isFinite(f.timeout) && f.timeout > 0 ? { timeout: f.timeout } : {}) };
     case "input":
-      return { id: f.id, method: "input", title: f.title ?? "", placeholder: f.placeholder, secret: f.secret };
+      return { id: f.id, method: "input", title: f.title ?? "", placeholder: f.placeholder, secret: f.secret, ...(typeof f.timeout === "number" && Number.isFinite(f.timeout) && f.timeout > 0 ? { timeout: f.timeout } : {}) };
     case "editor":
       return { id: f.id, method: "editor", title: f.title ?? "", prefill: f.prefill };
     default:
@@ -256,6 +257,13 @@ function addNotice(s: ClientState, notice: NoticeItem, now: number): ClientState
   return { ...s, turns: replaceLast(turns, (t) => ({ ...t, assistant: [...t.assistant, { id: `notice-${notice.id}`, items: [notice] }] })) };
 }
 
+function addSafeguard(s: ClientState, item: SafeguardCardItem, now: number): ClientState {
+  const turns = s.turns.length ? s.turns : [{ id: newTurnId(), user: { text: "" }, assistant: [], state: "running" as const, startedAt: now }];
+  const last = turns.at(-1)!;
+  if (last.assistant.some((a) => a.items.some((i) => i.kind === "safeguard" && i.id === item.id))) return s;
+  return { ...s, turns: replaceLast(turns, (t) => ({ ...t, assistant: [...t.assistant, { id: `sg-${item.id}`, items: [item] }] })) };
+}
+
 function onMessage(s: ClientState, f: EventFrame, now: number): ClientState {
   const m = (typeof f.message === "object" ? f.message : undefined) ?? f.assistantMessageEvent?.partial;
   if (!m) return s;
@@ -282,7 +290,10 @@ function onMessage(s: ClientState, f: EventFrame, now: number): ClientState {
   }
 
   if (m.role === "developer" || m.role === "custom") {
-    const notice = noticeFrom(f.messageId ?? `n${s.turns.length}:${textOf(m.content).length}`, m);
+    const msgId = f.messageId ?? `n${s.turns.length}:${textOf(m.content).length}`;
+    const sg = safeguardFrom(msgId, m);
+    if (sg) return addSafeguard(s, sg, now);
+    const notice = noticeFrom(msgId, m);
     return notice ? addNotice(s, notice, now) : s;
   }
   if (m.role !== "assistant" || !f.messageId) return s;

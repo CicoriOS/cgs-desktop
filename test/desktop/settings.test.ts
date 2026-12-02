@@ -42,12 +42,14 @@ function fakeUpdater(overrides: Partial<Updater> = {}) {
 
 const DEVICE = { version: "19.2.1-cgs.5", remote: false, hasPassword: false };
 
-test("usage, agents and save go to the matching sidecar calls", async () => {
-  const report: UsageReport = { currency: "CNY", entries: [] };
+test("usage, safety, agents and save go to the matching sidecar calls", async () => {
+  const report: UsageReport = { currency: "CNY", entries: [], serverEntries: [], serverStatus: "ok" };
   const models: ModelOption[] = [{ id: "cgs-claude/claude-opus-4.5", label: "Opus 4.5", thinking: ["high"] }];
   const layout: Orchestration = { main: { model: "cgs-claude/claude-opus-4.5", thinking: "high" }, agents: [], web: "" };
   const { host, calls } = fakeHost({
     "settings.usage": report,
+    "settings.safety.read": { approvalMode: "safeguard" },
+    "settings.safety.save": { approvalMode: "write" },
     "settings.agents.read": { models, layout, defaults: layout },
     "settings.agents.save": layout,
   });
@@ -55,10 +57,14 @@ test("usage, agents and save go to the matching sidecar calls", async () => {
   expect(api).toBeDefined();
 
   await expect(api!.usage()).resolves.toEqual(report);
+  await expect(api!.safety!.read()).resolves.toEqual({ approvalMode: "safeguard" });
+  await expect(api!.safety!.save({ approvalMode: "write" })).resolves.toEqual({ approvalMode: "write" });
   await expect(api!.agents.read()).resolves.toEqual({ models, layout, defaults: layout });
   await expect(api!.agents.save(layout)).resolves.toEqual(layout);
   expect(calls).toEqual([
     { method: "settings.usage" },
+    { method: "settings.safety.read" },
+    { method: "settings.safety.save", params: { approvalMode: "write" } },
     { method: "settings.agents.read" },
     { method: "settings.agents.save", params: { layout } },
   ]);

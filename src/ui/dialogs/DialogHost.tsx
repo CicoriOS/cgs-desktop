@@ -9,13 +9,38 @@ type Answer = (a: DialogAnswer) => void;
 
 function ConfirmDialog({ d, answer }: { d: Extract<Dialog, { method: "confirm" }>; answer: Answer }) {
   const t = useT();
+  const initialMs = d.timeout && d.timeout > 0 ? d.timeout : 0;
+  const [remainingMs, setRemainingMs] = useState(initialMs);
+
+  useEffect(() => {
+    if (!d.timeout || d.timeout <= 0) {
+      setRemainingMs(0);
+      return;
+    }
+    const deadline = Date.now() + d.timeout;
+    setRemainingMs(d.timeout);
+    const timer = setInterval(() => {
+      const left = Math.max(0, deadline - Date.now());
+      setRemainingMs(left);
+      if (left <= 0) clearInterval(timer);
+    }, 250);
+    return () => clearInterval(timer);
+  }, [d.id, d.timeout]);
+
+  const hasTimeout = Boolean(d.timeout && d.timeout > 0);
+  const remainingSec = Math.ceil(remainingMs / 1000);
+  const timedOutLocally = hasTimeout && remainingMs <= 0;
+
   return (
     <div className="dlg" role="alertdialog" onKeyDown={(e) => e.key === "Escape" && answer({ confirmed: false })}>
-      <div className="dlg-title">{d.title}</div>
+      <div className="dlg-title">
+        <span>{d.title}</span>
+        {hasTimeout && <span className="dlg-countdown">{t("dialog.timeoutDeny", { n: remainingSec })}</span>}
+      </div>
       {d.message && <div className="dlg-body"><p className="pre-line">{d.message}</p></div>}
       <div className="dlg-btns">
-        <button type="button" onClick={() => answer({ confirmed: false })}>{t("dialog.confirm.no")}</button>
-        <button type="button" className="primary" autoFocus onClick={() => answer({ confirmed: true })}>{t("dialog.confirm.yes")}</button>
+        <button type="button" autoFocus={hasTimeout} onClick={() => answer({ confirmed: false })}>{t("dialog.confirm.no")}</button>
+        <button type="button" className="primary" autoFocus={!hasTimeout} disabled={timedOutLocally} onClick={() => answer({ confirmed: true })}>{t("dialog.confirm.yes")}</button>
       </div>
     </div>
   );
@@ -55,7 +80,10 @@ function TextDialog({ d, answer }: { d: Extract<Dialog, { method: "input" | "edi
         {d.method === "editor" ? (
           <textarea autoFocus rows={8} value={value} onChange={(e) => setValue(e.target.value)} />
         ) : (
-          <input autoFocus type={d.secret ? "password" : "text"} autoComplete="off" placeholder={d.placeholder} value={value} onChange={(e) => setValue(e.target.value)} />
+          <>
+            <input autoFocus type={d.secret ? "password" : "text"} autoComplete={d.secret ? "new-password" : "off"} spellCheck={d.secret ? false : undefined} placeholder={d.placeholder} value={value} onChange={(e) => setValue(e.target.value)} />
+            {d.secret && <p className="dlg-secret-note">{t("dialog.secretHint")}</p>}
+          </>
         )}
       </div>
       <div className="dlg-btns">

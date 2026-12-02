@@ -1,7 +1,7 @@
 // The settings page over the real device: the sidecar's `settings.*` calls (cgsconnect/local-channel.md §6.2) plus the
 // shell's updater for anything that updates the app itself. The demo fakes the same interface in src/demo/settings.ts,
 // so the settings UI never branches on host.
-import type { DeviceSettings, ModelOption, Orchestration, SettingsApi, UsageReport } from "../core/settings";
+import type { DeviceSettings, ModelOption, Orchestration, SafetySettings, SettingsApi, UsageReport } from "../core/settings";
 import type { DesktopHost } from "./protocol";
 
 /** What the shell reports while it checks, downloads or installs (ADR 0046 §6). */
@@ -82,6 +82,10 @@ export function createSettingsApi(host: SettingsShell["host"] = shellWindow().ho
 
   return {
     usage: () => host.call<UsageReport>("settings.usage"),
+    safety: {
+      read: () => host.call<SafetySettings>("settings.safety.read"),
+      save: (settings) => host.call<SafetySettings>("settings.safety.save", settings),
+    },
     agents: {
       read: () =>
         host.call<{ models: ModelOption[]; layout: Orchestration; defaults: Orchestration }>("settings.agents.read"),

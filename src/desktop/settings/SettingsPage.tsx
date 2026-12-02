@@ -13,6 +13,7 @@ import { AgentsPanel } from "./AgentsPanel";
 import { DevicePanel } from "./DevicePanel";
 import { ProvidersPreview } from "./ProvidersPreview";
 import type { NativeProvider, PreviewSignIns } from "../../ui/provider-preview";
+import { SafetyPanel } from "./SafetyPanel";
 import { UsagePanel } from "./UsagePanel";
 import type { Hit, Page, PageId, Row, Section, Value } from "./schema";
 import { defaultValues, GROUPS, PAGES, searchSettings } from "./schema";
@@ -94,14 +95,14 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api, p
           <div className="set-nav-head">{t("set.profile")}</div>
           {profileUrl ? (
             <a className="set-nav-item set-profile" href={profileUrl} target={desktop ? "_blank" : undefined} rel={desktop ? "noopener noreferrer" : undefined} aria-label={t("set.ui.openProfile")}>
-              {account ? <AccountAvatar name={account.username} url={account.avatarUrl} /> : <UserRound className="i" />}
-              <span>{account?.username ?? t("set.ui.openProfile")}</span>
+              {account ? <AccountAvatar name={account.displayName || account.email || "CGS"} url={account.avatarUrl} /> : <UserRound className="i" />}
+              <span>{account ? (account.displayName || account.email) : t("set.ui.openProfile")}</span>
               <ExternalLink className="i" />
             </a>
           ) : (
             <div className="set-nav-item set-profile" title={t("set.ui.noSite")} aria-disabled="true">
-              {account ? <AccountAvatar name={account.username} url={account.avatarUrl} /> : <UserRound className="i" />}
-              <span>{account?.username ?? t("set.ui.noSite")}</span>
+              {account ? <AccountAvatar name={account.displayName || account.email || "CGS"} url={account.avatarUrl} /> : <UserRound className="i" />}
+              <span>{account ? (account.displayName || account.email) : t("set.ui.noSite")}</span>
             </div>
           )}
           {GROUPS.map((group) => (
@@ -136,6 +137,7 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api, p
             ) : page && (
               <>
                 {page.id === "models" && api?.preview && <ProvidersPreview signIns={previewSignIns} onSignIn={onPreviewSignIn} />}
+                {page.id === "safety" && <SafetyPanel api={api?.safety} />}
                 {page.id === "agents" && <AgentsPanel api={api?.agents} />}
                 {!!page.sections.length && <p className="set-note">{t("set.dummyNote")}</p>}
                 {page.sections.map(renderSection)}

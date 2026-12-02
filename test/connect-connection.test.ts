@@ -72,6 +72,7 @@ interface World {
   outdated: boolean;
   /** How many of the next sockets never get a relay session (a link that dies before it starts). */
   silent: number;
+  needsRefresh?: boolean;
 }
 
 const open: RelayConnection[] = [];
@@ -81,15 +82,24 @@ async function world(): Promise<World> {
   return { idb: new IDBFactory(), credentials: createDeviceCredentials(await createPasswordVerifier(PASSWORD)), sockets: [], devices: [], refreshStatus: 200, ticketStatus: 200, onFrame: () => {}, greeting: { k: "hello", proto: 1 }, clock: 1_000_000, outdated: false, silent: 0 };
 }
 
-function connect(w: World, device = "7"): RelayConnection {
+function connect(w: World, device = "7", userId = "42"): RelayConnection {
   let seq = 0;
+  let authed = !(w.needsRefresh ?? w.refreshStatus !== 200);
   const deps: RelayDeps = {
     fetch: (async (input: string | URL | Request) => {
       const url = String(input);
       const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
-      if (url.endsWith("/auth/refresh")) return w.refreshStatus === 200 ? json(200, { success: true, data: { access_token: "tok" } }) : json(w.refreshStatus, { success: false });
-      if (!url.endsWith("/api/remote/ticket")) return json(404, { error: "Invalid URL" });
-      return w.ticketStatus === 200 ? json(200, { success: true, data: { ticket: "T" } }) : json(w.ticketStatus, { success: false });
+      if (url.endsWith("/cgi/auth/refresh")) {
+        if (w.refreshStatus === 200) {
+          authed = true;
+          return json(200, { user_id: Number(userId), expires_in: 900 });
+        }
+        return json(w.refreshStatus, { error: { code: "unauthorized" } });
+      }
+      if (!url.endsWith("/cgi/remote/tickets")) return json(404, { error: "Invalid URL" });
+      if (!authed) return json(401, { error: { code: "unauthorized" } });
+      if (w.ticketStatus === 409) return json(409, { error: { code: "remote_disabled" } });
+      return w.ticketStatus === 200 ? json(200, { ticket: "T", expires_in: 60 }) : json(w.ticketStatus, { error: { code: "forbidden" } });
     }) as typeof fetch,
     createSocket: (url) => {
       let socket!: FakeSocket;
@@ -112,13 +122,13 @@ function connect(w: World, device = "7"): RelayConnection {
       return socket as unknown as WebSocket;
     },
     idb: w.idb,
-    origin: new URL("https://cgs.example/connect/?device=" + device),
+    origin: new URL(`https://cgs.example/connect/${userId}/${device}`),
     userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/150.0",
     setTimeout: (fn) => setTimeout(fn, 5),
     clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
     now: () => w.clock,
   };
-  const c = new RelayConnection(device, deps);
+  const c = new RelayConnection(userId, device, deps);
   open.push(c);
   return c;
 }
@@ -153,7 +163,7 @@ test("first connection: fingerprint to confirm, then the password, then the host
   expect(c.getSnapshot().phase).toBe("fingerprint");
   expect(c.getSnapshot().name).toBe("Chrome on Linux");
   expect(c.getSnapshot().emoji).toHaveLength(12);
-  expect(w.sockets[0]!.url).toBe("wss://cgs.example/relay?ticket=T");
+  expect(w.sockets[0]!.url).toBe("wss://cgs.example/cgi/relay?ticket=T");
   expect(w.sockets[0]!.readyState).toBe(3);
   expect(w.credentials.browsers).toEqual([]);
 
@@ -250,7 +260,7 @@ test("a device whose key changed is refused until the user confirms and signs in
   await until(again, "fingerprint");
 });
 
-test("without a console login the page asks to sign in; without the entitlement it says so", async () => {
+test("without a console login the page asks to sign in; without the entitlement or when disabled it says so", async () => {
   const w = await world();
   w.refreshStatus = 401;
   const c = connect(w);
@@ -262,6 +272,18 @@ test("without a console login the page asks to sign in; without the entitlement 
   const d = connect(v);
   await d.start();
   await until(d, "forbidden");
+
+  const r = await world();
+  r.ticketStatus = 409;
+  const e = connect(r);
+  await e.start();
+  await until(e, "disabled");
+
+  const ref = await world();
+  ref.needsRefresh = true;
+  const f = connect(ref);
+  await f.start();
+  await until(f, "fingerprint");
 });
 
 test("a child stream is opened at the path naming its child, which is how the device finds it", async () => {

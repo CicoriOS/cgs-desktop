@@ -50,7 +50,7 @@ async function keys(index: IDBIndex, range: IDBValidKey | IDBKeyRange | null, di
   return out;
 }
 
-export function deviceHistory(idb: IDBFactory, device: string, now: () => number = Date.now): DeviceHistory {
+export function deviceHistory(idb: IDBFactory, scopeKey: string, now: () => number = Date.now): DeviceHistory {
   let db: Promise<IDBDatabase> | undefined;
   const open = () => {
     db ??= (() => {
@@ -64,7 +64,7 @@ export function deviceHistory(idb: IDBFactory, device: string, now: () => number
     })();
     return db;
   };
-  const idOf = (path: string) => `${device}\n${path}`;
+  const idOf = (path: string) => `${scopeKey}\n${path}`;
   return {
     async load(path) {
       const row = (await done((await open()).transaction(STORE, "readonly").objectStore(STORE).get(idOf(path)))) as Row | undefined;
@@ -73,7 +73,7 @@ export function deviceHistory(idb: IDBFactory, device: string, now: () => number
     async save(path, session) {
       const tx = (await open()).transaction(STORE, "readwrite");
       const store = tx.objectStore(STORE);
-      const row: Row = { id: idOf(path), device, at: now(), turns: session.turns, tools: session.tools, title: session.title };
+      const row: Row = { id: idOf(path), device: scopeKey, at: now(), turns: session.turns, tools: session.tools, title: session.title };
       store.put(row);
       for (const id of (await keys(store.index("at"), null, "prev")).slice(KEPT_SESSIONS)) store.delete(id);
       await finished(tx);
@@ -81,7 +81,7 @@ export function deviceHistory(idb: IDBFactory, device: string, now: () => number
     async clear() {
       const tx = (await open()).transaction(STORE, "readwrite");
       const store = tx.objectStore(STORE);
-      for (const id of await keys(store.index("device"), device, "next")) store.delete(id);
+      for (const id of await keys(store.index("device"), scopeKey, "next")) store.delete(id);
       await finished(tx);
     },
   };
