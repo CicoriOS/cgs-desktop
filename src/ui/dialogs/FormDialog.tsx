@@ -3,6 +3,7 @@ import { collect, type FieldError, type FieldInput, initialInput } from "../../c
 import { type ChoiceField, type FormBlock, type FormField, type FormSpan, parseHtmlForm, type TextField } from "../../core/html-form/parse";
 import { useT } from "../../i18n";
 import { cx } from "../format";
+import { ImageZoom, mimeFromDataUrl } from "../image-preview";
 
 function Spans({ spans }: { spans: readonly FormSpan[] }) {
   return (
@@ -43,10 +44,22 @@ function Block({ block }: { block: Exclude<FormBlock, { kind: "field" }> }) {
           </table>
         </div>
       );
-    case "image":
-      return SAFE_IMAGE.test(block.src) ? <img className="f-img" alt={block.alt} src={block.src} /> : <p className="muted">{block.alt}</p>;
-    case "svg":
-      return <img className="f-img" alt={block.alt} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(block.markup)}`} />; // an <img> never runs scripts
+    case "image": {
+      if (!SAFE_IMAGE.test(block.src)) return <p className="muted">{block.alt}</p>;
+      return (
+        <ImageZoom items={[{ src: block.src, title: block.alt || undefined, mimeType: mimeFromDataUrl(block.src) }]} index={0} className="f-zoom">
+          <img className="f-img" alt={block.alt} src={block.src} />
+        </ImageZoom>
+      );
+    }
+    case "svg": {
+      const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(block.markup)}`;
+      return (
+        <ImageZoom items={[{ src, title: block.alt || undefined, mimeType: "image/svg+xml" }]} index={0} className="f-zoom">
+          <img className="f-img" alt={block.alt} src={src} /> {/* an <img> never runs scripts */}
+        </ImageZoom>
+      );
+    }
   }
 }
 

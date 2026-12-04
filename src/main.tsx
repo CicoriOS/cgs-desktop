@@ -1,9 +1,10 @@
 import { useEffect, useMemo } from "react";
 import { createRoot } from "react-dom/client";
-import { createClient } from "./core/client";
+import { createClient, type ClientOptions } from "./core/client";
 import { bridgeHost, webSocketTransport } from "./core/transport";
 import type { HostApi, RpcTransport } from "./core/types";
 import type { DesktopHost } from "./desktop/protocol";
+import type { DesktopBackend } from "./desktop/backend";
 import { ClosePrompt } from "./desktop/close-prompt";
 import { getLocale } from "./i18n";
 import { App } from "./ui/App";
@@ -24,7 +25,7 @@ if (desktop) document.documentElement.dataset.shell = "desktop";
 if (desktop?.glass) document.documentElement.dataset.glass = "";
 
 type Connect = (childId: string) => RpcTransport;
-type Backend = { kind: "web"; connect: Connect; host: HostApi } | { kind: "desktop"; connect: Connect; host: HostApi; link: DesktopHost };
+type Backend = { kind: "web"; connect: Connect; host: HostApi } | (DesktopBackend & { kind: "desktop"; link: DesktopHost });
 
 /**
  * Three backends, in order: `?demo` (in-memory sessions, the desktop dev shell's default), the desktop sidecar
@@ -45,8 +46,8 @@ async function backend(): Promise<Backend> {
   return { kind: "web", connect: webSocketTransport(wsUrl), host: bridgeHost };
 }
 
-function AppRoot({ connect, host, profileUrl }: { connect: Connect; host: HostApi; profileUrl?: string }) {
-  const client = useMemo(() => createClient(connect, host), [connect, host]);
+function AppRoot({ connect, host, autoCompact, profileUrl }: { connect: Connect; host: HostApi; autoCompact?: ClientOptions["autoCompact"]; profileUrl?: string }) {
+  const client = useMemo(() => createClient(connect, host, { autoCompact }), [connect, host, autoCompact]);
   // The desktop shell unmounts the app while the link is down (startup/link page): its polling must stop with it.
   useEffect(() => () => client.close(), [client]);
   return (
@@ -58,10 +59,16 @@ function AppRoot({ connect, host, profileUrl }: { connect: Connect; host: HostAp
 
 const resolved = await backend();
 const server = import.meta.env.VITE_CGS_BASE_URL;
-const profileUrl = /^https?:\/\//i.test(server ?? "") && URL.canParse(server) ? new URL("/profile", server).href : undefined;
+const profileUrl = typeof server === "string" && /^https?:\/\//i.test(server) && URL.canParse(server) ? new URL("/profile", server).href : undefined;
 const root = createRoot(document.getElementById("root")!);
 // The element is not mounted here; the desktop shell mounts it only in the `ready` phase (ADR 0046 §1).
-const app = <AppRoot connect={resolved.connect} host={resolved.host} profileUrl={profileUrl} />;
+// One shell: every window of the desktop app, the in-memory demo included, is the multi-tab window (ADR 0066).
+// Only a plain browser (the web client and the PWA) keeps the single-conversation app.
+const multiTab = desktop?.tabs !== undefined;
+const { TabsApp } = multiTab ? await import("./ui/tabs/TabsApp") : { TabsApp: undefined };
+const app = multiTab && TabsApp
+  ? <TabsApp connect={resolved.connect} host={resolved.host} autoCompact={resolved.kind === "desktop" ? resolved.autoCompact : undefined} profileUrl={profileUrl} settingsApi={resolved.host.settings} />
+  : <AppRoot connect={resolved.connect} host={resolved.host} autoCompact={resolved.kind === "desktop" ? resolved.autoCompact : undefined} profileUrl={profileUrl} />;
 
 // The window close prompt exists in every desktop phase, including the startup pages; it renders nothing in a browser.
 if (resolved.kind === "desktop") {

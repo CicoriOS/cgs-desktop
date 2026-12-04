@@ -61,7 +61,7 @@ function table(lines: string[], start: number): [string, number] {
 }
 
 /** Converts markdown to blocks; consecutive HTML is merged so the page renders one chunk per run of ordinary text. */
-export function markdownBlocks(src: string, allowDiagrams = true): MdBlock[] {
+export function markdownBlocks(src: string, allowDiagrams = true, allowImagePreview = true): MdBlock[] {
   const out: MdBlock[] = [];
   const html = (h: string) => {
     const last = out.at(-1);
@@ -81,7 +81,7 @@ export function markdownBlocks(src: string, allowDiagrams = true): MdBlock[] {
       const body = code.join("\n");
       const lang = fence[1]!.toLowerCase();
       if (closed && allowDiagrams && lang === "mermaid") out.push({ kind: "mermaid", src: body });
-      else if (closed && lang === "svg") html(`<div class="svg-box"><img alt="svg" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(body)}"></div>`);
+      else if (closed && lang === "svg") html(`<div class="svg-box"><img${allowImagePreview ? ' class="zoomable"' : ""} alt="svg" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(body)}"></div>`);
       else html(`<pre><code>${escapeHtml(body)}</code></pre>`);
     } else if (head) {
       html(`<h${head[1]!.length}>${inline(head[2]!)}</h${head[1]!.length}>`);
@@ -92,7 +92,7 @@ export function markdownBlocks(src: string, allowDiagrams = true): MdBlock[] {
     } else if (line.startsWith(">")) {
       const q: string[] = [];
       for (; i < lines.length && lines[i]!.startsWith(">"); i++) q.push(lines[i]!.replace(/^>\s?/, ""));
-      html(`<blockquote>${markdownBlocks(q.join("\n"), false).map((b) => (b.kind === "html" ? b.html : "")).join("")}</blockquote>`);
+      html(`<blockquote>${markdownBlocks(q.join("\n"), false, allowImagePreview).map((b) => (b.kind === "html" ? b.html : "")).join("")}</blockquote>`);
     } else if (line.includes("|") && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]!)) {
       const [h, next] = table(lines, i);
       html(h);

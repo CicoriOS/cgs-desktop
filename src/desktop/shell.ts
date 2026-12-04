@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react";
 import { useActions, useClientState } from "../ui/client-context";
 import { desktop } from "../ui/desktop";
 
-export function useShellOpenChild(): void {
+export function useShellOpenChild(openSession?: (sessionPath: string, cwd: string) => void): void {
   const actions = useActions();
   const children = useClientState((state) => state.children);
   const latest = useRef(children);
@@ -18,7 +18,9 @@ export function useShellOpenChild(): void {
       const sessionPath = target.sessionPath ?? child?.sessionPath;
       const cwd = target.cwd ?? child?.cwd;
       // A child without a session file yet has nothing to open; the next notification will carry it.
-      if (sessionPath && cwd) void actions.openSession(sessionPath, cwd);
+      if (!sessionPath || !cwd) return;
+      if (openSession) openSession(sessionPath, cwd);
+      else void actions.openSession(sessionPath, cwd);
     });
-  }, [actions]);
+  }, [actions, openSession]);
 }

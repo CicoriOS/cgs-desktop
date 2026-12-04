@@ -11,14 +11,18 @@
 // the CGS_SIDECAR override (patched omp + the cgscli sidecar). The omp children need the CGS extension, which the release
 // launcher seeds into <agentDir>/config.yml; this driver writes the same two entries before the sidecar starts. Override
 // the paths with E2E_BUN / E2E_OMP_CLI / E2E_SIDECAR / E2E_EXTENSION.
+// E2E_STARTUP_ONLY=1 runs login, first prompt and the local-channel benchmark. On Windows, use this mode and provide
+// absolute paths through the four overrides, with a patched omp bundle at E2E_OMP_CLI and Git on PATH.
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, ipcMain, protocol } from "electron";
+import { app, BrowserWindow, ipcMain, protocol, screen } from "electron";
 import { APP_URL, handleAppRequests, registerAppScheme } from "../../desktop/app-protocol.mjs";
 import { shutdownLocalHost, startLocalHost } from "../../desktop/host-ipc.mjs";
+import { createTabWindows } from "../../desktop/tab-windows.mjs";
 import { registerWorkspaceIpc } from "../../desktop/workspace.mjs";
 import { startFakeCgs } from "./fake-cgs.mjs";
 
@@ -29,6 +33,10 @@ const ompCli = process.env.E2E_OMP_CLI?.trim() || "/tmp/p19/packages/coding-agen
 const sidecarPath = process.env.E2E_SIDECAR?.trim() || "/mnt/workspace/cgscli/packages/connect/src/desktop/sidecar.ts";
 const extensionPath = process.env.E2E_EXTENSION?.trim() || "/mnt/workspace/cgscli/plugin/omp-extension/index.ts";
 const distRoot = path.join(root, "dist");
+const liveBase = process.env.E2E_LIVE_BASE_URL?.trim();
+const liveModel = process.env.E2E_LIVE_MODEL?.trim();
+const startupOnly = process.env.E2E_STARTUP_ONLY === "1";
+const windows = process.platform === "win32";
 
 // ---- isolation (before Electron, the sidecar or the daemon look at any path) -----------------------------------------
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "cgs-e2e-home-"));
@@ -36,6 +44,7 @@ const agentDir = path.join(home, ".cgs", "agent");
 const daemonDir = path.join(home, "daemon");
 const repo = path.join(home, "repo");
 for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"]) delete process.env[key];
+delete process.env.CGS_DAEMON_TCP;
 Object.assign(process.env, {
   HOME: home,
   CGS_DAEMON_DIR: daemonDir,
@@ -47,7 +56,13 @@ Object.assign(process.env, {
   CGS_CLOUDFLARE: "0",
   CGS_SIDECAR: JSON.stringify([bun, ompCli, "__cgs_worker_module", sidecarPath]),
 });
+if (windows) Object.assign(process.env, {
+  USERPROFILE: home,
+  APPDATA: path.join(home, "Roaming"),
+  LOCALAPPDATA: path.join(home, "Local"),
+});
 app.disableHardwareAcceleration();
+if (liveBase) app.commandLine.appendSwitch("unsafely-treat-insecure-origin-as-secure", new URL(liveBase).origin);
 app.setPath("userData", path.join(home, "userdata"));
 registerAppScheme(protocol);
 
@@ -57,6 +72,7 @@ const log = (...args) => console.log(`[e2e +${((Date.now() - started) / 1000).to
 const results = [];
 const screenshots = [];
 let fake;
+let fakeGateway;
 let second;
 
 function assert(condition, message) {
@@ -86,13 +102,16 @@ async function runItem(number, title, fn) {
   } catch (error) {
     results.push({ number, title, ok: false, error });
     log(`FAIL ${number}. ${title}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+    if (number === 1 || number === 2) throw error;
   }
 }
 
 // ---- the page --------------------------------------------------------------------------------------------------------
 let win;
+// The multi-window tab registry (ADR 0066 §5): the window shell asks `cgs:tabs:initial` before it renders anything.
+let tabWindows;
 
-const shotDir = process.env.E2E_SHOTS_DIR?.trim() || "/tmp";
+const shotDir = process.env.E2E_SHOTS_DIR?.trim() || os.tmpdir();
 
 async function shot(name) {
   fs.mkdirSync(shotDir, { recursive: true });
@@ -205,6 +224,7 @@ function createWindow() {
       additionalArguments: ["--cgs-system-locale=en"],
     },
   });
+  tabWindows.register(browser);
   browser.webContents.on("console-message", (_event, level, message) => {
     if (level >= 2) console.error(`renderer: ${message}`);
   });
@@ -212,10 +232,16 @@ function createWindow() {
   // The login gate calls window.open on the verification URL. A real browser would show the approval page; the fake
   // server approves on that GET, so fetching it here *is* the user's browser step.
   browser.webContents.setWindowOpenHandler(({ url }) => {
+    if (liveBase) {
+      if (new URL(url).origin !== new URL(liveBase).origin) return { action: "deny" };
+      loginBrowser = new BrowserWindow({ width: 850, height: 760, webPreferences: { sandbox: true } });
+      void loginBrowser.loadURL(url).catch((error) => log(`test login load: ${error.code}`));
+      return { action: "deny" };
+    }
     void (async () => {
       try {
         const response = await fetch(url);
-        log(`login: opened verification URL ${url} -> HTTP ${response.status}`);
+        log(`login: opened ${new URL(url).pathname} -> HTTP ${response.status}`);
       } catch (error) {
         log(`login: opening the verification URL failed: ${error instanceof Error ? error.message : error}`);
       }
@@ -368,8 +394,8 @@ function makeRepo() {
   git("commit", "-q", "-m", "initial");
 }
 
-/** The first `.jsonl` under <agentDir>/sessions whose text contains `needle`. */
-function findSession(needle) {
+/** The first `.jsonl` under <agentDir>/sessions with `needle` in an assistant message. */
+function findSession(prompt, needle) {
   const base = path.join(agentDir, "sessions");
   const stack = [base];
   while (stack.length) {
@@ -385,7 +411,14 @@ function findSession(needle) {
       if (entry.isDirectory()) stack.push(full);
       else if (entry.name.endsWith(".jsonl")) {
         try {
-          if (fs.readFileSync(full, "utf8").includes(needle)) return full;
+          const contents = fs.readFileSync(full, "utf8");
+          if (contents.includes(prompt) && contents.split("\n").some((line) => {
+            if (!line || (needle && !line.includes(needle))) return false;
+            const message = JSON.parse(line).message;
+            const matches = (value) => value?.trim() && (!needle || value.includes(needle));
+            return message?.role === "assistant" && (typeof message.content === "string"
+              ? matches(message.content) : message.content?.some((part) => part.type === "text" && matches(part.text)));
+          })) return full;
         } catch {
           /* ignore */
         }
@@ -397,17 +430,57 @@ function findSession(needle) {
 
 function seedAgentDir() {
   fs.mkdirSync(agentDir, { recursive: true });
-  // What scripts/release-launcher.ts seeds: the omp children load the CGS extension from the agent dir's config, and the
-  // default model is the fake server's (the cloud layout would write the same selector).
+  // The omp children load the CGS extension and initial model from the agent dir's config.
   fs.writeFileSync(
     path.join(agentDir, "config.yml"),
-    `# seeded for the e2e run\nextensions:\n  - ${JSON.stringify(extensionPath)}\nmodelRoles:\n  default: ${fake.defaultSelector}\n`,
+    `# seeded for the e2e run\nextensions:\n  - ${JSON.stringify(extensionPath)}\nmodelRoles:\n  default: ${JSON.stringify(liveBase ? liveModel : fake.defaultSelector)}\n`,
   );
+  if (liveBase) {
+    const [provider, modelId] = liveModel.split("/");
+    // Limit the reservation in this isolated profile. The deployed catalog and billing policy stay unchanged.
+    fs.writeFileSync(path.join(agentDir, "models.yml"), JSON.stringify({
+      providers: { [provider]: { modelOverrides: { [modelId]: { maxTokens: 2048 } } } },
+    }));
+  }
 }
 
 // ---- items -----------------------------------------------------------------------------------------------------------
 let childId;
 let sessionPath;
+let loginBrowser;
+
+async function liveLogin() {
+  await runItem(1, "browser approval against the actual test server and desktop bootstrap", async () => {
+    await waitPage(`document.querySelector('[data-host-state="signed-out"]') !== null`, 15000, "login gate");
+    await click(".login-btn.primary");
+    await waitFor(() => loginBrowser, 8000, "test authorization window");
+    const web = loginBrowser.webContents;
+    const run = (source) => web.executeJavaScript(source);
+    const has = (selector, label) => waitFor(() => run(`!!document.querySelector(${sel(selector)})`), 12000, label);
+    const enter = async (selector, text) => {
+      await run(`document.querySelector(${sel(selector)}).focus()`);
+      web.insertText(text);
+    };
+    await has("#login-email", "test account email field");
+    await enter("#login-email", process.env.E2E_LIVE_EMAIL);
+    await has("form:has(#login-email) button:enabled", "send code enabled");
+    await run(`document.querySelector('form:has(#login-email) button').click()`);
+    await has('input[autocomplete="one-time-code"]', "test account code field");
+    await enter('input[autocomplete="one-time-code"]', process.env.E2E_LIVE_OTP);
+    await waitFor(() => run(`(() => {
+      const button = [...document.querySelectorAll("button:enabled")].find((el) =>
+        /^(Authorize & Connect|授权并连接设备)$/i.test(el.innerText.trim()));
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`), 12000, "test device authorization button");
+    await waitPage(`document.querySelector('#sidebar') !== null`, 20000, "main UI after real OAuth");
+    loginBrowser.close();
+    assert((await hostCall("state")).phase === "ready", "sidecar is not ready");
+    assert((await hostRequest("/api/children")).status === 200, "daemon host is not configured");
+    await shot("live-account");
+  });
+}
 
 async function item1() {
   await runItem(1, "signed-out start, browser login through the gate, account footer and configured unit", async () => {
@@ -426,10 +499,10 @@ async function item1() {
     if (await page(`document.querySelector('.login-btn.primary.compact') !== null`)) await shot("02-login-waiting");
     await waitFor(() => fake.state.device.opened, 20000, "the page opened the verification URL");
     await waitPage(`document.querySelector('#sidebar') !== null`, 40000, "main UI after login");
-    log(`login: server saw ${JSON.stringify(fake.state.device)}, request log ${JSON.stringify(fake.requests.slice(0, 12))}`);
     assert(fake.state.device.approved, "the OAuth flow never reached approved");
     assert(fake.state.device.openedAt > 0 && fake.state.device.approvedAt >= fake.state.device.openedAt, "approval did not follow the opened URL");
     assert(fake.state.device.tokenExchanges >= 1, "the sidecar never exchanged the OAuth token");
+    log(`login: approved, ${fake.state.device.tokenExchanges} token exchange(s)`);
 
     await waitPage(`document.querySelector('#usage .usage-badge')?.textContent === "CGS"`, 30000, "account badge CGS");
     const account = await page(`({
@@ -440,7 +513,15 @@ async function item1() {
     log(`account footer: ${JSON.stringify(account)}`);
     assert(account.balance === "$199.99", `balance is ${account.balance}, expected $199.99 from /cgi/client/account`);
     const snapshot = await hostCall("account.snapshot");
-    assert(snapshot?.displayName === "alice" && snapshot?.balance === "$199.99", `snapshot ${JSON.stringify(snapshot)}`);
+    assert(snapshot?.displayName === "alice" && snapshot?.balance === "$199.99", "unexpected account snapshot");
+    const hostAccount = await hostRequest("/api/account");
+    assert(hostAccount.status === 200 && hostAccount.body?.displayName === "alice", "unexpected host account response");
+    const accountPayload = JSON.stringify(hostAccount.body);
+    const desktopPayload = JSON.stringify(snapshot);
+    for (const token of [fake.account.accessToken, fake.account.refreshToken]) {
+      assert(!desktopPayload.includes(token), "device credential leaked into the desktop worker snapshot");
+      assert(!accountPayload.includes(token), "device credential leaked into the host account endpoint");
+    }
     assert((await hostCall("state")).phase === "ready", "the sidecar is not ready after login");
 
     // The unit is configured: its host answers, and its account poller asked the fake server for bootstrap and account.
@@ -452,7 +533,7 @@ async function item1() {
 }
 
 async function item2() {
-  await runItem(2, "workspace via the UI, new conversation, streamed fake-model reply, sidebar ring, session file", async () => {
+  await runItem(2, "workspace via the UI, new conversation, streamed model reply, sidebar ring, session file", async () => {
     const firstRunPicker = await page(`document.querySelector('.ws-first input') !== null`);
     const wsInput = firstRunPicker ? ".ws-first input" : "#ws-dialog input";
     if (!firstRunPicker) {
@@ -462,9 +543,9 @@ async function item2() {
     await typeInto(wsInput, repo);
     // The suggestion list is computed from the React state, so it is the proof the state (not just the DOM) moved before
     // Enter; it lists the directory itself once the typed path exists (`store.complete` only suggests directories).
-    await waitFor(async () => ((await page(`document.querySelector(${JSON.stringify(wsInput)})?.value`)) === repo && (await page(`document.querySelector('#ws-list')?.innerText`))?.includes(repo.split("/").pop())), 10000, "dialog suggests the typed directory");
+    await waitFor(async () => ((await page(`document.querySelector(${JSON.stringify(wsInput)})?.value`)) === repo && (await page(`document.querySelector('#ws-list')?.innerText`))?.includes(path.basename(repo))), 10000, "dialog suggests the typed directory");
     await press(wsInput, "Enter");
-    await waitPage(`document.querySelector('#ws-dialog') === null && document.querySelector('.ws-first') === null && document.querySelector('#main textarea') !== null`, 15000, "workspace selected and composer ready");
+    await waitPage(`document.querySelector('#ws-dialog') === null && document.querySelector('.ws-first') === null && document.querySelector('.main-pane textarea') !== null`, 15000, "workspace selected and composer ready");
     try {
       await waitFor(async () => {
         const response = await hostRequest("/api/children");
@@ -476,24 +557,44 @@ async function item2() {
       log(`/api/children: ${JSON.stringify(children)}`);
       throw error;
     }
-    log(`workspace: request log now ${JSON.stringify(fake.requests.filter((r) => r.includes("/api/")))}`);
+    if (fake) log(`workspace: request log now ${JSON.stringify(fake.requests.filter((r) => r.includes("/api/")))}`);
 
-    const prompt = "Describe the workspace in one short line.";
-    await typeInto("#main textarea", prompt);
+    const reply = liveBase ? undefined : "FAKE-REPLY-ONE The temporary workspace is ready.";
+    const prompt = liveBase
+      ? "Without using tools, start your answer with HARBOR-TABLE and write a numbered list of 30 fictional harbor names. Then end with the line HARBOR-TABLE end of report."
+      : "Describe the workspace in one short line.";
+    if (liveBase) {
+      const response = await hostRequest("/api/children");
+      const id = response.body.children.find((child) => child.cwd === repo).id;
+      const [provider, modelId] = liveModel.split("/");
+      const selected = await sendFrame(id, { type: "set_model", id: "e2e-model", provider, modelId });
+      assert(selected?.success, `could not select live inference model: ${JSON.stringify(selected)}`);
+    }
+    await typeInto(".main-pane textarea", prompt);
     await waitPage(`document.querySelector('#send') && !document.querySelector('#send').disabled`, 10000, "send enabled");
     await click("#send");
-
     // The ring is the status signal (ADR 0030): work while the model runs, idle once it settled.
     await waitPage(`document.querySelector('[data-s="work"]') !== null`, 15000, "work ring");
     // Streamed, not one blob: the reply text is visible while the run is still going.
-    const partial = await waitFor(async () => {
-      const text = await bodyText();
-      return text.includes("FAKE-REPLY-ONE") ? text : undefined;
-    }, 20000, "streamed reply prefix");
-    assert(partial.includes("FAKE-REPLY-ONE"), "the transcript never showed the streamed reply");
+    const assistantRendered = `[...document.querySelectorAll('.transcript .msg.asst .body > div > .md')].some(
+      el => ${liveBase ? "el.innerText.trim().length > 0" : 'el.innerText.includes("FAKE-REPLY-ONE")'})`;
+    try {
+      const observed = await waitPage(`(() => {
+        if ((${assistantRendered}) && document.querySelector('.main-pane [data-s="work"]')) return { streaming: true };
+        const error = document.querySelector('.transcript .errline');
+        return error?.innerText ? { error: error.innerText } : null;
+      })()`, liveBase ? 35000 : 20000, "streamed assistant reply");
+      assert(observed.streaming, `inference failed: ${observed.error}`);
+    } catch (error) {
+      if (liveBase) {
+        log(`live transcript: ${(await page(`document.querySelector('.transcript')?.innerText ?? ""`)).slice(-500)}`);
+        await shot("live-stream-failed");
+      }
+      throw error;
+    }
     const ringWhere = await page(`({
       sidebar: !!document.querySelector('.sess.active [data-s="work"]'),
-      composer: !!document.querySelector('#main [data-s="work"]'),
+      composer: !!document.querySelector('.main-pane [data-s="work"]'),
     })`);
     log(`ring during stream: ${JSON.stringify(ringWhere)}`);
     assert(ringWhere.sidebar && ringWhere.composer, "the reply appeared without the work rings; it may not have streamed");
@@ -501,19 +602,35 @@ async function item2() {
     await waitFor(async () => !(await page(`document.querySelector('[data-s="work"]') !== null`)), 60000, "work ring gone");
     await shot("05-prompt-done");
     const done = await bodyText();
-    assert(done.includes("FAKE-REPLY-ONE The temporary workspace is ready."), "the final reply text is missing from the transcript");
+    assert(await page(liveBase ? `${assistantRendered} && !document.querySelector('.transcript .errline')` :
+      `[...document.querySelectorAll('.transcript .msg.asst .body')].some((el) => el.innerText.includes(${sel(reply)}))`),
+      `final assistant reply is missing: ${done.slice(-500)}`);
     assert(await page(`document.querySelector('[data-s="work"]') === null`), "a work ring is still present after the run");
 
-    sessionPath = await waitFor(() => findSession("FAKE-REPLY-ONE"), 20000, "session file with the reply");
+    sessionPath = await waitFor(() => findSession(prompt, reply), 20000, "session file with the reply");
     log(`session file: ${sessionPath}`);
     assert(sessionPath.startsWith(path.join(agentDir, "sessions")), `session file ${sessionPath} is outside the agent dir`);
     assert(fs.readFileSync(sessionPath, "utf8").includes(prompt), "the session file does not contain the prompt");
 
-    const chat = fake.state.chat.filter((entry) => entry.prompt.includes(prompt));
-    assert(chat.length >= 1, "the fake provider never received the prompt");
-    assert(chat.some((entry) => entry.authorized), "the provider request did not carry the client credential");
-    assert(chat.some((entry) => entry.tools > 0), "the model request was not an agent request (no tools)");
-    log(`provider request: stream=${chat[0].stream} tools=${chat[0].tools} authorized=${chat[0].authorized}`);
+    if (fake) {
+      const rendererTiming = await page(`(() => {
+        const stages = ["openChild", "streamReady", "hydrateDone", "firstPromptAck"];
+        const entries = stages.map((stage) => performance.getEntriesByName("cgs.new-session." + stage).at(-1));
+        return entries.every(Boolean) ? Object.fromEntries(stages.map((stage, i) => [stage, entries[i].duration])) : null;
+      })()`);
+      assert(rendererTiming, "renderer startup timing is missing");
+      const { body } = await hostRequest("/api/children");
+      const child = body.children.find((entry) => entry.sessionPath === sessionPath);
+      assert(child, "new session child disappeared after the first prompt");
+      const timing = await hostRequest(`/api/children/${child.id}/timing`);
+      assert(timing.status === 200 && Number.isFinite(timing.body.spawnToReadyMs), "host startup timing is missing");
+      log(`new session timings ${JSON.stringify({ host: timing.body, renderer: rendererTiming })}`);
+      const chat = fake.state.chat.filter((entry) => entry.prompt.includes(prompt));
+      assert(chat.length >= 1, "the fake provider never received the prompt");
+      assert(chat.some((entry) => entry.authorized), "the provider request did not carry the client credential");
+      assert(chat.some((entry) => entry.tools > 0), "the model request was not an agent request (no tools)");
+      log(`provider request: stream=${chat[0].stream} tools=${chat[0].tools} authorized=${chat[0].authorized}`);
+    }
 
     // The conversation is listed, with the active row and an idle ring (only the age text remains).
     await waitPage(`document.querySelector('.sess.active') !== null`, 20000, "active session row");
@@ -527,11 +644,53 @@ async function item2() {
   });
 }
 
+async function measureLocalChannel() {
+  await runItem("2c", "local channel: 64 sequential GET /api/children round trips", async () => {
+    // Measure in the renderer so the numbers include IPC, sidecar framing and the daemon's Unix socket or Windows pipe.
+    const durations = await page(`(async () => {
+      const link = window.cgsDesktop.host;
+      const durations = [];
+      let timer;
+      let off;
+      try {
+        await new Promise((resolve, reject) => {
+          let i = 0;
+          let started;
+          function next() {
+            started = performance.now();
+            if (!link.send({ type: "req", id: "startup-bench-" + i, path: "/api/children" })) {
+              reject(new Error("local channel disconnected during benchmark"));
+            }
+          }
+          timer = setTimeout(() => reject(new Error("local channel benchmark timed out")), 10000);
+          off = link.onMessage((message) => {
+            if (message.type !== "res" || message.id !== "startup-bench-" + i) return;
+            if (message.status !== 200 || !Array.isArray(message.body?.children)) {
+              reject(new Error("invalid children response: " + message.status));
+              return;
+            }
+            durations.push(performance.now() - started);
+            if (++i === 64) resolve();
+            else next();
+          });
+          next();
+        });
+      } finally {
+        clearTimeout(timer);
+        off?.();
+      }
+      return durations;
+    })()`);
+    durations.sort((a, b) => a - b);
+    log(`local channel ${process.platform} ${JSON.stringify({ count: durations.length, p50Ms: (durations[31] + durations[32]) / 2, p95Ms: durations[60], maxMs: durations[63] })}`);
+  });
+}
+
 async function itemSafeguard() {
   await runItem("2b", "Safeguard: sensitive_input masked prompt, 15s confirm dialog, live blocked SafeguardCard above reply, and zero secret leak", async () => {
     const secretValue = "e2e-vault-s3cr3t-99";
-    const prompt = "SAFEGUARD-E2E: store secret and run curl";
-    await typeInto("#main textarea", prompt);
+    const prompt = "SAFEGUARD-E2E: store a synthetic secret and try a local marker";
+    await typeInto(".main-pane textarea", prompt);
     await waitPage(`document.querySelector('#send') && !document.querySelector('#send').disabled`, 10000, "send enabled for Safeguard prompt");
     await click("#send");
 
@@ -542,10 +701,10 @@ async function itemSafeguard() {
     await typeInto('.dlg input[type="password"]', secretValue);
     await click(".dlg-btns .primary");
 
-    // 2. Safeguard reviews bash curl $CGS_SLOT_1, returns denied, and shows 15s confirm countdown dialog.
+    // 2. The reviewer denies the marker command; the user declines the 15s override.
     await waitPage(`document.querySelector('.dlg .dlg-countdown') !== null`, 25000, "Safeguard 15s confirm dialog");
     const confirmText = await page(`document.querySelector('.dlg')?.innerText ?? ''`);
-    assert(confirmText.includes("External secret exfiltration blocked by E2E"), `unexpected confirm text: ${confirmText}`);
+    assert(confirmText.includes("Synthetic marker denied by E2E"), `unexpected confirm text: ${confirmText}`);
     await shot("05a-safeguard-confirm");
     await click(".dlg-btns button:not(.primary)");
 
@@ -563,11 +722,14 @@ async function itemSafeguard() {
     })()`);
     log(`SafeguardCard DOM: ${JSON.stringify(sgCard)}`);
     assert(sgCard && sgCard.open, "blocked SafeguardCard is missing or not expanded above reply");
-    assert(sgCard.text.includes("External secret exfiltration blocked by E2E"), `SafeguardCard missing reason: ${sgCard.text}`);
+    assert(sgCard.text.includes("Synthetic marker denied by E2E"), `SafeguardCard missing reason: ${sgCard.text}`);
     assert(sgCard.text.includes("bash"), `SafeguardCard missing tool name: ${sgCard.text}`);
 
     const allBody = await bodyText();
     assert(!allBody.includes(secretValue), "secret value leaked into desktop DOM");
+    assert(!fs.existsSync(path.join(repo, ".safeguard-denied")), "the rejected command wrote its marker");
+    assert(!fs.readFileSync(sessionPath, "utf8").includes(secretValue), "secret value leaked into the session file");
+    assert(fake.state.chat.some((entry) => entry.toolCall === "output_result" && entry.authorized), "the reviewer did not receive the tool request");
     for (const req of fake.state.chat) {
       assert(!String(req.payload ?? "").includes(secretValue), "secret value leaked to fake provider request");
     }
@@ -579,10 +741,10 @@ async function item3() {
   await runItem(3, "WorkspaceApi in the right panel: file list and git status after an edit", async () => {
     // The right toggle is the last direct icon button of the title bar.
     await page(`(() => { const buttons = [...document.querySelectorAll('#topbar > button.icon')]; buttons.at(-1)?.click(); return true; })()`);
-    await waitPage(`document.querySelector('#right') !== null`, 10000, "right panel");
+    await waitPage(`document.querySelector('.right-panel') !== null`, 10000, "right panel");
     await click(".right-tab:nth-child(3)");
-    await waitPage(`document.querySelector('#right .tree') !== null`, 15000, "file tree");
-    await waitFor(async () => (await page(`document.querySelector('#right')?.innerText`))?.includes("README.md"), 15000, "README.md in the file tree");
+    await waitPage(`document.querySelector('.right-panel .tree') !== null`, 15000, "file tree");
+    await waitFor(async () => (await page(`document.querySelector('.right-panel')?.innerText`))?.includes("README.md"), 15000, "README.md in the file tree");
     const listing = await page(`window.cgsDesktop.workspace.list(${JSON.stringify(repo)}, ".")`);
     log(`WorkspaceApi list: ${JSON.stringify(listing).slice(0, 300)}`);
     assert(Array.isArray(listing) && listing.some((entry) => entry.name === "README.md"), "WorkspaceApi.list did not return README.md");
@@ -600,17 +762,17 @@ async function item3() {
 
     await click(".right-tab:nth-child(2)");
     await waitFor(async () => {
-      const right = await page(`document.querySelector('#right')?.innerText`);
+      const right = await page(`document.querySelector('.right-panel')?.innerText`);
       return right?.includes("README.md") ? right : undefined;
     }, 20000, "Git tab shows README.md changed");
     // Wait for the watcher to render the modified marker, with one manual refresh as a fallback (the panel has one too).
     try {
-      await waitPage(`document.querySelector('#right .stat-letter[data-kind="modified"]') !== null`, 10000, "modified marker");
+      await waitPage(`document.querySelector('.right-panel .stat-letter[data-kind="modified"]') !== null`, 10000, "modified marker");
     } catch {
-      await clickByText("#right .right-tabs button", "Refresh|刷新");
-      await waitPage(`document.querySelector('#right .stat-letter[data-kind="modified"]') !== null`, 10000, "modified marker after refresh");
+      await clickByText(".right-panel .right-tabs button", "Refresh|刷新");
+      await waitPage(`document.querySelector('.right-panel .stat-letter[data-kind="modified"]') !== null`, 10000, "modified marker after refresh");
     }
-    const changed = await page(`(() => [...document.querySelectorAll('#right .git-file')].map((row) => ({ name: row.querySelector('.chg-name')?.textContent, kind: row.querySelector('.stat-letter')?.dataset.kind })))()`);
+    const changed = await page(`(() => [...document.querySelectorAll('.right-panel .git-file')].map((row) => ({ name: row.querySelector('.chg-name')?.textContent, kind: row.querySelector('.stat-letter')?.dataset.kind })))()`);
     log(`Git tab rows: ${JSON.stringify(changed)}`);
     assert(changed.some((row) => row.name === "README.md" && row.kind === "modified"), "the Git tab does not show README.md as modified");
     await shot("07-workspace-git");
@@ -683,7 +845,7 @@ async function item5() {
   await runItem(5, "reload mid-run reattaches the stream; settings read device/usage/agents; sign-out returns to the gate with the unit unconfigured", async () => {
     await waitFor(async () => !(await page(`document.querySelector('.control-lock') !== null`)), 10000, "composer unlocked before the second prompt");
     const prompt = "SECOND-PROMPT: keep streaming while the window reloads.";
-    await typeInto("#main textarea", prompt);
+    await typeInto(".main-pane textarea", prompt);
     await waitPage(`document.querySelector('#send') && !document.querySelector('#send').disabled`, 10000, "send enabled for the second prompt");
     await click("#send");
     await waitPage(`document.querySelector('.sess.active [data-s="work"]') !== null`, 15000, "sidebar ring work on the established session");
@@ -713,7 +875,7 @@ async function item5() {
     assert(secondCalls.length === 1, `expected one provider call for the second prompt, got ${secondCalls.length}`);
     await shot("11-prompt-two-done");
     const reloadedSgCard = await page(`document.querySelector('.body > .sg-card[data-tone="err"]')?.innerText ?? ''`);
-    assert(reloadedSgCard.includes("External secret exfiltration blocked by E2E"), `SafeguardCard missing after reload: ${reloadedSgCard}`);
+    assert(reloadedSgCard.includes("Synthetic marker denied by E2E"), `SafeguardCard missing after reload: ${reloadedSgCard}`);
     const reloadedBody = await bodyText();
     assert(!reloadedBody.includes("e2e-vault-s3cr3t-99"), "secret leaked after history reload");
     // Settings reads the three APIs on their real screens; each panel renders only on a successful read.
@@ -778,6 +940,38 @@ async function item6() {
   });
 }
 
+async function liveReload() {
+  await runItem(5, "desktop reload reattaches the same live inference stream and retains both turns", async () => {
+    const prompt = "Without using tools, start with BRIDGE-REPORT, list 60 numbered fictional bridge names and end with BRIDGE-REPORT complete.";
+    await typeInto(".main-pane textarea", prompt);
+    await waitPage(`document.querySelector('#send') && !document.querySelector('#send').disabled`, 10000, "send enabled for live reload");
+    await click("#send");
+    const completedReplies = `document.querySelectorAll('.transcript .msg.asst .body .actions').length`;
+    const running = `!!document.querySelector('.sess.active [data-s="work"], .sess.active [data-s="think"]')`;
+    const secondTurn = `[...document.querySelectorAll('.transcript .msg.user')].some(el => el.innerText.includes(${sel(prompt)}))`;
+    await waitPage(`(${secondTurn}) && (${running})`, 10000, "second turn in flight");
+    const loaded = new Promise((resolve) => win.webContents.once("did-finish-load", resolve));
+    win.webContents.reload();
+    await loaded;
+    try {
+      await waitPage(running, 12000, "active turn after reload");
+      await waitPage(`(${completedReplies}) >= 2 && !document.querySelector('.transcript .errline')`, 35000, "completed second reply");
+    } catch (error) {
+      log(`live reload transcript: ${(await page(`document.querySelector('.transcript')?.innerText ?? ""`)).slice(-500)}`);
+      await shot("live-reload-failed");
+      throw error;
+    }
+    await waitPage(`!(${running})`, 12000, "second turn settled");
+    assert(await page(secondTurn), "second prompt missing after reload");
+    assert(await page(`document.querySelectorAll('.transcript .msg.user').length === 2`), "first turn missing after reload");
+    const usage = await hostCall("settings.usage");
+    const calls = usage.entries?.filter((entry) => entry.project === path.basename(repo) && entry.output > 0);
+    assert(calls?.length >= 2 && calls.every((entry) => entry.model === calls[0].model),
+      `expected two billed model calls in the isolated workspace, got ${JSON.stringify(calls)}`);
+    await shot("live-reloaded");
+  });
+}
+
 async function signOut() {
   await runItem("5b", "sign-out returns to the gate; the unit is unconfigured and its children are stopped", async () => {
     // Sign-out lives in Settings > Devices, not in the sidebar footer.
@@ -795,9 +989,9 @@ async function signOut() {
     log(`state after sign-out: ${JSON.stringify(state)}`);
     assert(state.phase === "signed-out", `sidecar state after sign-out is ${state.phase}`);
     const snapshot = await hostCall("account.snapshot");
-    assert(snapshot === null, `account snapshot after sign-out: ${JSON.stringify(snapshot)}`);
+    assert(snapshot === null, "account snapshot is still present after sign-out");
     assert(!fs.existsSync(path.join(agentDir, "cgs", "credentials.json")), "credentials.json still exists after sign-out");
-    assert(fake.state.logoutRevoked, "the fake server never received the logout revoke");
+    if (fake) assert(fake.state.logoutRevoked, "the fake server never received the logout revoke");
     const children = await hostRequest("/api/children");
     log(`/api/children after sign-out: ${JSON.stringify(children)}`);
     assert(children.status !== 200 && children.body?.error === "not_configured", "the unit still answers child requests after sign-out");
@@ -811,10 +1005,31 @@ async function signOut() {
 app.whenReady().then(async () => {
   let code = 0;
   try {
+    if (startupOnly && liveBase) throw new Error("E2E_STARTUP_ONLY uses the local scripted provider");
+    if (windows && (!startupOnly || ![process.env.E2E_BUN, process.env.E2E_OMP_CLI, process.env.E2E_SIDECAR, process.env.E2E_EXTENSION].every((value) => value && path.isAbsolute(value)))) {
+      throw new Error("Windows requires E2E_STARTUP_ONLY=1 and absolute paths for E2E_BUN, E2E_OMP_CLI, E2E_SIDECAR and E2E_EXTENSION");
+    }
     if (!fs.existsSync(path.join(distRoot, "index.html"))) throw new Error(`missing ${distRoot}/index.html: run \`bun run build:desktop\` first`);
-    fake = await startFakeCgs();
-    process.env.CGS_BASE_URL = fake.url;
-    log(`fake CGS at ${fake.url}; isolated home ${home}`);
+    if (liveBase) {
+      assert(liveModel?.split("/").length === 2 && process.env.E2E_LIVE_EMAIL && process.env.E2E_LIVE_OTP,
+        "live mode requires E2E_LIVE_MODEL (provider/model), E2E_LIVE_EMAIL and E2E_LIVE_OTP for the test account");
+      process.env.CGS_BASE_URL = liveBase;
+    } else {
+      fake = await startFakeCgs();
+      fakeGateway = spawn(bun, [path.join(here, "fake-gateway.ts"), fake.url], { stdio: ["ignore", "pipe", "inherit"] });
+      const lines = createInterface({ input: fakeGateway.stdout });
+      try {
+        process.env.CGS_BASE_URL = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("test gateway did not start")), 5000);
+          lines.once("line", (url) => { clearTimeout(timer); resolve(new URL(url).origin); });
+          fakeGateway.once("error", (error) => { clearTimeout(timer); reject(error); });
+          lines.once("close", () => { clearTimeout(timer); reject(new Error("test gateway exited before reporting its URL")); });
+        });
+      } finally {
+        lines.close();
+      }
+    }
+    log(`CGS at ${process.env.CGS_BASE_URL}; isolated home ${home}`);
     makeRepo();
     seedAgentDir();
 
@@ -834,16 +1049,25 @@ app.whenReady().then(async () => {
 
     handleAppRequests({ protocol, root: distRoot });
     startLocalHost({ env: process.env });
+    // Same wiring as desktop/main.mjs: the registry exists before the first window loads, or `cgs:tabs:initial` finds no handler.
+    tabWindows = createTabWindows({ ipcMain, screen, createWindow });
+    tabWindows.registerIpc();
     win = createWindow();
 
-    await item1();
+    if (liveBase) await liveLogin();
+    else await item1();
     await item2();
-    await itemSafeguard();
-    await item3();
-    await item4();
-    await item5();
-    await item6();
-    await signOut();
+    if (startupOnly) {
+      await measureLocalChannel();
+    } else {
+      if (!liveBase) await itemSafeguard();
+      await item3();
+      await item4();
+      if (liveBase) await liveReload();
+      else await item5();
+      await item6();
+      await signOut();
+    }
   } catch (error) {
     code = 1;
     log(`FATAL ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
@@ -854,6 +1078,10 @@ app.whenReady().then(async () => {
       /* no log */
     }
   } finally {
+    if (liveBase && win && !win.isDestroyed() && results.some((result) => result.number === 1 && result.ok) &&
+      !results.some((result) => result.number === "5b")) {
+      await signOut().catch(() => {});
+    }
     const failed = results.filter((result) => !result.ok);
     if (failed.length) code = 1;
     log("==== summary ====");
@@ -868,10 +1096,25 @@ app.whenReady().then(async () => {
     }
     // Everything this run started is ours: the sidecar (shutdown sends its protocol message), the daemon unit and the
     // omp children (killed by their unique environment), the fake server.
-    for (const proc of findProcesses({ cmdNeedle: "__cgs_worker_module", ppid: process.pid })) killPid(proc.pid);
-    for (const proc of rpcChildren()) killPid(proc.pid);
-    for (const proc of findProcesses({ envNeedle: `CGS_DAEMON_DIR=${daemonDir}` })) killPid(proc.pid);
-    await shutdownLocalHost().catch(() => {});
+    if (windows) {
+      await shutdownLocalHost().catch(() => {});
+      if (win) {
+        try {
+          execFileSync(bun, [ompCli, "__cgs_worker_module", path.join(path.dirname(sidecarPath), "daemon-control.ts"), "shutdown"], {
+            timeout: 15000, windowsHide: true,
+          });
+        } catch (error) {
+          log(`daemon shutdown failed: ${error.message}`);
+          code = 1;
+        }
+      }
+    } else {
+      for (const proc of findProcesses({ cmdNeedle: "__cgs_worker_module", ppid: process.pid })) killPid(proc.pid);
+      for (const proc of rpcChildren()) killPid(proc.pid);
+      for (const proc of findProcesses({ envNeedle: `CGS_DAEMON_DIR=${daemonDir}` })) killPid(proc.pid);
+      await shutdownLocalHost().catch(() => {});
+    }
+    fakeGateway?.kill();
     await fake?.close().catch(() => {});
     app.exit(code);
   }

@@ -6,6 +6,7 @@ import { compactModeName, useCompactBusy } from "../CompactButton";
 import { getCompactMode, useCompactMode } from "../compact-mode";
 import { CheckIcon, CompactIcon, CopyIcon, ForkIcon } from "../icons";
 import { Ring } from "../ring";
+import { ImageZoom } from "../image-preview";
 import { Markdown } from "./Markdown";
 import { callNames, type Step, viewTurn } from "./process";
 import { CompactionNote } from "./CompactionNote";
@@ -126,6 +127,11 @@ export const TurnView = memo(function TurnView({ turn, index, isLast, tools }: {
   const errorText = lastMessage?.stopReason === "error" && lastMessage.errorMessage ? lastMessage.errorMessage : turn.errorText;
   const showAssistant = live || turn.assistant.length > 0 || !!errorText;
   const canFork = !run.streaming && turn.state === "done" && turn.assistant.length > 0;
+  const userImages = (turn.user.images ?? []).map((image, i) => ({
+    src: `data:${image.mimeType};base64,${image.data}`,
+    mimeType: image.mimeType,
+    title: t("preview.image", { n: i + 1 }),
+  }));
 
   const parts: string[] = [];
   if (view.hasThinking) parts.push(t("turn.thoughtFor", { d: formatDuration((turn.replyAt ?? turn.startedAt) - turn.startedAt) }));
@@ -144,7 +150,11 @@ export const TurnView = memo(function TurnView({ turn, index, isLast, tools }: {
       {turn.user.text && (
         <div className="msg user">
           <div className="bubble">
-            {turn.user.images?.map((im, i) => <img key={i} className="att" alt="" src={`data:${im.mimeType};base64,${im.data}`} />)}
+            {turn.user.images?.map((im, i) => (
+              <ImageZoom key={i} items={userImages} index={i} className="att-zoom">
+                <img className="att" alt="" src={`data:${im.mimeType};base64,${im.data}`} />
+              </ImageZoom>
+            ))}
             {turn.user.text}
           </div>
           {!readOnly && interrupted && !!view.steps.length && (

@@ -1,7 +1,8 @@
 // The settings page over the real device: the sidecar's `settings.*` calls (cgsconnect/local-channel.md §6.2) plus the
 // shell's updater for anything that updates the app itself. The demo fakes the same interface in src/demo/settings.ts,
 // so the settings UI never branches on host.
-import type { DeviceSettings, ModelOption, Orchestration, SafetySettings, SettingsApi, UsageReport } from "../core/settings";
+import type { DeviceSettings, ModelOption, Orchestration, ProviderCustomInput, ProviderOAuthFlow, ProvidersView, SafetySettings, SettingsApi, UsageReport } from "../core/settings";
+import type { ThirdPartyQuotaSnapshot } from "../core/types";
 import type { DesktopHost } from "./protocol";
 
 /** What the shell reports while it checks, downloads or installs (ADR 0046 §6). */
@@ -40,18 +41,44 @@ export function packageVersionLabel(version: string | undefined): string | undef
 
 interface SettingsShell {
   appVersion?: string;
-  host?: Pick<DesktopHost, "call">;
+  host?: Pick<DesktopHost, "call" | "onEvent">;
   updater?: Updater;
 }
 
 /** Just enough of `window` to reach the preload bridge; the page's global type has no updater entry yet. */
 interface ShellWindow {
-  cgsDesktop?: { host?: Pick<DesktopHost, "call">; updater?: Updater; appVersion?: string };
+  cgsDesktop?: { host?: Pick<DesktopHost, "call" | "onEvent">; updater?: Updater; appVersion?: string };
 }
 
 function shellWindow(): SettingsShell {
   if (typeof window === "undefined") return {};
   return (window as unknown as ShellWindow).cgsDesktop ?? {};
+}
+
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+/** A malformed push is dropped rather than turning into a broken page state. */
+function oauthFlowOf(value: unknown): ProviderOAuthFlow | undefined {
+  const flow = recordOf(value);
+  if (!flow || typeof flow.flowId !== "string" || typeof flow.providerId !== "string") return undefined;
+  const state = flow.state;
+  if (state !== "waiting" && state !== "input" && state !== "authorized" && state !== "failed" && state !== "cancelled") return undefined;
+  return flow as unknown as ProviderOAuthFlow;
+}
+
+/** `providerQuotas` carries the snapshot list itself; `{ quotas }` is accepted for callers that wrap it. */
+function quotaListOf(value: unknown): ThirdPartyQuotaSnapshot[] | undefined {
+  if (Array.isArray(value)) return value as ThirdPartyQuotaSnapshot[];
+  const row = recordOf(value);
+  return row && Array.isArray(row.quotas) ? (row.quotas as ThirdPartyQuotaSnapshot[]) : undefined;
+}
+
+function providerViewOf(value: unknown): ProvidersView | undefined {
+  const view = recordOf(value);
+  if (!view || !Array.isArray(view.oauth) || !Array.isArray(view.presets) || !Array.isArray(view.accounts) || !Array.isArray(view.custom) || !Array.isArray(view.quotas)) return undefined;
+  return view as unknown as ProvidersView;
 }
 
 /**
@@ -82,6 +109,29 @@ export function createSettingsApi(host: SettingsShell["host"] = shellWindow().ho
 
   return {
     usage: () => host.call<UsageReport>("settings.usage"),
+    providers: {
+      read: () => host.call<ProvidersView>("settings.providers.read"),
+      oauthStart: (providerId) => host.call<ProviderOAuthFlow>("settings.providers.oauthStart", { providerId }),
+      oauthSubmitInput: (flowId, value) => host.call<{ accepted: true }>("settings.providers.oauthSubmitInput", { flowId, value }),
+      oauthCancel: (flowId) => host.call<{ cancelled: true }>("settings.providers.oauthCancel", { flowId }),
+      logout: (providerId) => host.call<ProvidersView>("settings.providers.logout", { providerId }),
+      saveCustom: (provider: ProviderCustomInput) => host.call<ProvidersView>("settings.providers.saveCustom", { provider }),
+      removeCustom: (id) => host.call<ProvidersView>("settings.providers.removeCustom", { id }),
+      refreshQuotas: () => host.call<{ quotas: ThirdPartyQuotaSnapshot[] }>("settings.providers.refreshQuotas"),
+      watch: (listener) =>
+        host.onEvent((name, data) => {
+          if (name === "providerOAuth") {
+            const flow = oauthFlowOf(data);
+            if (flow) listener({ type: "oauth", flow });
+          } else if (name === "providerQuotas") {
+            const quotas = quotaListOf(data);
+            if (quotas) listener({ type: "quotas", quotas });
+          } else if (name === "providers") {
+            const view = providerViewOf(data);
+            if (view) listener({ type: "view", view });
+          }
+        }),
+    },
     safety: {
       read: () => host.call<SafetySettings>("settings.safety.read"),
       save: (settings) => host.call<SafetySettings>("settings.safety.save", settings),

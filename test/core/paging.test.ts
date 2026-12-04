@@ -83,6 +83,35 @@ test("older turns arrive in front of the loaded ones, which keep their ids, and 
   expect(c.getState().title).toBe("question 1"); // the first turn is on screen now
 });
 
+test("loading older task results keeps the dock's live and restarted subagents", async () => {
+  const { t, c } = await opened();
+  t.respond("get_history_page", { entries: turns(2, 2, "r1"), leafId: "a2", before: "u2" });
+  await tick();
+  const loading = c.actions.loadOlder();
+  for (const id of ["Reused", "Active"]) {
+    t.push({ type: "subagent_lifecycle", payload: { id, agent: "scout", status: "started", description: `Now: ${id}` } });
+  }
+  t.respond("get_history_page", {
+    entries: [
+      user("u1", null, "previous task"),
+      { id: "a1", parentId: "u1", type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "task1", name: "task", arguments: {} }] } },
+      {
+        id: "r1", parentId: "a1", type: "message",
+        message: {
+          role: "toolResult", toolCallId: "task1", content: [], isError: false,
+          details: { results: ["Historic", "Reused"].map((id) => ({ id, agent: "scout", exitCode: 0, description: `Old: ${id}` })) },
+        },
+      },
+    ], leafId: "r1",
+  });
+  await loading;
+  expect(c.getState().subagents.map(({ id, status, description }) => [id, status, description])).toEqual([
+    ["Historic", "completed", "Old: Historic"],
+    ["Reused", "running", "Now: Reused"],
+    ["Active", "running", "Now: Active"],
+  ]);
+});
+
 test("a failed older page can be retried and does not touch the turns on screen", async () => {
   const { t, c } = await opened();
   t.respond("get_history_page", { entries: turns(4, 5, "a3"), leafId: "a5", before: "u4" });

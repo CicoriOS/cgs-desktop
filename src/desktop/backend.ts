@@ -2,22 +2,37 @@
 // the relay socket. The mux sees `send`/`receive` exactly as it does on the web, so host calls and child streams behave the
 // same in both products.
 import { RelayMux } from "../connect/mux";
-import type { AccountSnapshot, HostApi, RpcTransport } from "../core/types";
+import type { ChildTiming, DeviceAccountSnapshot, HostApi, RpcTransport } from "../core/types";
 import type { DesktopHost } from "./protocol";
 import { createSettingsApi } from "./settings";
 import { createWorkspaceApi } from "./workspace";
+import { smartCompactPolicy } from "./smart-compact";
 
-function isAccountSnapshot(value: unknown): value is AccountSnapshot {
+function isAccountSnapshot(value: unknown): value is DeviceAccountSnapshot {
   if (typeof value !== "object" || value === null) return false;
   return (
-    ("displayName" in value && typeof value.displayName === "string")
-    || ("email" in value && typeof value.email === "string")
+    ("displayName" in value && typeof value.displayName === "string" && "balance" in value && typeof value.balance === "string")
+    || ("providerQuotas" in value && Array.isArray(value.providerQuotas))
+  );
+}
+
+function isChildTiming(value: unknown): value is ChildTiming {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.id === "string"
+    && typeof candidate.cwd === "string"
+    && typeof candidate.warm === "boolean"
+    && typeof candidate.incognito === "boolean"
+    && typeof candidate.spawnStart === "number"
+    && Number.isFinite(candidate.spawnStart)
   );
 }
 
 export interface DesktopBackend {
   connect: (childId: string) => RpcTransport;
   host: HostApi;
+  autoCompact: ReturnType<typeof smartCompactPolicy>;
 }
 
 /** The shell's host link, when the page runs inside CGS Desktop. */
@@ -43,9 +58,12 @@ export function createDesktopBackend(link: DesktopHost = requiredHost()): Deskto
   host.watchAccount = (listener) => link.onEvent((name, data) => {
     if (name === "account") listener(isAccountSnapshot(data) ? data : null);
   });
+  host.watchTiming = (listener) => link.onEvent((name, data) => {
+    if (name === "timing" && isChildTiming(data)) listener(data);
+  });
   const settings = createSettingsApi(link);
   if (settings) host.settings = settings;
-  return { connect: mux.transport, host };
+  return { connect: mux.transport, host, autoCompact: smartCompactPolicy((id) => mux.modelCompactionCapability(id)) };
 }
 
 function requiredHost(): DesktopHost {

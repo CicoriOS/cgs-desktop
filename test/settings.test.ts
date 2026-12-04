@@ -14,7 +14,7 @@ describe("settings search", () => {
     expect(searchSettings("界面 词语补全", chinese).map((h) => h.row?.id)).toEqual(["set.row.wordCompletion"]);
     expect(searchSettings("压缩 自动", chinese).map((h) => h.row?.id)).toContain("set.row.autoCompact");
     expect(searchSettings("压缩 不存在的词", chinese)).toEqual([]);
-    expect(searchSettings("智能 压缩方式", chinese).map((h) => h.row?.id)).toEqual(["set.row.compactMethod"]);
+    expect(searchSettings("智能 正常轮次", chinese).map((h) => h.row?.id)).toEqual(["set.row.autoCompact"]);
   });
 
   it("searches in the language on screen", () => {

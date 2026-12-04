@@ -8,18 +8,18 @@ import { desktop } from "../../ui/desktop";
 import { cx } from "../../ui/format";
 import { isMobile } from "../../ui/viewport";
 import { WindowControls } from "../../ui/WindowControls";
+import { setSmartCompactEnabled, smartCompactEnabled } from "../smart-compact";
 import { SettingRow } from "./controls";
 import { AgentsPanel } from "./AgentsPanel";
 import { DevicePanel } from "./DevicePanel";
-import { ProvidersPreview } from "./ProvidersPreview";
-import type { NativeProvider, PreviewSignIns } from "../../ui/provider-preview";
+import { ProvidersPanel } from "./Providers";
 import { SafetyPanel } from "./SafetyPanel";
 import { UsagePanel } from "./UsagePanel";
 import type { Hit, Page, PageId, Row, Section, Value } from "./schema";
 import { defaultValues, GROUPS, PAGES, searchSettings } from "./schema";
 
 /** Full-screen settings with cross-page search. Custom panels use host capabilities; schema-based controls are previews. */
-export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api, previewSignIns, onPreviewSignIn }: { onClose: () => void; profileUrl?: string; api?: SettingsApi; previewSignIns: PreviewSignIns; onPreviewSignIn: (id: NativeProvider["id"]) => void }) {
+export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api }: { onClose: () => void; profileUrl?: string; api?: SettingsApi }) {
   const t = useT();
   const actions = useActions();
   const account = useClientState((s) => s.account);
@@ -49,7 +49,14 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api, p
     if (isMobile()) requestAnimationFrame(() => scroll.current?.focus());
   };
   const press = () => actions.notify(t("set.dummy"));
-  const renderRow = (row: Row) => <SettingRow key={row.id} row={row} value={values[row.id]} onChange={(v: Value) => setValues((s) => ({ ...s, [row.id]: v }))} onPress={press} />;
+  const renderRow = (row: Row) => <SettingRow key={row.id} row={row}
+    value={row.id === "set.row.autoCompact" ? smartCompactEnabled() : values[row.id]}
+    onChange={(v: Value) => {
+      if (row.id === "set.row.autoCompact") {
+        try { setSmartCompactEnabled(v === true); } catch { actions.notify(t("set.ui.compactSaveFailed")); return; }
+      }
+      setValues((s) => ({ ...s, [row.id]: v }));
+    }} onPress={press} />;
   const renderSection = (section: Section, i: number) => (
     <section key={section.title ?? i} className="set-section">
       {section.title && <h3 className="set-sec">{t(section.title)}</h3>}
@@ -136,7 +143,7 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api, p
               ))
             ) : page && (
               <>
-                {page.id === "models" && api?.preview && <ProvidersPreview signIns={previewSignIns} onSignIn={onPreviewSignIn} />}
+                {page.id === "models" && <ProvidersPanel api={api?.providers} />}
                 {page.id === "safety" && <SafetyPanel api={api?.safety} />}
                 {page.id === "agents" && <AgentsPanel api={api?.agents} />}
                 {!!page.sections.length && <p className="set-note">{t("set.dummyNote")}</p>}

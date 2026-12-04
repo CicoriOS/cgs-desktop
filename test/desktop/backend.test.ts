@@ -13,6 +13,7 @@ function fakeLink(initial: HostLinkStatus = "ready") {
   const sent: MuxMessage[] = [];
   const messageListeners = new Set<(message: MuxMessage) => void>();
   const statusListeners = new Set<(status: HostLinkStatus) => void>();
+  const eventListeners = new Set<(name: string, data: unknown) => void>();
   const host: DesktopHost = {
     send(message) {
       if (status !== "ready") return false;
@@ -29,7 +30,10 @@ function fakeLink(initial: HostLinkStatus = "ready") {
       return () => statusListeners.delete(callback);
     },
     call: () => Promise.reject(new Error("unused in these tests")),
-    onEvent: () => () => {},
+    onEvent(callback) {
+      eventListeners.add(callback);
+      return () => eventListeners.delete(callback);
+    },
   };
   return {
     host,
@@ -41,6 +45,9 @@ function fakeLink(initial: HostLinkStatus = "ready") {
     },
     receive(message: unknown) {
       for (const callback of messageListeners) callback(message as MuxMessage);
+    },
+    emit(name: string, data: unknown) {
+      for (const callback of eventListeners) callback(name, data);
     },
   };
 }
@@ -66,23 +73,33 @@ test("a dropped link fails pending calls instead of leaving them hanging", async
   await expect(info).rejects.toThrow("relay link lost");
 });
 
-test("a child stream closes on link loss and reopens once the link is back", async () => {
+test("a child stream ignores control frames between link loss and the new attachment's ready", async () => {
   vi.useFakeTimers();
   const link = fakeLink();
   const backend = createDesktopBackend(link.host);
   const seen: string[] = [];
+  const frames: string[] = [];
   const transport = backend.connect("child-1");
   transport.onStatus((status) => seen.push(status));
+  transport.onFrame((frame) => frames.push(frame));
   expect(opens(link.sent)).toHaveLength(1);
+  link.receive({ type: "ready", cid: "child-1" });
 
+  const stale = JSON.stringify({ type: "cgs_control", childId: "child-1", controller: null, you: true });
   link.setStatus("down");
   expect(seen.at(-1)).toBe("closed");
   expect(transport.send('{"type":"prompt"}')).toBe(false);
+  link.receive({ type: "frame", cid: "child-1", text: stale });
 
   link.setStatus("ready");
   await vi.advanceTimersByTimeAsync(CHILD_RETRY_MS + 10);
   expect(opens(link.sent)).toHaveLength(2);
   expect(opens(link.sent).at(-1)).toMatchObject({ cid: "child-1", path: "/ws" });
+  link.receive({ type: "frame", cid: "child-1", text: stale });
+  link.receive({ type: "ready", cid: "child-1" });
+  const current = JSON.stringify({ type: "cgs_control", childId: "child-1", controller: { kind: "remote", name: "Phone" }, you: false });
+  link.receive({ type: "frame", cid: "child-1", text: current });
+  expect(frames).toEqual([current]);
 });
 
 test("nothing is queued while the link is down: the stream opens only after the link returns", async () => {
@@ -113,4 +130,16 @@ test("a protocol mismatch ends the mux for good, with no fallback", async () => 
   expect(opens(link.sent)).toHaveLength(1);
   // The transport was retired, not restarted.
   expect(transport.send('{"type":"prompt"}')).toBe(false);
+});
+
+test("host.watchTiming forwards valid timing pushes and drops malformed payloads", () => {
+  const link = fakeLink();
+  const backend = createDesktopBackend(link.host);
+  const timings: unknown[] = [];
+  const stop = backend.host.watchTiming?.((timing) => timings.push(timing));
+  link.emit("timing", { id: "c1", cwd: "/w", warm: true, incognito: false, spawnStart: 100, spawnToReadyMs: 42 });
+  link.emit("timing", { id: 123, cwd: "/w" });
+  link.emit("account", { displayName: "A", balance: "$1" });
+  expect(timings).toEqual([{ id: "c1", cwd: "/w", warm: true, incognito: false, spawnStart: 100, spawnToReadyMs: 42 }]);
+  stop?.();
 });

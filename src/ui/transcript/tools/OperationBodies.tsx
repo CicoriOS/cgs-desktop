@@ -1,5 +1,6 @@
 import type { ToolCall } from "../../../core/types";
 import { useT } from "../../../i18n";
+import { ImageZoom, mimeFromDataUrl } from "../../image-preview";
 import { Pre, TextBody } from "./BodyText";
 import { list, resultImages, rec, str } from "./details";
 import { Duration, Status } from "./ExtraBodies";
@@ -36,7 +37,13 @@ export function JobsBody({ call }: Props) {
 /** Every card shows the images its result carries, whatever the tool (a read image, a screenshot, a generated picture). */
 export function ResultImages({ call }: Props) {
   const t = useT();
-  return <>{resultImages(call).map((src, i) => <img className="eval-image" key={i} src={src} alt={t("tool.image", { n: i + 1 })} loading="lazy" />)}</>;
+  const images = resultImages(call);
+  const items = images.map((src, i) => ({ src, title: t("tool.image", { n: i + 1 }), mimeType: mimeFromDataUrl(src) }));
+  return <>{images.map((src, i) => (
+    <ImageZoom key={i} items={items} index={i} className="eval-zoom">
+      <img className="eval-image" src={src} alt={t("tool.image", { n: i + 1 })} loading="lazy" />
+    </ImageZoom>
+  ))}</>;
 }
 
 export function mcpLabel(call: ToolCall) {

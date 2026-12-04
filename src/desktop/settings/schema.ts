@@ -15,7 +15,7 @@ export type Value = boolean | number | string;
 /** A choice is a translated `set.opt.*` key, or text shown as it is (model names, "100%"). */
 export const isOpt = (choice: string): choice is OptId => choice in settingsZh;
 
-/** Language and theme are live preferences; other values only preview the control. */
+/** Language, theme and the dock auto-close switch are live preferences; other values only preview the control. */
 export type Control =
   | { kind: "toggle"; value: boolean }
   | { kind: "select"; value: string; options: string[] }
@@ -23,7 +23,7 @@ export type Control =
   | { kind: "number"; value: number; min: number; max: number; unit?: string }
   | { kind: "area"; value: string; rows: number }
   | { kind: "button"; label: OptId }
-  | { kind: "locale" | "theme" };
+  | { kind: "locale" | "theme" | "dockAutoClose" };
 
 export interface Row {
   id: RowId;
@@ -67,6 +67,7 @@ export const PAGES: Page[] = [
           toggle("set.row.openUrl", false),
           select("set.row.activeRun", "set.opt.queue", ["set.opt.queue", "set.opt.steer", "set.opt.ask"]),
           toggle("set.row.wordCompletion", true),
+          { id: "set.row.dockAutoClose", control: { kind: "dockAutoClose" } },
         ],
       },
       { title: "set.sec.toolCalls", rows: [toggle("set.row.keepCollapsed", true), toggle("set.row.expandThinking", false), toggle("set.row.hideActivity", false)] },
@@ -147,7 +148,7 @@ export const PAGES: Page[] = [
     sections: [
       {
         title: "set.sec.compaction",
-        rows: [toggle("set.row.autoCompact", true), toggle("set.row.continueAfter", true), toggle("set.row.compactMid", false), select("set.row.compactMethod", "set.opt.handoff", ["set.opt.handoff", "set.opt.summary", "set.opt.prune"])],
+        rows: [toggle("set.row.autoCompact", false)],
       },
       {
         title: "set.sec.memory",

@@ -76,6 +76,8 @@ test("inbound frames reach only their child's subscribers, in arrival order", ()
   const framesB: string[] = [];
   a.onFrame((f) => framesA.push(f));
   b.onFrame((f) => framesB.push(f));
+  mux.receive({ type: "ready", cid: "a" });
+  mux.receive({ type: "ready", cid: "b" });
   mux.receive({ type: "frame", cid: "a", text: "1" });
   mux.receive({ type: "frame", cid: "b", text: "x" });
   mux.receive({ type: "frame", cid: "a", text: "2" });
@@ -202,6 +204,7 @@ test("malformed inbound messages are ignored", () => {
   const t = mux.transport("a");
   const frames: string[] = [];
   t.onFrame((f) => frames.push(f));
+  mux.receive({ type: "ready", cid: "a" });
   mux.receive(null);
   mux.receive("frame");
   mux.receive({ type: "bogus", cid: "a" });

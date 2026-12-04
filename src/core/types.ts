@@ -138,6 +138,7 @@ export interface ModelRef {
   provider: string;
   id: string;
   name: string;
+  input?: readonly string[];
 }
 
 export interface SessionRow {
@@ -242,10 +243,12 @@ export interface ClientState {
   history: HistoryWindow;
   /** A manual compaction is running (asked by `compact`, ended by omp's `command_output`). */
   compacting: boolean;
+  autoCompactReason?: string;
   /** Name of the machine being controlled (from the host; empty when unknown). */
   device: string;
   /** Absent until the host answers, and for hosts that have no account (see `HostApi.account`). */
   account?: AccountSnapshot;
+  providerQuotas?: readonly ThirdPartyQuotaSnapshot[];
   /** Workspace and identity of the attached child. */
   activeCwd: string;
   childId?: string;
@@ -310,6 +313,8 @@ export interface ModelPicker {
 export interface Actions {
   /** Idle: `prompt`. Busy: `steer` (delivered before the next model call). Resolves once omp admitted it. */
   send(text: string, images?: ImageRef[]): Promise<void>;
+  /** Queues the draft and waits for admission before interrupting the current output. */
+  injectNow(text: string, images?: ImageRef[]): Promise<void>;
   /** `abort`. */
   stop(): Promise<void>;
   /** `abort_and_deliver_queue`: interrupt the running output and continue with the queued messages now. */
@@ -397,6 +402,9 @@ export interface RpcTransport {
 export interface ChildStatus {
   id: string;
   cwd: string;
+  /** Creation response promises an initial snapshot before live traffic (ADR 0065). */
+  fresh?: true;
+  incognito?: true;
   sessionPath?: string;
   title?: string;
   updatedAt: number;
@@ -417,6 +425,30 @@ export interface Controller {
 /** What to do with the home directory when it is added as a workspace. */
 export type HomeChoice = "work" | "temp";
 
+export interface ArchivedSession {
+  sessionPath: string;
+  id: string;
+  title: string;
+  cwd: string;
+  updatedAt: number;
+  archivedAt: number;
+}
+
+/** How long one host child took to become ready, pushed from the desktop host on `stateReady` (ADR 0065 §1). */
+export interface ChildTiming {
+  id: string;
+  cwd: string;
+  warm: boolean;
+  incognito: boolean;
+  spawnStart: number;
+  firstStdout?: number;
+  negotiated?: number;
+  stateReady?: number;
+  spawnToFirstStdoutMs?: number;
+  spawnToNegotiatedMs?: number;
+  spawnToReadyMs?: number;
+}
+
 /** What the host provides beyond omp (session files, workspaces, process ownership). */
 export interface HostApi {
   info(): Promise<{ cwd: string; device?: string }>;
@@ -435,15 +467,21 @@ export interface HostApi {
   removeWorkspace?(cwd: string): Promise<void>;
   /** Same: only CGS Desktop edits the preference; a remote client only reads `Workspace.pinnedAt`. */
   pinWorkspace?(cwd: string, pinned: boolean): Promise<void>;
+  /** Selects the desktop workspace whose next child should be started in advance. */
+  setActiveWorkspace?(cwd: string): Promise<void>;
+  archivedSessions?(): Promise<ArchivedSession[]>;
+  archiveSession?(sessionPath: string, archived: boolean, confirmed?: boolean): Promise<void>;
   children(): Promise<ChildStatus[]>;
   /** `yield` confirms taking the session from a terminal that is busy (the host answers `terminal_busy` otherwise, ADR 0047). */
-  openChild(cwd: string, sessionPath?: string, options?: { yield?: boolean }): Promise<ChildStatus>;
+  openChild(cwd: string, sessionPath?: string, options?: { yield?: boolean; incognito?: boolean }): Promise<ChildStatus>;
   /** The workspace's files and Git state, for the right panel. A host without it (the dev bridge) leaves the panel with the task's own changes only. */
   workspace?: WorkspaceApi;
   /** The signed-in CGS account (no tokens: the host holds them, ADR 0010). Undefined means signed out; rejection leaves the last snapshot stale. */
-  account?(): Promise<AccountSnapshot | undefined>;
+  account?(): Promise<DeviceAccountSnapshot | undefined>;
   /** The host pushes a new snapshot when it has one (`null`: signed out). Polling `account` alone shows nothing until its next turn, which is minutes away when the first answer came before the server's. */
-  watchAccount?(listener: (account: AccountSnapshot | null) => void): () => void;
+  watchAccount?(listener: (account: DeviceAccountSnapshot | null) => void): () => void;
+  /** Desktop-only push of child startup timings when `stateReady` fires (ADR 0065 §1). */
+  watchTiming?(listener: (timing: ChildTiming) => void): () => void;
   /** Makes this connection the controller of one conversation (`/api/children/<id>/control`, ADR 0047); a host without control leaves it out. */
   takeControl?(childId: string): Promise<void>;
   settings?: SettingsApi;
@@ -473,6 +511,28 @@ export interface AccountSnapshot {
   /** Unix milliseconds. */
   fetchedAt: number;
 }
+
+export interface ProviderQuotaWindow {
+  id: string;
+  label: string;
+  usedPercent: number;
+  remainingPercent: number;
+  resetAt?: number;
+  status?: string;
+}
+
+export interface ThirdPartyQuotaSnapshot {
+  providerId: string;
+  displayName: string;
+  plan?: string;
+  windows: ProviderQuotaWindow[];
+  stale: boolean;
+  fetchedAt: number;
+}
+
+export type DeviceAccountSnapshot =
+  | (AccountSnapshot & { providerQuotas?: ThirdPartyQuotaSnapshot[] })
+  | { providerQuotas: ThirdPartyQuotaSnapshot[] };
 
 export interface FileEntry {
   name: string;
@@ -589,4 +649,10 @@ export interface Client {
   actions: Actions;
   raw: RawLog;
   close(): void;
+}
+
+/** The desktop tab controller can release a background stream while keeping its transcript. */
+export interface SessionClient extends Client {
+  suspend(): void;
+  resume(): Promise<void>;
 }

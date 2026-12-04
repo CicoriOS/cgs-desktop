@@ -4,6 +4,7 @@ import type { FilePreview as Preview } from "../../core/types";
 import { useT } from "../../i18n";
 import { useActions } from "../client-context";
 import { formatBytes } from "../format";
+import { ImageZoom, mimeFromDataUrl } from "../image-preview";
 import { Markdown } from "../transcript/Markdown";
 import type { DiffLine } from "../transcript/tools/diff";
 import { DiffView } from "../transcript/tools/DiffView";
@@ -59,7 +60,9 @@ export function FilePreview({ cwd, path, reload, onBack }: { cwd: string; path: 
         ) : shown.error ? (
           <div className="right-note">{t("right.failed", { error: shown.error })}</div>
         ) : shown.preview?.kind === "image" ? (
-          <img className="file-image" src={shown.preview.url} alt={rel} />
+          <ImageZoom items={[{ src: shown.preview.url, title: rel, mimeType: mimeFromDataUrl(shown.preview.url) }]} index={0} className="file-zoom">
+            <img className="file-image" src={shown.preview.url} alt={rel} />
+          </ImageZoom>
         ) : shown.preview?.kind === "binary" ? (
           <div className="right-note">{t("right.file.binary")}</div>
         ) : shown.preview?.kind === "large" ? (

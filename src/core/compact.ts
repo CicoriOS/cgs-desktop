@@ -2,6 +2,12 @@
 export const COMPACT_MODES = ["snapcompact", "soft", "remote", "handoff"] as const;
 export type CompactMode = (typeof COMPACT_MODES)[number];
 
+export interface AutoCompactDecision {
+  mode: "snapcompact" | "soft";
+  percent: number;
+  threshold?: number;
+}
+
 /** Quick compaction: no model call, history is archived onto images the model reads back. */
 export const DEFAULT_COMPACT_MODE: CompactMode = "snapcompact";
 

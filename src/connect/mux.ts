@@ -15,6 +15,7 @@
 // Timing, as the bridge behaves (bridge/server.ts, core/transport.ts):
 // - A child transport reports "connecting" until `ready`. `send` returns false until then, so the client never writes
 //   before it can hydrate. The client starts hydration on "ready".
+// - The host sends `ready` before the first frame, including `cgs_control`. Frames outside that ready interval are ignored.
 // - Frames keep the device's order, which is also the order the client needs: the device must send `bridge_snapshot`
 //   before the `get_entries`/`get_messages` response it accompanies, as the bridge does.
 // - A device-initiated close reports "closed" and reopens after CHILD_RETRY_MS, except for code 4004 (unknown child).
@@ -22,7 +23,7 @@
 
 import { FrameAssembler } from "@cgs/wire";
 import { isReadOnlyFrame } from "../core/frames";
-import type { ChildStatus, HostApi, RpcTransport, Workspace } from "../core/types";
+import type { ArchivedSession, ChildStatus, HostApi, RpcTransport, Workspace } from "../core/types";
 
 /** Stream path a child is attached at; the bridge serves it as `/ws?child=<id>`. */
 export const CHILD_PATH = "/ws";
@@ -75,6 +76,24 @@ export class RelayMux {
   enableWorkspaceEditing(): void {
     this.host.removeWorkspace = async (cwd) => void (await this.#request("/api/workspace/remove", { cwd }, true));
     this.host.pinWorkspace = async (cwd, pinned) => void (await this.#request("/api/workspace/pin", { cwd, pinned }, true));
+    this.host.setActiveWorkspace = async (cwd) => void (await this.#request("/api/workspace/active", { cwd }, true));
+    this.host.archivedSessions = async () =>
+      (await this.#request<{ sessions: ArchivedSession[] }>("/api/sessions/archived")).sessions;
+    this.host.archiveSession = async (sessionPath, archived, confirmed) =>
+      void (await this.#request("/api/sessions/archive", { sessionPath, archived, confirmed }, true));
+  }
+
+  /** ADR 0072, desktop only: omitted model declarations are not errors. */
+  async modelCompactionCapability(id: string): Promise<{ input?: string[]; auto_compact_threshold?: number } | undefined> {
+    try {
+      const { capability } = await this.#request<{ capability: { input?: string[]; auto_compact_threshold?: number } }>(
+        `/api/capabilities?model=${encodeURIComponent(id)}`,
+      );
+      return capability;
+    } catch (e) {
+      if (e instanceof Error && e.message === "capability_not_found") return;
+      throw e;
+    }
   }
 
   /** HostApi over `req`/`res`, with the same routes and bodies as `bridgeHost` (core/transport.ts). */
@@ -84,7 +103,7 @@ export class RelayMux {
     complete: (typed) => this.#request(`/api/complete?path=${encodeURIComponent(typed)}`),
     addWorkspace: (cwd, home) => this.#request("/api/workspace", { cwd, ...(home ? { home } : {}) }, true),
     children: async () => (await this.#request<{ children: ChildStatus[] }>("/api/children")).children,
-    openChild: (cwd, sessionPath, options) => this.#request("/api/children", { cwd, sessionPath, ...options }, true),
+    openChild: (cwd, sessionPath, options) => this.#request("/api/children", { ...(cwd || !options?.incognito ? { cwd } : {}), sessionPath, ...options }, true),
     account: () => this.#request("/api/account"),
     // Per conversation, so the controller of one conversation does not keep the others read-only (ADR 0047). Still a
     // mutation: while another browser controls the device the mux refuses it, and the viewer takes the device over first.
@@ -147,7 +166,7 @@ export class RelayMux {
       }
       case "frame": {
         const stream = this.#streams.get(message.cid);
-        if (!stream) return;
+        if (stream?.status !== "ready") return;
         let text: string | undefined;
         try {
           text = stream.assembler.push(message.text);

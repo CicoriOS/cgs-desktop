@@ -3,7 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
 import { createClient } from "../src/core/client";
-import type { AccountSnapshot } from "../src/core/types";
+import type { AccountSnapshot, DeviceAccountSnapshot } from "../src/core/types";
 import DesktopAccountFooter from "../src/desktop/AccountFooter";
 import { AccountFooter } from "../src/ui/AccountFooter";
 import { ClientProvider } from "../src/ui/client-context";
@@ -27,7 +27,7 @@ const snapshot: AccountSnapshot = {
 };
 
 /** The footer as the user sees it once the device has answered `GET /api/account` (or has not: `account` undefined). */
-async function footer(Footer: (props: { now: number; onOpenSettings: () => void }) => ReactNode, account: AccountSnapshot | undefined): Promise<Document> {
+async function footer(Footer: (props: { now: number; onOpenSettings: () => void }) => ReactNode, account: DeviceAccountSnapshot | undefined): Promise<Document> {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   vi.stubGlobal("window", window);
   vi.stubGlobal("document", document);
@@ -64,4 +64,17 @@ test("the browser footer stays empty when the device reports no account: no sett
   expect(document.querySelector("#usage")).toBeNull();
   expect(document.querySelector("#side-user")).toBeNull();
   expect(document.querySelector("button")).toBeNull();
+});
+
+test("the browser footer shows device quotas without inventing a CGS wallet", async () => {
+  const document = await footer(AccountFooter, {
+    providerQuotas: [
+      { providerId: "openai-codex", displayName: "Codex", stale: false, fetchedAt: 0, windows: [{ id: "5h", label: "5h", usedPercent: 85, remainingPercent: 15 }] },
+      { providerId: "custom", displayName: "Custom API", stale: false, fetchedAt: 0, windows: [] },
+    ],
+  });
+  expect(document.querySelector(".provider-quota")?.textContent).toContain("15%");
+  expect(document.querySelector(".provider-quota .usage-bar")?.getAttribute("data-tone")).toBe("high");
+  expect(document.body.textContent).not.toContain("Custom API");
+  expect(document.querySelector("#usage")).toBeNull();
 });

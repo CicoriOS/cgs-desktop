@@ -1,6 +1,6 @@
 /* Right side bar: task changes, Git, files. An opaque surface (the left bar may be glass; this one never is). */
 
-#right { position: relative; flex: none; max-width: 70vw; display: flex; flex-direction: column; min-height: 0; background: var(--bg); border-left: 1px solid var(--line); border-top: 1px solid var(--line); }
+.right-panel { position: relative; flex: none; max-width: 70vw; display: flex; flex-direction: column; min-height: 0; background: var(--bg); border-left: 1px solid var(--line); border-top: 1px solid var(--line); }
 .right-resize { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 2; touch-action: none; }
 .right-resize:hover, .right-resize:active { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 
@@ -28,7 +28,7 @@
 .chg-stat .add { color: var(--add-fg); font-weight: 500; }
 .chg-stat .del { color: var(--danger); font-weight: 500; }
 .chg-diff { flex: 1; min-height: 0; overflow: auto; padding: 8px; }
-#right .diff { max-height: none; margin: 0; }
+.right-panel .diff { max-height: none; margin: 0; }
 
 .stat-letter { flex: none; width: 16px; text-align: center; font: 600 11.5px var(--mono); color: var(--muted); }
 .stat-letter[data-kind="modified"], .tree-name[data-kind="modified"] { color: #c98a14; }
@@ -122,5 +122,5 @@
 
 /* Narrow windows: the side bar is a drawer under the top bar. Here, after the base rule, so source order cannot undo it (the top bar's own offset replaces the empty-state margin). */
 @media (max-width: 760px) {
-  #right { position: absolute; z-index: 35; top: var(--topbar-h); right: 0; bottom: 0; width: min(340px, 90vw) !important; margin-top: 0 !important; box-shadow: 0 8px 30px rgba(0, 0, 0, .18); }
+  .right-panel { position: absolute; z-index: 35; top: var(--topbar-h); right: 0; bottom: 0; width: min(340px, 90vw) !important; margin-top: 0 !important; box-shadow: 0 8px 30px rgba(0, 0, 0, .18); }
 }

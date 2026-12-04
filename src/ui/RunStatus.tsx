@@ -43,6 +43,7 @@ function RetryClock({ retry }: { retry: RetryState }) {
 export function RunStatus() {
   const t = useT();
   const progress = useClientState((s) => s.progress);
+  const autoCompactReason = useClientState((s) => s.autoCompactReason);
   const level = useClientState((s) => s.thinking.resolved);
   /** Warnings has no text and no end frame: a new frame re-shows the line after it was dismissed. */
   const [dismissed, setDismissed] = useState(0);
@@ -53,7 +54,7 @@ export function RunStatus() {
   }, [warnings]);
   const statusText = Object.values(progress.statuses).join(" · ");
   const showWarnings = warnings > 0 && dismissed !== warnings;
-  if (!compaction && !retry && !fallback && !warming && !goal && !statusText && !showWarnings) return null;
+  if (!compaction && !autoCompactReason && !retry && !fallback && !warming && !goal && !statusText && !showWarnings) return null;
 
   const reasonKey = compaction?.kind === "auto" && compaction.reason ? COMPACTION_REASONS[compaction.reason] : undefined;
   const modeKey = compaction?.kind === "manual" && compaction.mode ? COMPACT_MODES[compaction.mode] : undefined;
@@ -68,10 +69,10 @@ export function RunStatus() {
   return (
     <div className="run-strip">
       <div className="run-card" role="status" aria-live="polite">
-        {compactionLabel && (
+        {(compactionLabel || autoCompactReason) && (
           <div className="run-row" data-kind="compaction">
             <Ring small state="work" level={level} />
-            <span className="run-text">{compactionLabel}</span>
+            <span className="run-text">{[compactionLabel ?? t("compact.running"), autoCompactReason].filter(Boolean).join(" · ")}</span>
           </div>
         )}
         {retry && (

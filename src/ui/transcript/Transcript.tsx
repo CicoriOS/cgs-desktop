@@ -7,7 +7,7 @@ const NEAR_BOTTOM_PX = 48;
 /** Older turns start loading when the top of the transcript is this close to the top of the view. */
 const NEAR_TOP_PX = 240;
 
-const scrollerOf = (root: RefObject<HTMLElement | null>) => root.current?.closest<HTMLElement>("#scroller") ?? undefined;
+const scrollerOf = (root: RefObject<HTMLElement | null>) => root.current?.closest<HTMLElement>(".scroller") ?? undefined;
 
 /** Keeps the scroller pinned to the bottom while the user is at the bottom; scrolling up releases it. */
 function usePinToBottom(root: RefObject<HTMLElement | null>, deps: unknown[]) {
@@ -82,7 +82,7 @@ export function Transcript() {
     pinned.current = true; // a different session opens at its end
   }
   return (
-    <div id="transcript" ref={ref}>
+    <div className="transcript" ref={ref}>
       <HistoryEdge />
       {turns.map((t, i) => (
         <TurnView key={t.id} turn={t} index={i} isLast={i === turns.length - 1} tools={tools} />

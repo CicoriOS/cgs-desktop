@@ -24,6 +24,41 @@ contextBridge.exposeInMainWorld("cgsDesktop", {
       return () => ipcRenderer.removeListener("window:maximized", forward);
     },
   },
+  /** The standalone image preview window (ADR 0071); one child window, reused for every later request. */
+  imagePreview: {
+    open: (payload) => ipcRenderer.invoke("cgs:image-preview:open", payload),
+  },
+  /** This window is a torn-off tab workspace (ADR 0066 §5): it starts at FULL size and, once its last tab leaves, closes. */
+  tabWindow: process.argv.includes("--cgs-tab-window"),
+  /**
+   * Multi-window tabs (ADR 0066 §5). The renderer reports its tab list for cross-window dedupe, receives a torn-off
+   * tab's initial payload, and hands drag/drop decisions to the main process, which knows every window's screen bounds.
+   */
+  tabs: {
+    initial: () => ipcRenderer.invoke("cgs:tabs:initial"),
+    report: (state) => ipcRenderer.send("cgs:tabs:report", state),
+    findSession: (sessionPath) => ipcRenderer.invoke("cgs:tabs:find-session", sessionPath),
+    dragMove: (point) => ipcRenderer.send("cgs:tabs:drag-move", point),
+    drop: (payload, point) => ipcRenderer.invoke("cgs:tabs:drop", payload, point),
+    tearOff: (payload) => ipcRenderer.invoke("cgs:tabs:tear-off", payload),
+    commit: (token) => ipcRenderer.send("cgs:tabs:commit", token),
+    closeSelf: () => ipcRenderer.send("cgs:tabs:close-self"),
+    onActivate(callback) {
+      const forward = (_event, tabId) => callback(tabId);
+      ipcRenderer.on("cgs:tabs:activate", forward);
+      return () => ipcRenderer.removeListener("cgs:tabs:activate", forward);
+    },
+    onReceive(callback) {
+      const forward = (_event, message) => callback(message);
+      ipcRenderer.on("cgs:tabs:receive", forward);
+      return () => ipcRenderer.removeListener("cgs:tabs:receive", forward);
+    },
+    onPreview(callback) {
+      const forward = (_event, preview) => callback(preview);
+      ipcRenderer.on("cgs:tabs:preview", forward);
+      return () => ipcRenderer.removeListener("cgs:tabs:preview", forward);
+    },
+  },
   /**
    * The local host link (ADR 0046, cgsconnect/local-channel.md §8): MuxMessages to one sidecar, plus its calls and events.
    * The status mirrors the link, so `send` can answer synchronously (nothing is queued while it is not ready).
@@ -75,6 +110,14 @@ contextBridge.exposeInMainWorld("cgsDesktop", {
       },
     };
   })(),
+  /** Session archive trash (ADR 0069): main validates the path with the host, then moves it to the OS trash. */
+  archive: {
+    trash: async (sessionPath) => {
+      const result = await ipcRenderer.invoke("cgs:sessions:trash", sessionPath);
+      if (!result?.ok) throw new Error(result?.error ?? "trash_prepare_failed");
+      return result.value;
+    },
+  },
   /**
    * The workspace's files and Git (WorkspaceApi): Node fs and the git CLI, in the main process. Every answer is `{ ok, value }` or
    * `{ ok, error }` so Git's own message reaches the page without Electron's "Error invoking remote method" wrapper.

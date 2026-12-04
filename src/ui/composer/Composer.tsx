@@ -3,13 +3,15 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ImageRef } from "../../core/types";
 import { useT } from "../../i18n";
 import { FRAME_BUDGET_CHARS, imageFiles, MAX_IMAGES, MIN_IMAGE_CHARS, prepareImage } from "../attachments";
-import { useActions, useClientState } from "../client-context";
+import { useActions, useClientState, useReadOnly } from "../client-context";
 import { desktop } from "../desktop";
 import { WORKSPACE_DROP } from "../drop";
 import { FEATURES } from "../features";
 import { baseName } from "../format";
 import { mentionText } from "../mentions";
 import { ArrowUpIcon, BoltIcon, CloseIcon, PlusIcon, StopIcon } from "../icons";
+import { ImageZoom, previewItemsFromRefs } from "../image-preview";
+import { useDraftField } from "../tabs/draft";
 import { Ring } from "../ring";
 import { ControlLock } from "./ControlLock";
 import { ModelPopover } from "./ModelPopover";
@@ -24,6 +26,8 @@ const MAX_HEIGHT_PX = 220;
 export function Composer() {
   const t = useT();
   const actions = useActions();
+  const readOnly = useReadOnly();
+  const ready = useClientState((s) => s.connection === "ready");
   const streaming = useClientState((s) => s.run.streaming);
   const queue = useClientState((s) => s.queue);
   const ringState = useClientState((s) => s.run.state);
@@ -36,12 +40,14 @@ export function Composer() {
   /** Another client controls this conversation (ADR 0047): the box is covered and a click takes it back. */
   const locked = !!control?.controller && !control.you;
 
-  const [text, setText] = useState("");
-  const [images, setImages] = useState<ImageRef[]>([]);
+  // The draft belongs to the TabSession on the desktop (ADR 0066 §2.2) and is plain local state everywhere else.
+  const [text, setText] = useDraftField("text", "");
+  const [images, setImages] = useDraftField("images", []);
   /** Files dragged in (desktop): absolute paths, sent as @ mentions in front of the text. */
-  const [refs, setRefs] = useState<string[]>([]);
+  const [refs, setRefs] = useDraftField("refs", []);
   const [dragging, setDragging] = useState(false);
   const [popover, setPopover] = useState(false);
+  const [focused, setFocused] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const ringBtn = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -124,19 +130,26 @@ export function Composer() {
 
   const draft = text.trim();
   const hasInput = !!draft || images.length > 0 || refs.length > 0;
+  const previews = previewItemsFromRefs(images, (i) => t("preview.image", { n: i + 1 }));
   const mode = streaming ? (hasInput ? "steer" : queue.length ? "deliver" : "stop") : "send";
+  const blocked = readOnly || (!!control && !control.you);
+  const canInject = streaming && ready && !blocked;
+  const showHint = canInject && (focused || queue.length > 0);
 
-  const submit = () => {
+  const submit = (inject = false) => {
+    if (blocked || (inject && !canInject)) return;
     if (hasInput) {
       const sent = images;
       const message = `${mentionText(cwd ?? "", refs)}${draft}`.trim();
       setText("");
       setImages([]);
       setRefs([]);
-      void actions.send(message, sent);
+      void (inject ? actions.injectNow(message, sent) : actions.send(message, sent));
     } else if (streaming && queue.length) void actions.deliverQueueNow();
   };
-  const onButton = () => (mode === "stop" ? void actions.stop() : submit());
+  const onButton = () => {
+    if (!blocked) mode === "stop" ? void actions.stop() : submit();
+  };
 
   const BUTTON = {
     send: { icon: <ArrowUpIcon />, title: t("composer.send") },
@@ -152,12 +165,16 @@ export function Composer() {
           {queue.map((q, i) => (
             <div key={`${i}:${q.text}`} className="chip">
               <span className="chip-t">{q.text}</span>
-              <button type="button" className="chip-x" title={t("composer.recall")} aria-label={t("composer.recall")} onClick={() => void actions.removeQueued(i)}>
+              <button type="button" className="chip-x" disabled={blocked} title={t("composer.recall")} aria-label={t("composer.recall")} onClick={() => void actions.removeQueued(i)}>
                 <CloseIcon />
               </button>
             </div>
           ))}
-          <div className="queue-hint">{t("composer.queueHint")}</div>
+          {canInject && (
+            <button type="button" className="inject-now queued" title={t("composer.deliver")} onClick={() => void actions.deliverQueueNow()}>
+              <BoltIcon /> {t("composer.inject")}
+            </button>
+          )}
         </div>
       )}
       {(images.length > 0 || refs.length > 0 || dragging) && (
@@ -173,7 +190,9 @@ export function Composer() {
           ))}
           {images.map((im, i) => (
             <div key={i} className="att-thumb">
-              <img alt="" src={`data:${im.mimeType};base64,${im.data}`} />
+              <ImageZoom items={previews} index={i} className="att-thumb-zoom">
+                <img alt="" src={`data:${im.mimeType};base64,${im.data}`} />
+              </ImageZoom>
               <button type="button" title={t("attach.remove")} aria-label={t("attach.remove")} onClick={() => setImages((cur) => cur.filter((_, k) => k !== i))}>
                 <CloseIcon />
               </button>
@@ -182,8 +201,10 @@ export function Composer() {
           {dragging && <div className="att-drop">{t(desktop ? "attach.dropDesktop" : "attach.drop")}</div>}
         </div>
       )}
+      {showHint && <div id="composer-steer-hint" className="queue-hint">{t("composer.queueHint")}</div>}
       <form
         id="composer"
+        data-steering={showHint || undefined}
         autoComplete="off"
         onSubmit={(e) => {
           e.preventDefault();
@@ -213,9 +234,12 @@ export function Composer() {
           ref={area}
           rows={1}
           value={text}
-          readOnly={locked}
+          readOnly={blocked}
+          aria-describedby={showHint ? "composer-steer-hint" : undefined}
           placeholder={streaming ? t("composer.placeholderBusy") : t("composer.placeholder")}
           onChange={(e) => setText(e.target.value)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           onPaste={(e) => {
             const files = imageFiles(e.clipboardData);
             if (!files.length) return;
@@ -225,14 +249,19 @@ export function Composer() {
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              submit();
+              submit(streaming && (e.ctrlKey || e.metaKey));
             }
           }}
         />
         <button ref={ringBtn} type="button" className="icon" aria-haspopup="dialog" title={modelTooltip} onClick={(e) => (e.stopPropagation(), setPopover((v) => !v))}>
           <Ring state={ringState} level={level} />
         </button>
-        <button type="submit" id="send" data-mode={mode} title={BUTTON.title} aria-label={BUTTON.title} disabled={locked || (mode === "send" && !hasInput)}>
+        {canInject && hasInput && (
+          <button type="button" className="inject-now" title={t("composer.injectDraft")} aria-label={t("composer.injectDraft")} onClick={() => submit(true)}>
+            <BoltIcon />
+          </button>
+        )}
+        <button type="submit" id="send" data-mode={mode} title={BUTTON.title} aria-label={BUTTON.title} disabled={blocked || (mode === "send" && !hasInput)}>
           {BUTTON.icon}
         </button>
       </form>

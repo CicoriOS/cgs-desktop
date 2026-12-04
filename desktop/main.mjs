@@ -4,11 +4,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, session, shell, Tray } from "electron";
+import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, screen, session, shell, Tray } from "electron";
 import { APP_URL, handleAppRequests, registerAppScheme } from "./app-protocol.mjs";
+import { registerArchiveIpc } from "./archive.mjs";
 import { SHELL_SYNC, createCliSync, registerCliSyncIpc, restartConfirmer } from "./cli-sync.mjs";
 import { CORE_CHANNELS, createCoreUpdate, registerCoreUpdateIpc } from "./core-update.mjs";
 import { requestHost, shutdownLocalHost, startLocalHost } from "./host-ipc.mjs";
+import { createImagePreview } from "./image-preview.mjs";
+import { createTabWindows } from "./tab-windows.mjs";
 import { startResident } from "./resident.mjs";
 import { createUpdater, registerUpdaterIpc } from "./updater.mjs";
 import { registerWorkspaceIpc } from "./workspace.mjs";
@@ -93,8 +96,28 @@ if (coreUpdate) {
   coreUpdate.subscribe((status) => broadcast(CORE_CHANNELS.changed, status));
 }
 
+// The standalone image preview window (ADR 0071): one child, reused for every image the page opens. It lives beside the main
+// window, keeps its own minimal preload, and loads only the built preview page; the renderer never names a file path.
+const imagePreview = createImagePreview({
+  app,
+  BrowserWindow,
+  ClipboardItem,
+  ipcMain,
+  dialog,
+  clipboard,
+  screen,
+  preload: path.join(path.dirname(fileURLToPath(import.meta.url)), "image-preview-preload.cjs"),
+  pageUrl: new URL("preview.html", url).href,
+});
+app.on("will-quit", () => imagePreview.destroy());
+
+// Multi-window tabs (ADR 0066 §5): the main process keeps the per-window tab registry, the payload a torn-off window
+// starts from, and the drag/drop handoff. `createWindow` is declared below and creates the actual BrowserWindow.
+const tabWindows = createTabWindows({ ipcMain, screen, createWindow });
+tabWindows.registerIpc();
+
 app.on("second-instance", () => {
-  const [win] = BrowserWindow.getAllWindows();
+  const [win] = BrowserWindow.getAllWindows().filter((window) => !imagePreview.isWindow(window));
   if (!win) return;
   if (win.isMinimized()) win.restore();
   if (!win.isVisible()) win.show();
@@ -135,7 +158,7 @@ const FULL = { width: 1360, height: 880, minWidth: 420, minHeight: 520 };
 const beforeCompact = new WeakMap();
 ipcMain.on("window:compact", (event, compact) => {
   const win = windowOf(event);
-  if (!win || win.isDestroyed()) return;
+  if (!win || win.isDestroyed() || (compact && tabWindows.isTabWindow(win))) return;
   if (compact === beforeCompact.has(win)) return;
   if (compact) {
     if (win.isMaximized()) win.unmaximize();
@@ -162,13 +185,15 @@ ipcMain.handle("fs:areDirectories", (_event, paths) =>
 
 // Files and Git for the right panel (`WorkspaceApi`): Node fs plus the git CLI, so the work stays in the main process.
 registerWorkspaceIpc(ipcMain);
+// Session archive/trash (ADR 0069): the host validates and main moves the file to the OS trash; the page never names a file.
+registerArchiveIpc(ipcMain, { shell, requestHost });
 
-function createWindow() {
+function createWindow({ full = false, tabWindow = false, initialPayload } = {}) {
   const glass = glassOptions();
-  const size = demo ? FULL : COMPACT;
+  const size = tabWindow || full || demo ? FULL : COMPACT;
   const win = new BrowserWindow({
     ...size,
-    maximizable: demo,
+    maximizable: tabWindow || full || demo,
     title: "CGS Desktop",
     show: false,
     // The title bar and the window buttons are drawn by the page (src/ui/WindowControls.tsx), not by GTK or the OS.
@@ -178,6 +203,7 @@ function createWindow() {
       preload: path.join(path.dirname(fileURLToPath(import.meta.url)), "preload.cjs"),
       additionalArguments: [
         ...(glass ? ["--cgs-glass"] : []),
+        ...(tabWindow ? ["--cgs-tab-window"] : []),
         `--cgs-app-version=${app.getVersion()}`,
         `--cgs-system-locale=${app.getPreferredSystemLanguages()[0] ?? ""}`,
       ],
@@ -185,7 +211,10 @@ function createWindow() {
       sandbox: true,
     },
   });
-  if (!demo) beforeCompact.set(win, FULL);
+  tabWindows.register(win, { tabWindow });
+  if (initialPayload) tabWindows.setInitial(win, initialPayload);
+  // A torn-off window starts at FULL size and never takes the compact first-run gate (ADR 0066 §5.1).
+  if (!demo && !tabWindow) beforeCompact.set(win, FULL);
   for (const event of ["maximize", "unmaximize"]) win.on(event, () => win.webContents.send("window:maximized", win.isMaximized()));
   // Links leave the app: the window only ever shows the client.
   const origin = new URL(url).origin;
@@ -201,6 +230,11 @@ function createWindow() {
   });
   // The demo has no startup to wait for.
   if (demo) win.once("ready-to-show", () => reveal(win));
+  // A real close takes the preview with it once no app window is left; another tab window closing leaves it alone.
+  win.on("closed", () => {
+    const remaining = BrowserWindow.getAllWindows().filter((window) => !imagePreview.isWindow(window) && !window.isDestroyed());
+    if (!remaining.length) imagePreview.destroy();
+  });
   void win.loadURL(url);
   return win;
 }
@@ -214,7 +248,7 @@ app.whenReady().then(() => {
   if (sync) void sync.start();
   coreUpdate?.start();
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) resident.attach(createWindow());
+    if (BrowserWindow.getAllWindows().every((window) => imagePreview.isWindow(window))) resident.attach(createWindow());
   });
 });
 

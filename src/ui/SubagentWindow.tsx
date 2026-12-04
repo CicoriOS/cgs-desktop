@@ -1,22 +1,18 @@
-import { type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { turnsFromMessages } from "../core/history";
 import type { RawMessage } from "../core/messages";
 import { isFinished, taskCallOf } from "../core/subagents";
-import type { RingState, SubagentStatus, ToolCall } from "../core/types";
+import type { RingState, SubagentInfo, SubagentStatus, ToolCall } from "../core/types";
 import { useT } from "../i18n";
 import { useActions, useClientState } from "./client-context";
-import { CloseIcon } from "./icons";
+import { ChatBubbleIcon, CloseIcon } from "./icons";
 import { Ring } from "./ring";
 import { RunScopeProvider } from "./transcript/scope";
 import { Pre } from "./transcript/tools/BodyText";
 import { TurnView } from "./transcript/TurnView";
-import { isMobile } from "./viewport";
 
 const POLL_MS = 1500;
 const RETRY_MS = 3000;
-const WIDTH = 560;
-const HEIGHT = 520;
-const CASCADE = 28;
 const RING: Record<SubagentStatus, RingState> = { pending: "idle", running: "work", completed: "ok", failed: "fail", aborted: "stop" };
 
 type Load = "loading" | "ready" | "unavailable";
@@ -27,6 +23,11 @@ function useTranscript(id: string, running: boolean): { messages: RawMessage[]; 
   const [messages, setMessages] = useState<RawMessage[]>([]);
   const [load, setLoad] = useState<Load>("loading");
   const from = useRef(0);
+  useEffect(() => {
+    from.current = 0;
+    setMessages([]);
+    setLoad("loading");
+  }, [id]);
   useEffect(() => {
     let alive = true;
     let timer: number | undefined;
@@ -99,51 +100,94 @@ function Body({ id, running }: { id: string; running: boolean }) {
   );
 }
 
-/**
- * A subagent's prompt and calls in a floating in-page window (ADR 0037): draggable by its title, resizable from the corner,
- * several at once. Successful calls are folded like in the main transcript, failed ones open.
- */
-export function SubagentWindow({ id, slot, z, onClose, onFocus }: { id: string; slot: number; z: number; onClose: () => void; onFocus: () => void }) {
+// ------------------------------------------------------------------ per-conversation sub-tabs (ADR 0070 §3)
+export interface SubagentTabsState {
+  /** Open subagents, in the order they were opened. The main conversation is always at the left and is not in this list. */
+  open: string[];
+  /** The active subagent, or `null` for the main conversation. */
+  active: string | null;
+}
+
+export const NO_SUBAGENT_TABS: SubagentTabsState = { open: [], active: null };
+
+export function openSubagentTab(tabs: SubagentTabsState, id: string): SubagentTabsState {
+  if (tabs.open.includes(id)) return tabs.active === id ? tabs : { ...tabs, active: id };
+  return { open: [...tabs.open, id], active: id };
+}
+
+export function activateSubagentTab(tabs: SubagentTabsState, id: string | null): SubagentTabsState {
+  if (id === null) return tabs.active === null ? tabs : { ...tabs, active: null };
+  if (!tabs.open.includes(id) || tabs.active === id) return tabs;
+  return { ...tabs, active: id };
+}
+
+/** Closing the active tab goes to its left neighbour, or to the main conversation when it was the leftmost. */
+export function closeSubagentTab(tabs: SubagentTabsState, id: string): SubagentTabsState {
+  const index = tabs.open.indexOf(id);
+  if (index < 0) return tabs;
+  const open = tabs.open.filter((x) => x !== id);
+  if (tabs.active !== id) return { ...tabs, open };
+  return { open, active: index > 0 ? (open[index - 1] ?? null) : null };
+}
+
+/** After a reload, drop tabs whose subagent is no longer part of this conversation; the others keep their place. */
+export function pruneSubagentTabs(tabs: SubagentTabsState, ids: ReadonlySet<string>): SubagentTabsState {
+  const open = tabs.open.filter((id) => ids.has(id));
+  if (open.length === tabs.open.length) return tabs;
+  return { open, active: tabs.active && open.includes(tabs.active) ? tabs.active : null };
+}
+
+/** The sub-tab bar, hidden completely while no subagent tab is open (zero extra height). */
+export function SubTabs({
+  tabs,
+  subagents,
+  onMain,
+  onActivate,
+  onClose,
+}: {
+  tabs: SubagentTabsState;
+  subagents: readonly SubagentInfo[];
+  onMain: () => void;
+  onActivate: (id: string) => void;
+  onClose: (id: string) => void;
+}) {
   const t = useT();
+  if (!tabs.open.length) return null;
+  const active = tabs.active && tabs.open.includes(tabs.active) ? tabs.active : null;
+  return (
+    <div id="sub-tabs" role="tablist" aria-label={t("sub.tabs")}>
+      <button type="button" role="tab" className="sub-tab sub-tab-main" aria-selected={active === null} onClick={onMain}>
+        <ChatBubbleIcon />
+        <span className="sub-tab-name">{t("sub.main")}</span>
+      </button>
+      {tabs.open.map((id) => {
+        const info = subagents.find((s) => s.id === id);
+        const name = info?.description ?? id;
+        return (
+          <div key={id} className="sub-tab-group" data-active={active === id} role="presentation">
+            <button type="button" role="tab" className="sub-tab" aria-selected={active === id} title={name} onClick={() => onActivate(id)}>
+              <Ring small state={info ? RING[info.status] : "idle"} level={info?.level ?? "auto"} />
+              <span className="sub-tab-name">{name}</span>
+            </button>
+            <button type="button" className="sub-tab-x" title={t("sub.closeTab", { name })} aria-label={t("sub.closeTab", { name })} onClick={() => onClose(id)}>
+              <CloseIcon />
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The active subagent's prompt and calls in the main conversation area (no floating window, ADR 0070 §3). */
+export function SubagentTab({ id }: { id: string }) {
   const info = useClientState((s) => s.subagents.find((x) => x.id === id));
   const running = !!info && !isFinished(info.status);
-  const [pos, setPos] = useState(() => ({
-    x: Math.max(12, window.innerWidth - WIDTH - 40 - slot * CASCADE),
-    y: Math.min(Math.max(12, window.innerHeight - HEIGHT - 40), 72 + slot * CASCADE),
-  }));
-  const grab = useRef<{ dx: number; dy: number } | undefined>(undefined);
-
-  const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    onFocus();
-    if (isMobile() || (e.target as HTMLElement).closest("button")) return;
-    grab.current = { dx: e.clientX - pos.x, dy: e.clientY - pos.y };
-    e.currentTarget.setPointerCapture(e.pointerId);
-  };
-  const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const g = grab.current;
-    if (g) setPos({ x: Math.min(Math.max(0, e.clientX - g.dx), window.innerWidth - 80), y: Math.min(Math.max(0, e.clientY - g.dy), window.innerHeight - 40) });
-  };
-  const onUp = () => {
-    grab.current = undefined;
-  };
-
-  if (!info) return null;
-  const title = info.description ?? info.id;
   return (
-    <div className="sub-win" role="dialog" aria-label={title} style={{ left: pos.x, top: pos.y, zIndex: z }} onPointerDown={onFocus}>
-      <div className="sub-head" title={t("sub.drag")} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
-        <b className="sub-title">{title}</b>
-        <small className="sub-agent">{[info.agent !== title && info.agent, info.model].filter(Boolean).join(" · ")}</small>
-        <Ring small state={RING[info.status]} level={info.level ?? "auto"} />
-        <button type="button" className="icon small" title={t("common.close")} aria-label={t("common.close")} onClick={onClose}>
-          <CloseIcon />
-        </button>
-      </div>
-      <div className="sub-body">
-        <RunScopeProvider value={{ streaming: running, level: info.level ?? "auto" }}>
-          <Body id={id} running={running} />
-        </RunScopeProvider>
-      </div>
+    <div className="sub-body" role="tabpanel" aria-label={info?.description ?? id}>
+      <RunScopeProvider value={{ streaming: running, level: info?.level ?? "auto" }}>
+        <Body id={id} running={running} />
+      </RunScopeProvider>
     </div>
   );
 }

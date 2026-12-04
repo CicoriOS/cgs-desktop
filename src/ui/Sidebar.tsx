@@ -1,17 +1,19 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import type { ChildStatus, ClientState, ThinkingLevel, Workspace } from "../core/types";
 import { AccountFooter } from "./AccountFooter";
 import { desktop } from "./desktop";
 import { WORKSPACE_DROP } from "./drop";
 import { useActions, useClientState, useReadOnly } from "./client-context";
 import { baseName, cx, plainTitle, relativeTime } from "./format";
-import { ChevronIcon, EditIcon, FolderIcon, FolderPlusIcon, DeviceIcon, PinIcon } from "./icons";
+import { ArchiveIcon, ChevronIcon, EditIcon, FolderIcon, FolderPlusIcon, DeviceIcon, IncognitoIcon, PinIcon } from "./icons";
 import { Ring } from "./ring";
-import type { PreviewSignIns } from "./provider-preview";
 import { useT } from "../i18n";
 
 // The desktop app has its own footer with the signed-in user; the browser build never downloads it.
 const DesktopAccountFooter = import.meta.env.MODE === "connect" ? undefined : lazy(() => import("../desktop/AccountFooter"));
+// ADR 0069's session menu is desktop-only; the PWA build has no such route at all.
+const DesktopSessionMenu = import.meta.env.MODE === "connect" ? undefined : lazy(() => import("../desktop/ContextMenu").then((m) => ({ default: m.SessionContextMenu })));
 
 const REFRESH_AGE_MS = 30_000;
 
@@ -25,12 +27,39 @@ function useNow(everyMs: number): number {
 }
 
 /**
+ * Desktop tab mode (ADR 0066 §3): the sidebar reads the window's shared runtime picture and its clicks open or focus
+ * tabs instead of replacing the conversation on screen. Absent in the PWA, which keeps its single-conversation sidebar.
+ */
+export interface SidebarTabs {
+  workspaces: readonly Workspace[];
+  children: readonly ChildStatus[];
+  workspacesLoaded: boolean;
+  activeCwd: string;
+  sessionFile?: string;
+  title: string;
+  run: ClientState["run"];
+  level: ThinkingLevel;
+  /** Clicks leave the sidebar (mobile drawer closes). */
+  onNavigate(): void;
+  onNewTab(cwd?: string): void;
+  onOpenSession(sessionPath: string, cwd: string): void;
+  onAddWorkspace(): void;
+  onIncognito(): void;
+  onOpenArchive(): void;
+  onPinWorkspace(cwd: string, pinned: boolean): void;
+  onRemoveWorkspace(cwd: string): void;
+  /** ADR 0069 session menu (desktop only): the same conversation in its own window, or into the archive. */
+  onOpenWindow?(sessionPath: string, cwd: string): void;
+  onArchiveSession?(sessionPath: string, cwd: string, title: string): void;
+  onTrashSession?(sessionPath: string, cwd: string, title: string): void;
+}
+
+/**
  * Right-click menu of a workspace row (CGS Desktop only). Removing is not deleting: the conversations stay on disk and are
  * back when the directory is added again, and the menu says so, so nobody hesitates.
  */
-function WorkspaceMenu({ cwd, pinned, x, y, onClose }: { cwd: string; pinned: boolean; x: number; y: number; onClose: () => void }) {
+function WorkspaceMenu({ pinned, x, y, onClose, onPin, onRemove }: { cwd: string; pinned: boolean; x: number; y: number; onClose: () => void; onPin: (pinned: boolean) => void; onRemove: () => void }) {
   const t = useT();
-  const actions = useActions();
   useEffect(() => {
     const close = () => onClose();
     const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -47,10 +76,10 @@ function WorkspaceMenu({ cwd, pinned, x, y, onClose }: { cwd: string; pinned: bo
   }, [onClose]);
   return createPortal(
     <div id="ws-menu" role="menu" style={{ left: Math.min(x, innerWidth - 232), top: Math.min(y, innerHeight - 124) }} onMouseDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
-      <button type="button" role="menuitem" autoFocus onClick={() => (onClose(), void actions.pinWorkspace(cwd, !pinned))}>
+      <button type="button" role="menuitem" autoFocus onClick={() => (onClose(), onPin(!pinned))}>
         <span>{t(pinned ? "side.unpinWorkspace" : "side.pinWorkspace")}</span>
       </button>
-      <button type="button" role="menuitem" onClick={() => (onClose(), void actions.removeWorkspace(cwd))}>
+      <button type="button" role="menuitem" onClick={() => (onClose(), onRemove())}>
         <span>{t("side.removeWorkspace")}</span>
         <small>{t("side.removeWorkspace.d")}</small>
       </button>
@@ -60,22 +89,30 @@ function WorkspaceMenu({ cwd, pinned, x, y, onClose }: { cwd: string; pinned: bo
 }
 
 /** `onNavigate` runs after a pick that leaves the sidebar (a session, a new chat): the mobile drawer closes then. */
-export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, previewSignIns }: { onAddWorkspace: () => void; onNavigate: () => void; onOpenSettings: () => void; previewSignIns?: PreviewSignIns }) {
+export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { onAddWorkspace: () => void; onNavigate: () => void; onOpenSettings: () => void; tabs?: SidebarTabs }) {
   const t = useT();
   const actions = useActions();
   const readOnly = useReadOnly();
   const connection = useClientState((s) => s.connection);
   const status = readOnly ? "readonly" : connection;
-  const workspaces = useClientState((s) => s.workspaces);
-  const children = useClientState((s) => s.children);
-  const title = useClientState((s) => s.title);
-  const activeCwd = useClientState((s) => s.activeCwd);
-  const sessionFile = useClientState((s) => s.sessionFile);
-  const run = useClientState((s) => s.run);
+  const singleWorkspaces = useClientState((s) => s.workspaces);
+  const singleChildren = useClientState((s) => s.children);
+  const singleTitle = useClientState((s) => s.title);
+  const singleActiveCwd = useClientState((s) => s.activeCwd);
+  const singleSessionFile = useClientState((s) => s.sessionFile);
+  const singleRun = useClientState((s) => s.run);
+  const singleLevel = useClientState((s) => s.thinking.resolved);
   const device = useClientState((s) => s.device);
-  const level = useClientState((s) => s.thinking.resolved);
+  const workspaces = tabs?.workspaces ?? singleWorkspaces;
+  const children = tabs?.children ?? singleChildren;
+  const title = tabs?.title ?? singleTitle;
+  const activeCwd = tabs?.activeCwd ?? singleActiveCwd;
+  const sessionFile = tabs?.sessionFile ?? singleSessionFile;
+  const run = tabs?.run ?? singleRun;
+  const level = tabs?.level ?? singleLevel;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [menu, setMenu] = useState<{ cwd: string; pinned: boolean; x: number; y: number }>();
+  const [sessionMenu, setSessionMenu] = useState<{ x: number; y: number; sessionPath: string; cwd: string; title: string }>();
   /** The workspace the user last clicked: "New chat" starts there. Opening any conversation makes its own workspace the target again. */
   const [picked, setPicked] = useState<string>();
   useEffect(() => setPicked(undefined), [activeCwd]);
@@ -101,6 +138,15 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, previewSig
   }, [workspaces, children, activeCwd, sessionFile, title, now]);
 
   const target = tree.some((w) => w.cwd === picked) ? picked : undefined;
+  const navigate = tabs?.onNavigate ?? onNavigate;
+  const openSession = (path: string, cwd: string) => {
+    if (tabs) tabs.onOpenSession(path, cwd);
+    else void actions.openSession(path, cwd);
+  };
+  const newChat = (cwd?: string) => {
+    if (tabs) tabs.onNewTab(cwd);
+    else void actions.newSession(cwd);
+  };
 
   return (
     <aside id="sidebar" data-drop={desktop ? WORKSPACE_DROP : undefined}>
@@ -109,19 +155,32 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, previewSig
         <span>{desktop ? "CGS Desktop" : t("app.title")}</span>
       </div>
       {!readOnly && (
-      <div className="side-top">
-        {hasWorkspace ? (
+      <div className={cx("side-top", tabs && "triad")}>
+        {tabs ? (
           <>
-            <button type="button" id="new-chat" className="pill primary" title={t("side.newChat")} onClick={() => (onNavigate(), void actions.newSession(target))}>
+            <button type="button" id="new-ws" className="pill primary" title={t("side.addWorkspace")} onClick={() => (navigate(), tabs.onAddWorkspace())}>
+              <FolderPlusIcon />
+              <span>{t("side.addWorkspace")}</span>
+            </button>
+            <button type="button" id="open-archive" className="pill" title={t("side.archive")} aria-label={t("side.archive")} onClick={() => (navigate(), tabs.onOpenArchive())}>
+              <ArchiveIcon />
+            </button>
+            <button type="button" id="new-incognito" className="pill" title={t("side.incognito")} aria-label={t("side.incognito")} onClick={() => (navigate(), tabs.onIncognito())}>
+              <IncognitoIcon />
+            </button>
+          </>
+        ) : hasWorkspace ? (
+          <>
+            <button type="button" id="new-chat" className="pill primary" title={t("side.newChat")} onClick={() => (navigate(), newChat(target))}>
               <EditIcon />
               <span>{t("side.newChat")}</span>
             </button>
-            <button type="button" id="new-ws" className="pill" title={t("side.addWorkspace")} aria-label={t("side.addWorkspace")} onClick={() => (onNavigate(), onAddWorkspace())}>
+            <button type="button" id="new-ws" className="pill" title={t("side.addWorkspace")} aria-label={t("side.addWorkspace")} onClick={() => (navigate(), onAddWorkspace())}>
               <FolderPlusIcon />
             </button>
           </>
         ) : (
-          <button type="button" id="new-ws" className="pill primary" onClick={() => (onNavigate(), onAddWorkspace())}>
+          <button type="button" id="new-ws" className="pill primary" onClick={() => (navigate(), onAddWorkspace())}>
             <FolderPlusIcon />
             <span>{t("side.addWorkspace")}</span>
           </button>
@@ -142,14 +201,31 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, previewSig
                 className="ws-head"
                 title={w.cwd}
                 onClick={() => {
+                  if (tabs) {
+                    // ADR 0066 §3.2: the row body opens a blank conversation in this workspace; only the arrow expands.
+                    navigate();
+                    tabs.onNewTab(w.cwd);
+                    return;
+                  }
                   setExpanded((x) => ({ ...x, [w.cwd]: !open }));
                   // A workspace with no conversation has nothing else to click: it starts one, so it never needs to be dropped in again.
-                  if (!w.sessions.length && !readOnly) return onNavigate(), void actions.newSession(w.cwd);
+                  if (!w.sessions.length) return navigate(), newChat(w.cwd);
                   setPicked(w.cwd);
                 }}
                 onContextMenu={desktop && !readOnly ? (e) => { e.preventDefault(); setMenu({ cwd: w.cwd, pinned: w.pinnedAt !== undefined, x: e.clientX, y: e.clientY }); } : undefined}
               >
-                <ChevronIcon />
+                <button
+                  type="button"
+                  className="ws-chev"
+                  aria-label={t(open ? "side.collapse" : "side.expand")}
+                  aria-expanded={open}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setExpanded((x) => ({ ...x, [w.cwd]: !open }));
+                  }}
+                >
+                  <ChevronIcon />
+                </button>
                 <FolderIcon />
                 <span className="name">{baseName(w.cwd)}</span>
                 {w.pinnedAt !== undefined && <span className="pin" role="img" title={t("side.pinned")} aria-label={t("side.pinned")}><PinIcon /></span>}
@@ -163,7 +239,18 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, previewSig
                       const ring = active ? (run.streaming ? (run.state === "think" ? "think" : "work") : "idle") : child?.ring ?? "idle";
                       const unseen = !active && child?.unseen;
                       return (
-                        <button type="button" key={s.path} className={cx("sess", active && "active")} title={plainTitle(s.title)} aria-current={active ? "true" : undefined} onClick={() => (onNavigate(), void actions.openSession(s.path, w.cwd))}>
+                        <button
+                          type="button"
+                          key={s.path}
+                          className={cx("sess", active && "active")}
+                          title={plainTitle(s.title)}
+                          aria-current={active ? "true" : undefined}
+                          onClick={() => (navigate(), openSession(s.path, w.cwd))}
+                          onContextMenu={tabs && desktop ? (event) => {
+                            event.preventDefault();
+                            setSessionMenu({ x: event.clientX, y: event.clientY, sessionPath: s.path, cwd: w.cwd, title: s.title });
+                          } : undefined}
+                        >
                           <span className="t">{plainTitle(active && title ? title : s.title)}</span>
                           {ring !== "idle" && <Ring small state={ring} level={active ? level : child?.level ?? "high"} />}
                           {unseen && <span className="unseen" role="img" title={t("side.unseen")} aria-label={t("side.unseen")} />}
@@ -192,10 +279,47 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, previewSig
           </span>
         </div>
       )}
-      {menu && <WorkspaceMenu {...menu} onClose={() => setMenu(undefined)} />}
+      {sessionMenu && tabs && DesktopSessionMenu && (
+        <Suspense fallback={null}>
+          <DesktopSessionMenu
+            x={sessionMenu.x}
+            y={sessionMenu.y}
+            session={sessionMenu}
+            onClose={() => setSessionMenu(undefined)}
+            onOpenTab={() => {
+              setSessionMenu(undefined);
+              tabs.onOpenSession(sessionMenu.sessionPath, sessionMenu.cwd);
+            }}
+            onOpenWindow={tabs.onOpenWindow ? () => {
+              setSessionMenu(undefined);
+              tabs.onOpenWindow!(sessionMenu.sessionPath, sessionMenu.cwd);
+            } : undefined}
+            onCopyPath={() => {
+              setSessionMenu(undefined);
+              void navigator.clipboard?.writeText(sessionMenu.sessionPath).catch(() => {});
+            }}
+            onArchive={tabs.onArchiveSession ? () => {
+              setSessionMenu(undefined);
+              tabs.onArchiveSession!(sessionMenu.sessionPath, sessionMenu.cwd, sessionMenu.title);
+            } : undefined}
+            onTrash={tabs.onTrashSession ? () => {
+              setSessionMenu(undefined);
+              tabs.onTrashSession!(sessionMenu.sessionPath, sessionMenu.cwd, sessionMenu.title);
+            } : undefined}
+          />
+        </Suspense>
+      )}
+      {menu && (
+        <WorkspaceMenu
+          {...menu}
+          onClose={() => setMenu(undefined)}
+          onPin={(pinned) => (tabs ? tabs.onPinWorkspace(menu.cwd, pinned) : void actions.pinWorkspace(menu.cwd, pinned))}
+          onRemove={() => (tabs ? tabs.onRemoveWorkspace(menu.cwd) : void actions.removeWorkspace(menu.cwd))}
+        />
+      )}
       {desktop && DesktopAccountFooter ? (
         <Suspense fallback={null}>
-          <DesktopAccountFooter now={now} onOpenSettings={onOpenSettings} previewSignIns={previewSignIns} />
+          <DesktopAccountFooter now={now} onOpenSettings={onOpenSettings} />
         </Suspense>
       ) : (
         <AccountFooter now={now} />

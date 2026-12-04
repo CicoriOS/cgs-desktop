@@ -70,7 +70,7 @@ export function RightPanel() {
   ];
 
   return (
-    <aside id="right" style={{ width }}>
+    <aside className="right-panel" style={{ width }}>
       <div className="right-resize" role="separator" aria-orientation="vertical" title={t("right.resize")} onPointerDown={startResize} onDoubleClick={() => (setWidth(DEFAULT_WIDTH), localStorage.removeItem(WIDTH_KEY))} />
       <div className="right-tabs" role="tablist">
         {tabs.map(({ id, label, icon: Icon, count }) => (

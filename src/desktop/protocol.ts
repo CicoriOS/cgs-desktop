@@ -134,6 +134,89 @@ export interface HostState {
   cli: string;
 }
 
+/** `window.cgsDesktop.imagePreview` (ADR 0071): one image per item, already inline or a blob URL the page can load. */
+export interface ImagePreviewItem {
+  src: string;
+  title?: string;
+  mimeType?: string;
+}
+
+export interface ImagePreviewPayload {
+  items: ImagePreviewItem[];
+  /** The item to show first; clamped by the main process. */
+  index: number;
+}
+
+/**
+ * The standalone preview window. `open` reuses the existing window and swaps its payload; it resolves false when the payload
+ * is not made of safe image sources (the page should not offer such an image in the first place).
+ */
+export interface DesktopImagePreview {
+  open(payload: ImagePreviewPayload): Promise<boolean>;
+}
+
+/** The unsent message-box content that travels with a tab across windows (ADR 0066 §5). */
+export interface TabDraftPayload {
+  text: string;
+  images: { mimeType: string; data: string }[];
+  refs: string[];
+}
+
+/** Everything a torn-off or merged tab needs to come back exactly as it was: identity, draft and the view anchors. */
+export interface TabWindowPayload {
+  tabId: string;
+  cwd: string;
+  sessionPath?: string;
+  incognito?: boolean;
+  draft?: TabDraftPayload;
+  scrollTop?: number;
+  right?: boolean;
+}
+
+/** A tab as the main process needs it for cross-window dedupe; no content, only identity. */
+export interface TabWindowSummary {
+  tabId: string;
+  cwd: string;
+  sessionPath?: string;
+  incognito?: boolean;
+  title?: string;
+}
+
+export interface TabsReport {
+  tabs: TabWindowSummary[];
+  activeId: string;
+}
+
+/** A drag position in screen (DIP) coordinates; the main process resolves the window under it. */
+export interface TabScreenPoint {
+  x: number;
+  y: number;
+}
+
+/**
+ * `window.cgsDesktop.tabs` (ADR 0066 §5): which tab a window starts with, cross-window dedupe, and the drag/drop
+ * handoff. A merge is reserved by `drop` and delivered by `commit` after the source stopped its stream.
+ */
+export interface DesktopTabs {
+  /** The tab a torn-off window was created for; consumed once. */
+  initial(): Promise<TabWindowPayload | undefined>;
+  report(state: TabsReport): void;
+  /** Focuses the window/tab already showing this session; false when no window has it. */
+  findSession(sessionPath: string): Promise<boolean>;
+  dragMove(point: TabScreenPoint): void;
+  /** Reserves a merge (token) or creates a torn-off window; the source removes its tab next. */
+  drop(payload: TabWindowPayload, point: TabScreenPoint): Promise<{ token?: string; tearOff: boolean }>;
+  /** Creates a window for this tab without a drop point (the tab menu's "split into a window"). */
+  tearOff(payload: TabWindowPayload): Promise<boolean>;
+  commit(token: string): void;
+  /** A torn-off window whose last tab left asks the main process to close it. */
+  closeSelf(): void;
+  onActivate(callback: (tabId: string) => void): () => void;
+  onReceive(callback: (message: { payload: TabWindowPayload; screenX?: number }) => void): () => void;
+  /** Where another window's drag would insert; null when it left this window's tab strip. */
+  onPreview(callback: (preview: { screenX: number } | null) => void): () => void;
+}
+
 /** `window.cgsDesktop.host` (cgsconnect/local-channel.md §8). */
 export interface DesktopHost {
   /** One MuxMessage for the sidecar; false when the link is not usable (nothing is queued). */

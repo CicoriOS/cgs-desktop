@@ -19,6 +19,19 @@ export const PinIcon = () => (
   </Icon>
 );
 
+export const ArchiveIcon = () => (
+  <Icon>
+    <rect x="3" y="4" width="18" height="4" rx="1" />
+    <path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4" />
+  </Icon>
+);
+export const IncognitoIcon = () => (
+  <Icon>
+    <path d="M3 13h18M6 13l2-5h8l2 5" />
+    <circle cx="8" cy="17.5" r="2.5" />
+    <circle cx="16" cy="17.5" r="2.5" />
+  </Icon>
+);
 export const FolderIcon = () => (
   <Icon>
     <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />

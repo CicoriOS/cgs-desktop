@@ -1,14 +1,15 @@
 import { afterEach, expect, test } from "vitest";
-import { createClient } from "../../src/core/client";
+import { createClient, type ClientOptions } from "../../src/core/client";
+import { smartCompactPolicy } from "../../src/desktop/smart-compact";
 import { getLocale, setLocale, t } from "../../src/i18n";
 import { childA, fakeHost, fakeTransport, tick } from "./fake";
 
 const clients = new Set<{ close(): void }>();
 afterEach(() => { for (const c of clients) c.close(); clients.clear(); });
 
-async function connected(holdMs = 0) {
+async function connected(holdMs = 0, options?: ClientOptions) {
   const t = fakeTransport();
-  const c = createClient(() => t.transport, fakeHost, { holdMs });
+  const c = createClient(() => t.transport, fakeHost, { holdMs, ...options });
   clients.add(c);
   await tick();
   t.open();
@@ -20,6 +21,26 @@ async function connected(holdMs = 0) {
   await tick();
   return { t, c };
 }
+
+test("a newly created child uses its initial snapshot and sends the draft without loading history", async () => {
+  const socket = fakeTransport();
+  const c = createClient(() => socket.transport, {
+    ...fakeHost,
+    children: async () => [],
+    openChild: async () => ({ ...childA, fresh: true, sessionPath: undefined }),
+  });
+  clients.add(c);
+  await tick();
+  const sending = c.actions.send("first prompt");
+  socket.open();
+  socket.push({ type: "bridge_snapshot", fresh: true, ring: "idle", state: { model: { provider: "p", id: "m" } } });
+  expect(c.getState()).toMatchObject({ model: { id: "m" }, connection: "ready", turns: [] });
+  await tick();
+  expect(socket.sent.filter((f) => f.type === "prompt").map((f) => f.message)).toEqual(["first prompt"]);
+  expect(socket.sent.some((f) => ["get_state", "get_entries", "get_history_page"].includes(String(f.type)))).toBe(false);
+  socket.respond("prompt");
+  await sending;
+});
 
 test("title language follows the UI on each attachment and locale change without surfacing unsupported-command errors", async () => {
   const original = getLocale();
@@ -113,6 +134,107 @@ test("sending while the agent is busy steers instead of prompting", async () => 
   await sending;
   t.push({ type: "queue_update", steering: ["改用 pnpm"], followUp: [] });
   expect(c.getState().queue).toEqual([{ text: "改用 pnpm", mode: "steer" }]);
+});
+
+test("Inject now waits for the draft to enter the queue before interrupting", async () => {
+  const { t, c } = await connected();
+  t.push({ type: "agent_start" });
+  const image = { mimeType: "image/png", data: "aGVsbG8=" };
+  const sending = c.actions.injectNow("  override  ", [image]);
+  expect(t.sent.at(-1)).toMatchObject({ type: "steer", message: "override", images: [{ type: "image", ...image }] });
+  expect(t.sent.some((f) => f.type === "abort_and_deliver_queue")).toBe(false);
+  t.respond("steer");
+  await tick();
+  expect(t.sent.at(-1)?.type).toBe("abort_and_deliver_queue");
+  t.respond("abort_and_deliver_queue", { aborted: true });
+  await sending;
+});
+
+test("Inject now restores a refused draft and does not interrupt an already queued message", async () => {
+  const { t, c } = await connected();
+  t.push({ type: "agent_start" });
+  t.push({ type: "queue_update", steering: ["older"], followUp: [] });
+  const sending = c.actions.injectNow("refused draft");
+  t.fail("steer", "refused");
+  await sending;
+  expect(c.getState().draftRestore?.text).toBe("refused draft");
+  expect(c.getState().queue).toEqual([{ text: "older", mode: "steer" }]);
+  expect(t.sent.some((f) => f.type === "abort_and_deliver_queue")).toBe(false);
+});
+
+test("Inject now does not cut a queued turn that has already started", async () => {
+  const { t, c } = await connected();
+  t.push({ type: "agent_start" });
+  t.push({ type: "message_start", message: { role: "user", content: "first" } });
+  const sending = c.actions.injectNow("next");
+  t.respond("steer");
+  t.push({ type: "message_start", message: { role: "user", content: "next" } });
+  await sending;
+  expect(t.sent.some((f) => f.type === "abort_and_deliver_queue")).toBe(false);
+  expect(c.getState().turns.at(-1)?.user.text).toBe("next");
+});
+
+test("desktop auto compaction uses the cloud threshold and waits after compaction for new growth", async () => {
+  const policy = smartCompactPolicy(async () => ({ input: ["text", "image"], auto_compact_threshold: 40 }));
+  const { t, c } = await connected(0, { autoCompact: { ...policy, enabled: () => true } });
+  const model = { id: "m", provider: "cgs-openai" };
+  t.push({ type: "model_changed" });
+  t.respond("get_state", { model });
+  await tick();
+  function settle(text: string) {
+    t.push({ type: "agent_start" });
+    t.push({ type: "message_start", message: { role: "user", content: text } });
+    t.push({ type: "prompt_result", status: "completed" });
+    t.push({ type: "session_settled" });
+    t.respond("get_state", { model });
+  }
+  const commands = () => t.sent.filter((f) => f.type === "prompt").map((f) => f.message);
+  settle("below the cloud threshold");
+  t.respond("get_session_stats", { contextUsage: { tokens: 39_999, contextWindow: 100_000 } });
+  await tick();
+  expect(commands()).toEqual([]);
+  settle("at the threshold");
+  t.respond("get_session_stats", { contextUsage: { tokens: 40_000, contextWindow: 100_000 } });
+  await tick();
+  expect(commands()).toEqual(["/compact snapcompact"]);
+  expect(c.getState().autoCompactReason).toContain("40%");
+  t.respond("prompt");
+  t.push({ type: "command_output", text: "Compaction failed: synthetic encoding error" });
+  expect(commands()).toEqual(["/compact snapcompact", "/compact soft"]);
+  t.respond("prompt");
+  t.push({ type: "command_output", text: "Compaction complete. Tokens: 40000 -> 40000 (saved 0)." });
+  t.respond("get_state", { model });
+  t.push({ type: "session_settled" });
+  expect(c.getState().autoCompactReason).toBeUndefined();
+  expect(t.sent.filter((f) => f.type === "get_session_stats")).toHaveLength(2);
+  settle("new round without growth");
+  t.respond("get_session_stats", { contextUsage: { tokens: 40_000, contextWindow: 100_000 } });
+  await tick();
+  expect(commands()).toHaveLength(2);
+  settle("new round with growth");
+  t.respond("get_session_stats", { contextUsage: { tokens: 40_001, contextWindow: 100_000 } });
+  await tick();
+  expect(commands()).toHaveLength(3);
+});
+
+test.each(["web", "disabled", "viewer", "aborted", "queued"])("auto compaction never requests stats for %s", async (kind) => {
+  const policy = smartCompactPolicy(async () => undefined);
+  const { t } = await connected(0, kind === "web" ? undefined : { autoCompact: { ...policy, enabled: () => kind !== "disabled" } });
+  t.push({ type: "agent_start" });
+  t.push({ type: "message_start", message: { role: "user", content: "normal prompt" } });
+  if (kind === "viewer") t.push({ type: "cgs_control", childId: "a", controller: { name: "Phone", kind: "remote" }, you: false });
+  if (kind === "queued") t.push({ type: "queue_update", steering: ["next"], followUp: [] });
+  t.push({ type: "prompt_result", status: kind === "aborted" ? "aborted" : "completed" });
+  t.push({ type: "session_settled" });
+  expect(t.sent.some((f) => f.type === "get_session_stats")).toBe(false);
+});
+
+test("custom model compaction uses runtime modality and only the local thresholds", async () => {
+  const policy = smartCompactPolicy(async () => ({ input: ["image"], auto_compact_threshold: 1 }));
+  const model = { id: "m", provider: "custom", name: "A custom model" };
+  expect(await policy.decide(model, 400_000, 800_000)).toBeUndefined();
+  expect(await policy.decide(model, 400_001, 2_000_000)).toMatchObject({ mode: "soft" });
+  expect(await policy.decide({ ...model, input: ["text", "image"] }, 400_001, 800_000)).toMatchObject({ mode: "snapcompact" });
 });
 
 test("a failed prompt removes the message and hands the text back", async () => {

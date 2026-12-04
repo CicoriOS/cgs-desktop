@@ -2,6 +2,7 @@ import { useId } from "react";
 import type { MessageKey } from "../../i18n";
 import { setLocale, useLocalePreference, useT } from "../../i18n";
 import { cx } from "../../ui/format";
+import { setDockAutoClose, useDockAutoClose } from "../../ui/Dock";
 import { setTheme, useTheme } from "../../ui/theme";
 import { type Control, type OptId, type Row, type Value, isOpt } from "./schema";
 
@@ -53,6 +54,8 @@ export function ControlView({ control, value, label, onChange, onPress }: { cont
       return <LanguageControl label={label} />;
     case "theme":
       return <ThemeControl label={label} />;
+    case "dockAutoClose":
+      return <DockAutoCloseControl label={label} />;
   }
 }
 
@@ -91,6 +94,16 @@ function ThemeControl({ label }: { label: string }) {
   const theme = useTheme();
   return <Segments options={["set.opt.system", "set.opt.light", "set.opt.dark"]} label={label}
     value={`set.opt.${theme}`} onChange={(next) => setTheme(THEMES[next])} />;
+}
+
+/** The same preference as the dock menu (ADR 0070): on by default, stored by `Dock`. */
+function DockAutoCloseControl({ label }: { label: string }) {
+  const autoClose = useDockAutoClose();
+  return (
+    <button type="button" role="switch" aria-checked={autoClose} aria-label={label} className="sw" onClick={() => setDockAutoClose(!autoClose)}>
+      <i />
+    </button>
+  );
 }
 
 /** One setting: its name and help at the left, its control at the right. */

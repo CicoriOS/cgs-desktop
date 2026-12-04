@@ -1,0 +1,710 @@
+// The per-window runtime (ADR 0066 §2): one shared host picture for every tab, one SessionClient per tab, and the
+// lifecycle rules that keep the host's child limit from being exhausted by idle background tabs. Nothing here is used by
+// the web client or the PWA; the desktop imports this module only.
+import { createClient, type ClientOptions } from "../../core/client";
+import type { ChildStatus, ChildTiming, DeviceAccountSnapshot, HostApi, RpcTransport, SessionClient, Workspace } from "../../core/types";
+import type { DesktopTabs, TabWindowPayload } from "../../desktop/protocol";
+import { DraftController, type TabDraft } from "./draft";
+
+/** A background tab that stays idle this long gives its omp child back (`suspend`). */
+const IDLE_RELEASE_MS = 2 * 60_000;
+/** Near the host's eight-child quota, idle background tabs are released much sooner. */
+const PRESSURE_IDLE_MS = 20_000;
+/** Leave one slot for the standby/new conversation; the host recycles the standby first, but tabs should not wait for 409s. */
+const CHILD_SOFT_LIMIT = 7;
+const CHILD_POLL_MS = 2_000;
+const SESSION_POLL_MS = 5_000;
+const ACCOUNT_POLL_MS = 5 * 60_000;
+const SWEEP_MS = 10_000;
+const CHILDREN_TTL_MS = 1_200;
+const SESSIONS_TTL_MS = 2_500;
+const CLOSED_STACK = 10;
+
+export type TabMode = "auto" | "new" | "session" | "incognito" | "restore";
+
+export interface TabInit {
+  id?: string;
+  cwd: string;
+  sessionPath?: string;
+  incognito?: boolean;
+  draft?: Partial<TabDraft>;
+  scrollTop?: number;
+  right?: boolean;
+  mode?: TabMode;
+}
+
+export interface TabRuntimeDeps {
+  connect: (childId: string) => RpcTransport;
+  host: HostApi;
+  autoCompact?: ClientOptions["autoCompact"];
+  tabs?: DesktopTabs;
+  tabWindow?: boolean;
+}
+
+let tabSeq = 0;
+const newTabId = () => `t${Date.now().toString(36)}-${++tabSeq}-${Math.random().toString(36).slice(2, 6)}`;
+
+/** One tab's independent conversation, draft and view anchors (ADR 0066 §2.2). */
+export class TabSession {
+  readonly id: string;
+  readonly incognito: boolean;
+  readonly draft: DraftController;
+  readonly client: SessionClient;
+  /** The workspace the tab belongs to; for an incognito tab the host's temporary directory once it answers. */
+  cwd: string;
+  sessionPath?: string;
+  scrollTop: number;
+  rightOpen: boolean;
+  lastActiveAt = Date.now();
+  /** When the tab last became idle; the LRU sweep measures from here. */
+  idleSince = Date.now();
+  /** A background tab finished something since it was last looked at. */
+  unseen = false;
+  #wasBusy = false;
+  suspended = false;
+
+  constructor(init: TabInit, deps: TabRuntimeDeps) {
+    this.id = init.id ?? newTabId();
+    this.incognito = init.incognito === true;
+    this.cwd = init.cwd;
+    this.sessionPath = init.sessionPath;
+    this.scrollTop = init.scrollTop ?? 0;
+    this.rightOpen = init.right ?? false;
+    this.draft = new DraftController(init.draft);
+    const options: ClientOptions = { draftFirst: true, ...(deps.autoCompact ? { autoCompact: deps.autoCompact } : {}) };
+    if (this.incognito) options.incognito = true;
+    this.client = createClient(deps.connect, deps.host, options);
+    // An explicit target settles before the client's own bootstrap could attach to the most recent child instead.
+    if (!this.incognito) {
+      if (init.mode === "session" && init.sessionPath) void this.client.actions.openSession(init.sessionPath, init.cwd);
+      else if (init.mode === "new" && init.cwd) void this.client.actions.newSession(init.cwd);
+      else if (init.mode === "restore" && init.sessionPath) void this.client.actions.openSession(init.sessionPath, init.cwd);
+      else if (init.mode === "restore" && init.cwd) void this.client.actions.newSession(init.cwd);
+    }
+  }
+
+  get state() {
+    return this.client.getState();
+  }
+
+  /** Tracks a run that ended while the tab was in the background; the tab strip shows an unread dot for it. */
+  noteActivity(active: boolean): void {
+    const busy = this.busy();
+    if (busy) this.#wasBusy = true;
+    if (active) this.unseen = false;
+    else if (this.#wasBusy && !busy) {
+      this.unseen = true;
+      this.#wasBusy = false;
+    }
+  }
+
+  /** Picks up a session path that omp only assigns after the first message, and the incognito temporary directory. */
+  syncIdentity(): void {
+    const state = this.state;
+    if (state.activeCwd) this.cwd = state.activeCwd;
+    if (state.sessionFile) this.sessionPath = state.sessionFile;
+  }
+
+  busy(): boolean {
+    const s = this.state;
+    return s.loading || s.compacting || s.run.streaming || s.run.state !== "idle" || s.dialogs.length > 0 || s.queue.length > 0;
+  }
+
+  suspend(): void {
+    if (this.incognito || this.suspended) return;
+    this.suspended = true;
+    this.client.suspend();
+  }
+
+  resume(): void {
+    if (!this.suspended) return;
+    this.suspended = false;
+    void this.client.resume();
+  }
+
+  /** The transferable state a tear-off/merge carries. Never called for incognito tabs. */
+  payload(): TabWindowPayload {
+    return {
+      tabId: this.id,
+      cwd: this.cwd,
+      ...(this.sessionPath ? { sessionPath: this.sessionPath } : {}),
+      ...(this.incognito ? { incognito: true } : {}),
+      draft: this.draft.snapshot(),
+      scrollTop: this.scrollTop,
+      right: this.rightOpen,
+    };
+  }
+
+  close(): void {
+    this.client.close();
+  }
+}
+
+/**
+ * The window's tabs and the one shared host picture (ADR 0066 §2.1). The HostApi handed to every tab dedupes
+ * `/api/children`, `/api/sessions` and `/api/account`, so N tabs still make one poll each.
+ */
+export class AppRuntime {
+  readonly tabs: TabSession[] = [];
+  activeId = "";
+  readonly tabWindow: boolean;
+  readonly host: HostApi;
+
+  #connect: (childId: string) => RpcTransport;
+  #rawHost: HostApi;
+  #tabsApi?: DesktopTabs;
+  #autoCompact?: ClientOptions["autoCompact"];
+  #listeners = new Set<() => void>();
+  #version = 0;
+  #closed: TabWindowPayload[] = [];
+  #workspaces: Workspace[] = [];
+  #children: ChildStatus[] = [];
+  #account?: DeviceAccountSnapshot;
+  #device = "";
+  #workspacesLoaded = false;
+  #info?: { cwd: string; device?: string };
+  #childrenAt = 0;
+  #sessionsAt = 0;
+  #accountAt = 0;
+  #childrenCall?: Promise<ChildStatus[]>;
+  #sessionsCall?: Promise<Workspace[]>;
+  #accountCall?: Promise<DeviceAccountSnapshot | undefined>;
+  #disposed = false;
+  #reportTimer?: ReturnType<typeof setTimeout>;
+  #unsubs = new Map<string, () => void>();
+  /** Session paths being opened right now, so a double click cannot make two tabs. */
+  #opening = new Set<string>();
+  #timers: ReturnType<typeof setInterval>[] = [];
+  #stopAccountWatch?: () => void;
+  #stopTimingWatch?: () => void;
+  readonly timings = new Map<string, ChildTiming>();
+  #focused = typeof document === "undefined" ? true : document.hasFocus();
+  #lastActiveCwd = "";
+  #onFocus = () => { this.#focused = true; this.touchActiveWorkspace(); };
+  #onBlur = () => { this.#focused = false; };
+
+  constructor(deps: TabRuntimeDeps) {
+    this.#connect = deps.connect;
+    this.#rawHost = deps.host;
+    this.#tabsApi = deps.tabs;
+    this.#autoCompact = deps.autoCompact;
+    this.tabWindow = deps.tabWindow === true;
+    this.host = this.#makeHost();
+    this.#stopAccountWatch = deps.host.watchAccount?.((account) => {
+      this.#account = account ?? undefined;
+      this.#accountAt = Date.now();
+      this.bump();
+    });
+    this.#stopTimingWatch = deps.host.watchTiming?.((timing) => {
+      this.timings.set(timing.id, timing);
+      if (this.timings.size > 64) {
+        const oldest = this.timings.keys().next().value;
+        if (oldest !== undefined) this.timings.delete(oldest);
+      }
+    });
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", this.#onFocus);
+      window.addEventListener("blur", this.#onBlur);
+    }
+    this.#timers.push(
+      setInterval(() => void this.#refreshChildren(), CHILD_POLL_MS),
+      setInterval(() => void this.#refreshSessions(), SESSION_POLL_MS),
+      setInterval(() => void this.#refreshAccount(), ACCOUNT_POLL_MS),
+      setInterval(() => this.#sweep(), SWEEP_MS),
+    );
+    void this.#refreshChildren();
+    void this.#refreshSessions();
+    void this.#refreshAccount();
+  }
+
+  get version(): number {
+    return this.#version;
+  }
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  };
+
+  get workspaces(): readonly Workspace[] {
+    return this.#workspaces;
+  }
+
+  get children(): readonly ChildStatus[] {
+    return this.#children;
+  }
+
+  get workspacesLoaded(): boolean {
+    return this.#workspacesLoaded;
+  }
+
+  get active(): TabSession | undefined {
+    return this.tabs.find((tab) => tab.id === this.activeId);
+  }
+
+  get hasTabs(): boolean {
+    return this.tabs.length > 0;
+  }
+
+  /** Starts the window: the tab it was torn off with, or the usual "most recent conversation" first tab. */
+  start(initial?: TabWindowPayload): void {
+    if (initial) {
+      this.create({
+        id: initial.tabId,
+        cwd: initial.cwd,
+        sessionPath: initial.sessionPath,
+        incognito: initial.incognito,
+        draft: initial.draft,
+        scrollTop: initial.scrollTop,
+        right: initial.right,
+        mode: initial.incognito ? "incognito" : initial.sessionPath ? "session" : "restore",
+      });
+    } else {
+      this.create({ cwd: "", mode: "auto" });
+    }
+    this.report();
+  }
+
+  create(init: TabInit): TabSession {
+    // One conversation, one tab (ADR 0066 §3.3): a second open of the same file activates the tab that has it instead.
+    if (init.sessionPath && !init.incognito) {
+      const open = this.tabs.find((tab) => tab.sessionPath === init.sessionPath);
+      if (open) {
+        this.activate(open.id);
+        return open;
+      }
+    }
+    const tab = new TabSession(init, {
+      connect: this.#connect,
+      host: this.host,
+      autoCompact: this.#autoCompact,
+      tabWindow: this.tabWindow,
+    });
+    this.tabs.push(tab);
+    this.#unsubs.set(tab.id, tab.client.subscribe(() => this.#tabChanged(tab)));
+    this.activate(tab.id);
+    this.bump();
+    this.report();
+    return tab;
+  }
+
+  activate(id: string): void {
+    const tab = this.tabs.find((row) => row.id === id);
+    if (!tab) return;
+    this.activeId = id;
+    tab.lastActiveAt = Date.now();
+    tab.unseen = false;
+    tab.resume();
+    this.touchActiveWorkspace();
+    this.bump();
+    this.report();
+  }
+
+  /** A new blank conversation in `cwd` (the active tab's workspace when the caller does not name one). */
+  newTab(cwd?: string): TabSession | undefined {
+    const active = this.active;
+    const target = cwd || (active && !active.incognito ? active.cwd : "") || this.#workspaces[0]?.cwd;
+    if (!target) return undefined;
+    return this.create({ cwd: target, mode: "new" });
+  }
+
+  /** The sidebar's incognito entry: the host runs it in the system temporary directory and never writes a session file. */
+  openIncognito(): TabSession {
+    return this.create({ cwd: "", incognito: true, mode: "incognito" });
+  }
+
+  /**
+   * Sidebar conversation click (ADR 0066 §3.3): focus the tab already showing it in this window, then ask the other
+   * windows (the main process), and only then open a new tab here.
+   */
+  async openSession(sessionPath: string, cwd: string): Promise<void> {
+    const own = this.tabs.find((tab) => tab.sessionPath === sessionPath);
+    if (own) {
+      this.activate(own.id);
+      return;
+    }
+    // Two clicks on the same row must not open two tabs while the other windows are still being asked.
+    if (this.#opening.has(sessionPath)) return;
+    this.#opening.add(sessionPath);
+    try {
+      if (this.#tabsApi && await this.#tabsApi.findSession(sessionPath).catch(() => false)) return;
+      this.create({ cwd, sessionPath, mode: "session" });
+    } finally {
+      this.#opening.delete(sessionPath);
+    }
+  }
+
+  /** A tab received from another window (ADR 0066 §5.1). */
+  receive(payload: TabWindowPayload, index?: number): void {
+    const existing = this.tabs.find((tab) => tab.id === payload.tabId);
+    if (existing) {
+      this.activate(existing.id);
+      return;
+    }
+    // The destination may already show this conversation: one conversation never gets a second tab, even from a merge.
+    const same = payload.sessionPath && !payload.incognito ? this.tabs.find((tab) => tab.sessionPath === payload.sessionPath) : undefined;
+    if (same) {
+      this.activate(same.id);
+      return;
+    }
+    const tab = new TabSession(
+      {
+        id: payload.tabId,
+        cwd: payload.cwd,
+        sessionPath: payload.sessionPath,
+        incognito: payload.incognito,
+        draft: payload.draft,
+        scrollTop: payload.scrollTop,
+        right: payload.right,
+        mode: payload.incognito ? "incognito" : payload.sessionPath ? "session" : "restore",
+      },
+      { connect: this.#connect, host: this.host, autoCompact: this.#autoCompact, tabWindow: this.tabWindow },
+    );
+    const at = index === undefined ? this.tabs.length : Math.min(Math.max(index, 0), this.tabs.length);
+    this.tabs.splice(at, 0, tab);
+    this.#unsubs.set(tab.id, tab.client.subscribe(() => this.#tabChanged(tab)));
+    this.activate(tab.id);
+    this.bump();
+    this.report();
+  }
+
+  /** Reorders tabs after an in-window drag (ADR 0066 §5.1). */
+  moveTab(id: string, index: number): void {
+    const current = this.tabs.findIndex((tab) => tab.id === id);
+    if (current < 0) return;
+    const [tab] = this.tabs.splice(current, 1);
+    if (!tab) return;
+    const at = Math.min(Math.max(index, 0), this.tabs.length);
+    this.tabs.splice(at, 0, tab);
+    this.bump();
+    this.report();
+  }
+
+  /** Removes a tab without putting it on the reopen stack (it is moving to another window). */
+  detachTab(id: string): TabWindowPayload | undefined {
+    const index = this.tabs.findIndex((tab) => tab.id === id);
+    if (index < 0) return undefined;
+    const [tab] = this.tabs.splice(index, 1);
+    if (!tab) return undefined;
+    const payload = tab.incognito ? undefined : tab.payload();
+    this.#drop(tab);
+    if (this.activeId === id) this.#chooseNeighbor(index);
+    this.bump();
+    this.report();
+    this.#settleEmptyWindow(tab);
+    return payload;
+  }
+
+  closeTab(id: string, remember = true): void {
+    const index = this.tabs.findIndex((tab) => tab.id === id);
+    if (index < 0) return;
+    const [tab] = this.tabs.splice(index, 1);
+    if (!tab) return;
+    if (!tab.incognito && remember) this.#pushClosed(tab.payload());
+    this.#drop(tab);
+    if (this.activeId === id) this.#chooseNeighbor(index);
+    this.bump();
+    this.report();
+    this.#settleEmptyWindow(tab);
+  }
+
+  /** Closes every other tab (the tab context menu, ADR 0069 §4). */
+  closeOtherTabs(id: string): void {
+    for (const tab of [...this.tabs]) if (tab.id !== id) this.closeTab(tab.id);
+  }
+
+  /** Closes every tab to the right of this one. */
+  closeRightTabs(id: string): void {
+    const index = this.tabs.findIndex((tab) => tab.id === id);
+    if (index < 0) return;
+    for (const tab of this.tabs.slice(index + 1)) this.closeTab(tab.id);
+  }
+
+  /** Reopens the most recently closed non-incognito tab (Ctrl/Cmd+Shift+T). */
+  restoreClosed(): boolean {
+    const tab = this.#closed.pop();
+    if (!tab) return false;
+    this.create({
+      id: tab.tabId,
+      cwd: tab.cwd,
+      sessionPath: tab.sessionPath,
+      draft: tab.draft,
+      scrollTop: tab.scrollTop,
+      right: tab.right,
+      mode: tab.sessionPath ? "session" : "restore",
+    });
+    return true;
+  }
+
+  /** Tabs whose session file is gone (archived to the trash): close without offering them on the reopen stack. */
+  closeSessionTabs(sessionPath: string): void {
+    for (const tab of [...this.tabs]) if (tab.sessionPath === sessionPath) this.closeTab(tab.id, false);
+  }
+
+  /** Opens an unopened conversation in a torn-off window without first making a tab here (the sidebar menu). */
+  async openInWindow(sessionPath: string, cwd: string): Promise<boolean> {
+    const own = this.tabs.find((tab) => tab.sessionPath === sessionPath);
+    if (own) {
+      this.activate(own.id);
+      return true;
+    }
+    if (!this.#tabsApi) return false;
+    if (await this.#tabsApi.findSession(sessionPath).catch(() => false)) return true;
+    return this.#tabsApi.tearOff({ tabId: newTabId(), cwd, sessionPath }).catch(() => false);
+  }
+
+  /** Refreshes the shared workspace/child/account picture now (after a pin, remove, restore or trash). */
+  refresh(): void {
+    void this.#refreshSessions();
+    void this.#refreshChildren();
+  }
+
+  /** Whether any tab (this window) already shows this archived/open session. */
+  openPaths(): string[] {
+    return this.tabs.flatMap((tab) => (tab.sessionPath ? [tab.sessionPath] : []));
+  }
+
+  /** The focusable workspace of the active tab, for `POST /api/workspace/active` (desktop only, never incognito). */
+  touchActiveWorkspace(): void {
+    if (!this.#focused) return;
+    const tab = this.active;
+    if (tab?.incognito) return;
+    const cwd = tab?.state.activeCwd || tab?.cwd || this.#workspaces[0]?.cwd;
+    if (!cwd || cwd === this.#lastActiveCwd) return;
+    this.#lastActiveCwd = cwd;
+    void this.#rawHost.setActiveWorkspace?.(cwd).catch(() => {});
+  }
+
+  /** The SharedArray-free snapshot the sidebar renders; `providerQuotas` travels with the account. */
+  get account(): DeviceAccountSnapshot | undefined {
+    return this.#account;
+  }
+
+  dispose(): void {
+    this.#disposed = true;
+    for (const timer of this.#timers) clearInterval(timer);
+    clearTimeout(this.#reportTimer);
+    this.#stopAccountWatch?.();
+    this.#stopTimingWatch?.();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("focus", this.#onFocus);
+      window.removeEventListener("blur", this.#onBlur);
+    }
+    for (const tab of this.tabs) this.#drop(tab);
+    this.tabs.length = 0;
+    this.#listeners.clear();
+  }
+
+  bump(): void {
+    this.#version++;
+    for (const listener of this.#listeners) listener();
+  }
+
+  /** Sends the tab identity list to the main process for cross-window dedupe (ADR 0066 §3.3). */
+  report(): void {
+    if (!this.#tabsApi) return;
+    if (this.#reportTimer) clearTimeout(this.#reportTimer);
+    this.#reportTimer = setTimeout(() => {
+      this.#reportTimer = undefined;
+      this.#tabsApi?.report({
+        tabs: this.tabs.map((tab) => ({
+          tabId: tab.id,
+          cwd: tab.cwd,
+          ...(tab.sessionPath ? { sessionPath: tab.sessionPath } : {}),
+          ...(tab.incognito ? { incognito: true } : {}),
+          ...(tab.state.title ? { title: tab.state.title } : {}),
+        })),
+        activeId: this.activeId,
+      });
+    }, 40);
+  }
+
+  /** A torn-off window ends with its last tab; the main window keeps a fresh conversation so it is never a dead shell. */
+  #settleEmptyWindow(tab: TabSession): void {
+    if (this.tabs.length > 0) return;
+    if (this.tabWindow) {
+      this.#tabsApi?.closeSelf();
+      return;
+    }
+    const cwd = tab.incognito ? this.#workspaces[0]?.cwd : tab.cwd || this.#workspaces[0]?.cwd;
+    this.create(cwd ? { cwd, mode: "new" } : { cwd: "", mode: "auto" });
+  }
+
+  #drop(tab: TabSession): void {
+    this.#unsubs.get(tab.id)?.();
+    this.#unsubs.delete(tab.id);
+    tab.close();
+  }
+
+  #chooseNeighbor(index: number): void {
+    const next = this.tabs[index] ?? this.tabs[index - 1];
+    this.activeId = next?.id ?? "";
+    if (next) next.lastActiveAt = Date.now();
+  }
+
+  #pushClosed(payload: TabWindowPayload): void {
+    // A brand-new tab with nothing in it is not worth a reopen entry; one with a draft is.
+    if (!payload.sessionPath && !payload.draft?.text && !payload.draft?.images.length && !payload.draft?.refs.length) return;
+    this.#closed.push(payload);
+    if (this.#closed.length > CLOSED_STACK) this.#closed.splice(0, this.#closed.length - CLOSED_STACK);
+  }
+
+  #tabChanged(tab: TabSession): void {
+    if (this.#disposed) return;
+    const before = `${tab.sessionPath ?? ""}\n${tab.state.title}`;
+    tab.syncIdentity();
+    if (!tab.busy()) tab.idleSince = tab.idleSince || Date.now();
+    else tab.idleSince = 0;
+    tab.noteActivity(tab.id === this.activeId);
+    if (tab.id === this.activeId) this.touchActiveWorkspace();
+    if (before !== `${tab.sessionPath ?? ""}\n${tab.state.title}`) this.report();
+  }
+
+  /** ADR 0066 §2.2: idle background tabs give their child back; incognito tabs never do. */
+  #sweep(): void {
+    if (this.#disposed) return;
+    const now = Date.now();
+    const candidates = this.tabs
+      .filter((tab) => tab.id !== this.activeId && !tab.incognito && !tab.suspended && tab.sessionPath && tab.state.connection === "ready")
+      .map((tab) => {
+        if (!tab.busy()) tab.idleSince = tab.idleSince || now;
+        else tab.idleSince = 0;
+        return tab;
+      })
+      .filter((tab) => tab.idleSince > 0)
+      .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
+    let released = 0;
+    for (const tab of candidates) {
+      const idleFor = tab.idleSince ? now - tab.idleSince : 0;
+      const overQuota = this.#children.length - released >= CHILD_SOFT_LIMIT;
+      if (idleFor < (overQuota ? PRESSURE_IDLE_MS : IDLE_RELEASE_MS)) continue;
+      tab.suspend();
+      // An incognito or running tab keeps its child; the tab itself is still usable when the user comes back.
+      released++;
+      this.bump();
+    }
+  }
+
+  #makeHost(): HostApi {
+    return {
+      ...this.#rawHost,
+      info: () => this.#infoCall(),
+      children: () => this.#childrenCallNow(),
+      sessions: () => this.#sessionsCallNow(),
+      account: () => this.#accountCallNow(),
+    };
+  }
+
+  async #infoCall(): Promise<{ cwd: string; device?: string }> {
+    if (this.#info) return this.#info;
+    const info = await this.#rawHost.info();
+    this.#info = info;
+    this.#device = info.device ?? this.#device;
+    return info;
+  }
+
+  #childrenCallNow(): Promise<ChildStatus[]> {
+    if (Date.now() - this.#childrenAt < CHILDREN_TTL_MS) return Promise.resolve(this.#children);
+    return this.#refreshChildren();
+  }
+
+  #sessionsCallNow(): Promise<Workspace[]> {
+    if (Date.now() - this.#sessionsAt < SESSIONS_TTL_MS) return Promise.resolve(this.#workspaces);
+    return this.#refreshSessions();
+  }
+
+  #accountCallNow(): Promise<DeviceAccountSnapshot | undefined> {
+    if (Date.now() - this.#accountAt < ACCOUNT_POLL_MS) return Promise.resolve(this.#account);
+    return this.#refreshAccount();
+  }
+
+  #refreshChildren(): Promise<ChildStatus[]> {
+    if (this.#childrenCall) return this.#childrenCall;
+    const call = this.#rawHost.children().then(
+      (children) => {
+        this.#childrenCall = undefined;
+        this.#childrenAt = Date.now();
+        if (this.#disposed) return children;
+        if (!sameChildren(this.#children, children)) {
+          this.#children = children;
+          this.bump();
+        }
+        return children;
+      },
+      (error) => {
+        this.#childrenCall = undefined;
+        if (this.#children.length) return this.#children;
+        throw error;
+      },
+    );
+    this.#childrenCall = call;
+    return call;
+  }
+
+  #refreshSessions(): Promise<Workspace[]> {
+    if (this.#sessionsCall) return this.#sessionsCall;
+    const call = this.#rawHost.sessions().then(
+      (workspaces) => {
+        this.#sessionsCall = undefined;
+        this.#sessionsAt = Date.now();
+        if (this.#disposed) return workspaces;
+        const next = JSON.stringify(workspaces);
+        const previous = JSON.stringify(this.#workspaces);
+        this.#workspaces = workspaces;
+        if (!this.#workspacesLoaded || next !== previous) {
+          this.#workspacesLoaded = true;
+          this.bump();
+        }
+        if (!this.#lastActiveCwd && workspaces.length > 0) this.touchActiveWorkspace();
+        return workspaces;
+      },
+      (error) => {
+        this.#sessionsCall = undefined;
+        if (this.#workspacesLoaded) return this.#workspaces;
+        throw error;
+      },
+    );
+    this.#sessionsCall = call;
+    return call;
+  }
+
+  #refreshAccount(): Promise<DeviceAccountSnapshot | undefined> {
+    if (!this.#rawHost.account) return Promise.resolve(this.#account);
+    if (this.#accountCall) return this.#accountCall;
+    const call = this.#rawHost.account().then(
+      (account) => {
+        this.#accountCall = undefined;
+        this.#accountAt = Date.now();
+        if (this.#disposed) return account;
+        this.#account = account;
+        this.bump();
+        return account;
+      },
+      (error) => {
+        this.#accountCall = undefined;
+        if (this.#account) return this.#account;
+        throw error;
+      },
+    );
+    this.#accountCall = call;
+    return call;
+  }
+}
+
+function sameChildren(a: readonly ChildStatus[], b: readonly ChildStatus[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((left, i) => {
+    const right = b[i]!;
+    return left.id === right.id
+      && left.updatedAt === right.updatedAt
+      && left.ring === right.ring
+      && left.level === right.level
+      && left.unseen === right.unseen
+      && left.title === right.title
+      && left.sessionPath === right.sessionPath
+      && left.cwd === right.cwd
+      && left.incognito === right.incognito
+      && left.controller?.name === right.controller?.name
+      && left.controller?.mine === right.controller?.mine;
+  });
+}

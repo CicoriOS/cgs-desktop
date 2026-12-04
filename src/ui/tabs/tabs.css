@@ -1,0 +1,51 @@
+/* Desktop multi-tab chrome (ADR 0066). Only the tab shell imports this file; the PWA never loads it. */
+
+/* Add workspace fills the row while archive and incognito stay compact icon squares on the right. */
+.side-top.triad .pill:first-child { flex: 1 1 auto; min-width: 0; padding: 0 12px; }
+.side-top.triad .pill:not(:first-child) { flex: none; width: 36px; padding: 0; }
+/* The workspace row's arrow is its own control (ADR 0066 §3.2): it expands, the row body opens a new tab. */
+.ws-chev { flex: none; display: grid; place-items: center; width: 18px; height: 24px; margin-left: -4px; border-radius: 6px; color: inherit; }
+.ws-chev:hover { background: var(--hover); }
+.ws-chev .chev { width: 14px; height: 14px; }
+
+/* ---- unified Chrome-style top tab bar ---- */
+#app:has(.tab-bar) { --topbar-h: 44px; }
+#topbar.tab-bar { height: var(--topbar-h); padding: 0 8px; gap: 4px; border-bottom: 1px solid var(--line); align-items: center; }
+#app.empty #topbar.tab-bar { position: static; }
+#app.empty .tab-view .right-panel { margin-top: 0; }
+.tab-view .main-pane :is(#btw-panel, #stats-panel) { top: 10px; }
+.tab-strip { flex: 1 1 0; min-width: 0; align-self: stretch; display: flex; align-items: flex-end; padding-top: 6px; }
+.tab-list { display: flex; align-items: stretch; gap: 2px; min-width: 0; flex: 0 1 auto; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.tab-list::-webkit-scrollbar { height: 0; }
+.tab { flex: 0 1 220px; min-width: 92px; display: flex; align-items: center; gap: 6px; height: 37px; padding: 0 4px 0 10px; border-radius: 9px 9px 0 0; color: var(--muted); font-size: 13px; cursor: default; touch-action: none; user-select: none; }
+.tab:hover { background: var(--hover); color: var(--text); }
+.tab[data-active] { background: var(--active); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.tab-status { flex: none; width: 16px; display: grid; place-items: center; }
+.tab-status .i { width: 14px; height: 14px; }
+.tab-dot { width: 7px; height: 7px; border-radius: 50%; background: transparent; }
+.tab-dot[data-unseen] { background: var(--accent); }
+.tab-title { flex: 1; min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.tab-title-edit { flex: 1; min-width: 0; font: inherit; color: var(--text); border: 1px solid var(--line2); border-radius: 5px; padding: 1px 5px; outline: none; background: var(--surface); }
+.tab-x { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; color: var(--muted); opacity: 0; }
+.tab:hover .tab-x, .tab[data-active] .tab-x, .tab-x:focus-visible { opacity: 1; }
+.tab-x:hover { background: var(--hover); color: var(--text); }
+.tab-x .i { width: 13px; height: 13px; }
+.tab-new { flex: none; align-self: center; display: grid; place-items: center; width: 28px; height: 28px; margin-left: 4px; margin-bottom: 2px; border-radius: 8px; color: var(--muted); }
+.tab-new:hover { background: var(--hover); color: var(--text); }
+.tab-new .i { width: 16px; height: 16px; }
+.tab-insert { flex: none; width: 2px; margin: 5px 0; border-radius: 2px; background: var(--accent); }
+.tab-ghost { position: fixed; z-index: 120; display: flex; align-items: center; gap: 6px; max-width: 220px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--text); font-size: 13px; pointer-events: none; box-shadow: 0 8px 24px rgba(0, 0, 0, .24); }
+.tab-ghost[data-tearing] { opacity: .82; }
+
+/* One mounted panel per tab; only the active one lays out (ADR 0066 §2.2 keeps the others' snapshot alive). */
+.tab-view { display: none; flex: 1; min-width: 0; min-height: 0; }
+.tab-view[data-active] { display: flex; }
+
+/* Overlays that are not the Composer's own dialog host (incognito close, archive unavailable). */
+.modal-backdrop { position: fixed; inset: 0; z-index: 70; background: rgba(0, 0, 0, .18); display: flex; justify-content: center; align-items: flex-start; padding-top: 16vh; }
+.dlg-btns .danger { color: var(--danger); border-color: var(--danger); }
+
+@media (max-width: 760px) {
+  #app:has(.tab-bar) { --topbar-h: 40px; }
+  .tab { min-width: 74px; height: 33px; }
+}

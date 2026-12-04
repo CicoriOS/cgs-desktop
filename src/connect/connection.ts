@@ -31,7 +31,8 @@ export interface RelayState {
 }
 
 export interface RelayDeps {
-  fetch: typeof fetch;
+  /** The call signature only: Bun's global `fetch` also carries `preconnect`, which no caller uses. */
+  fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
   createSocket(url: string): WebSocket;
   idb: IDBFactory;
   origin: URL;

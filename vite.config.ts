@@ -39,7 +39,10 @@ export default defineConfig(({ mode }) => {
     root: ".",
     // `vendor/` holds sources of the old ompweb; scanning it for imports only produces errors.
     optimizeDeps: { entries: ["index.html", "index-connect.html"] },
-    build: mode === "connect" ? { outDir, emptyOutDir: true, rollupOptions: { input: "index-connect.html" } } : undefined,
+    build: mode === "connect"
+      ? { outDir, emptyOutDir: true, rollupOptions: { input: "index-connect.html" } }
+      // The preview window is its own light entry (ADR 0071); the connect SPA never builds or ships it.
+      : { outDir, rollupOptions: { input: { index: "index.html", preview: "preview.html" } } },
     server: { proxy: { "/cgi/relay": { target: "ws://127.0.0.1:18787", ws: true }, "/cgi": "http://127.0.0.1:18787", "/ws": { target: "ws://127.0.0.1:18787", ws: true } } },
     test: { environment: "node", include: ["test/**/*.test.ts", "test/**/*.test.tsx", "test/**/*.test.mjs", "src/**/*.test.ts"] },
   };

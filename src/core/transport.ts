@@ -20,11 +20,17 @@ function connectChild(url: string, retryMs: number): RpcTransport {
     status("connecting");
     const socket = new WebSocket(url);
     ws = socket;
-    socket.onopen = () => status("ready");
+    socket.onopen = () => {
+      if (closed || ws !== socket) return;
+      status("ready");
+    };
     socket.onmessage = (e) => {
+      if (closed || ws !== socket) return;
       for (const cb of frameListeners) cb(String(e.data));
     };
     socket.onclose = (e) => {
+      if (ws !== socket) return;
+      ws = undefined;
       status("closed");
       if (!closed && e.code !== 4004) timer = setTimeout(connect, retryMs);
     };

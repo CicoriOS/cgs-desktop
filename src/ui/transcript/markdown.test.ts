@@ -28,3 +28,9 @@ test("a mermaid fence becomes its own block once closed; a streaming one stays c
 test("links only allow http(s)", () => {
   expect(html("[x](javascript:alert(1)) [y](https://a.b/c)")).toBe('<p>[x](javascript:alert(1)) <a href="https://a.b/c" target="_blank" rel="noreferrer noopener">y</a></p>');
 });
+
+test("svg fences gain the preview hook only where the desktop preview exists", () => {
+  const svg = "```svg\n<svg xmlns='http://www.w3.org/2000/svg'/>\n```";
+  expect(markdownBlocks(svg).map((b) => (b.kind === "html" ? b.html : "")).join("")).toContain('class="zoomable"');
+  expect(markdownBlocks(svg, true, false).map((b) => (b.kind === "html" ? b.html : "")).join("")).not.toContain("zoomable");
+});

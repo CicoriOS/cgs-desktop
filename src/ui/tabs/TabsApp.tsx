@@ -1,0 +1,398 @@
+// The desktop's multi-tab window (ADR 0066). It owns the window chrome that is shared by every tab (sidebar, title bar,
+// tab strip, settings, archive) and one ClientProvider per tab. The PWA never imports this module: main.tsx loads it only
+// when `window.cgsDesktop` is present, so the web product keeps its single-conversation structure.
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import type { ClientOptions } from "../../core/client";
+import type { HostApi, RpcTransport } from "../../core/types";
+import type { SettingsApi } from "../../core/settings";
+import { useT } from "../../i18n";
+import { ArchivePanel } from "../../desktop/ArchivePanel";
+import { archiveErrorText, createArchiveApi } from "../../desktop/archive";
+import { TrashSessionDialog, type TrashSessionRequest } from "../../desktop/TrashDialog";
+import { ClientProvider, useClientState } from "../client-context";
+import { desktop } from "../desktop";
+import { cx } from "../format";
+import { Sidebar, type SidebarTabs } from "../Sidebar";
+import { Toast } from "../Toast";
+import { isMobile } from "../viewport";
+import { WorkspaceDialog } from "../WorkspaceDialog";
+import { TabDraftContext } from "./draft";
+import { TabBar, tabInsertIndex } from "./TabBar";
+import { ConversationView, INITIAL_VIEW_UI, type ViewUi } from "./ConversationView";
+import { AppRuntime, type TabSession } from "./runtime";
+import "./tabs.css";
+
+const SettingsPage = lazy(() => import("../../desktop/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const DesktopEffects = lazy(() => import("../../desktop/effects"));
+
+export interface TabsAppProps {
+  connect: (childId: string) => RpcTransport;
+  host: HostApi;
+  autoCompact?: ClientOptions["autoCompact"];
+  profileUrl?: string;
+  settingsApi?: SettingsApi;
+}
+
+/**
+ * The window shell: boots the runtime with the payload a torn-off window was created for (or the usual first tab),
+ * wires the main process's tab events, and renders every tab at once. Only the active panel is visible; the others stay
+ * mounted so their drafts, scroll anchors and dock/right-bar state survive a switch (ADR 0066 §2.2).
+ */
+export function TabsApp({ connect, host, autoCompact, profileUrl, settingsApi }: TabsAppProps) {
+  const runtime = useMemo(() => new AppRuntime({ connect, host, autoCompact, tabs: desktop?.tabs, tabWindow: desktop?.tabWindow }), [connect, host, autoCompact]);
+  useSyncExternalStore(runtime.subscribe, () => runtime.version);
+  const [booted, setBooted] = useState(false);
+  const [previewScreenX, setPreviewScreenX] = useState<number>();
+
+  useEffect(() => {
+    const api = desktop?.tabs;
+    const offs: (() => void)[] = [];
+    if (api) {
+      offs.push(api.onActivate((tabId) => runtime.activate(tabId)));
+      offs.push(api.onReceive((message) => {
+        setPreviewScreenX(undefined);
+        const index = message.screenX === undefined ? undefined : tabInsertIndex(message.screenX, runtime.tabs.length);
+        runtime.receive(message.payload, index);
+      }));
+      offs.push(api.onPreview((preview) => setPreviewScreenX(preview?.screenX)));
+    }
+    let live = true;
+    void (async () => {
+      const initial = api ? await api.initial().catch(() => undefined) : undefined;
+      if (!live) return;
+      runtime.start(initial);
+      setBooted(true);
+    })();
+    return () => {
+      live = false;
+      for (const off of offs) off();
+      runtime.dispose();
+    };
+    // The runtime is built once per window; changing connect/host would be a new product, not a new tab.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runtime]);
+
+  const active = runtime.active;
+  if (!booted || !active) return null;
+  return (
+    <ClientProvider client={active.client}>
+      <TabbedChrome runtime={runtime} previewScreenX={previewScreenX} profileUrl={profileUrl} settingsApi={settingsApi} />
+    </ClientProvider>
+  );
+}
+
+function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
+  runtime: AppRuntime;
+  previewScreenX?: number;
+  profileUrl?: string;
+  settingsApi?: SettingsApi;
+}) {
+  const t = useT();
+  const empty = useClientState((s) => s.turns.length === 0 && !s.loading);
+  const noWorkspace = useClientState((s) => s.workspacesLoaded && s.workspaces.length === 0 && !s.activeCwd);
+  const activeCwd = useClientState((s) => s.activeCwd);
+  const sessionFile = useClientState((s) => s.sessionFile);
+  const title = useClientState((s) => s.title);
+  const run = useClientState((s) => s.run);
+  const level = useClientState((s) => s.thinking.resolved);
+  const active = runtime.active;
+  const [side, setSide] = useState(() => !isMobile());
+  const [uiByTab, setUiByTab] = useState<Record<string, ViewUi>>({});
+  const [workspaceDialog, setWorkspaceDialog] = useState(false);
+  const [settings, setSettings] = useState(false);
+  const [archive, setArchive] = useState(false);
+  const [confirmIncognito, setConfirmIncognito] = useState<TabSession>();
+  const [trashRequest, setTrashRequest] = useState<TrashSessionRequest>();
+  const [busyArchive, setBusyArchive] = useState<{ sessionPath: string; cwd: string; tabId?: string }>();
+  const archiveApi = useMemo(() => createArchiveApi(runtime.host), [runtime]);
+
+  const patchUi = useCallback((tabId: string, patch: Partial<ViewUi>) => {
+    setUiByTab((all) => ({ ...all, [tabId]: { ...(all[tabId] ?? INITIAL_VIEW_UI), ...patch } }));
+    const tab = runtime.tabs.find((row) => row.id === tabId);
+    if (tab && patch.right !== undefined) tab.rightOpen = patch.right;
+  }, [runtime]);
+
+  const uiOf = (tab: TabSession): ViewUi => uiByTab[tab.id] ?? { ...INITIAL_VIEW_UI, right: tab.rightOpen };
+
+  const forgetUi = useCallback((tabId: string) => {
+    setUiByTab((all) => {
+      if (!(tabId in all)) return all;
+      const next = { ...all };
+      delete next[tabId];
+      return next;
+    });
+  }, []);
+
+  const requestClose = useCallback((tab: TabSession) => {
+    // ADR 0066 §4.3: an incognito conversation has no file to reopen, so it is destroyed with its tab.
+    if (tab.incognito && tab.busy()) {
+      setConfirmIncognito(tab);
+      return;
+    }
+    forgetUi(tab.id);
+    runtime.closeTab(tab.id);
+  }, [forgetUi, runtime]);
+
+  const openArchive = useCallback(() => setArchive(true), []);
+  const addWorkspace = useCallback(() => {
+    // A workspace is added through a normal conversation: never let the incognito tab's client navigate away.
+    if (runtime.active?.incognito) runtime.create({ cwd: runtime.workspaces[0]?.cwd ?? "", mode: runtime.workspaces[0] ? "new" : "auto" });
+    setWorkspaceDialog(true);
+  }, [runtime]);
+
+  const openSettings = useCallback(() => setSettings(true), []);
+
+  const archiveNow = useCallback(async (sessionPath: string, cwd: string, tabId?: string) => {
+    if (!archiveApi) return;
+    try {
+      await archiveApi.setArchived(sessionPath, true);
+      if (tabId) {
+        forgetUi(tabId);
+        runtime.closeTab(tabId);
+      }
+      runtime.refresh();
+    } catch (error) {
+      // A running conversation asks first; everything else is a real failure (ADR 0069 §2.2).
+      if (error instanceof Error && error.message === "session_busy") setBusyArchive({ sessionPath, cwd, tabId });
+      else active?.client.actions.notify(archiveErrorText(t, error));
+    }
+  }, [archiveApi, active, forgetUi, runtime, t]);
+
+  const archiveSession = useCallback((sessionPath: string, cwd: string) => void archiveNow(sessionPath, cwd), [archiveNow]);
+  const archiveTab = useCallback((tab: TabSession) => {
+    if (tab.sessionPath) void archiveNow(tab.sessionPath, tab.cwd, tab.id);
+  }, [archiveNow]);
+
+  // Window shortcuts (ADR 0066 §5.3): new/close/switch tabs and reopen the last closed one.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "," && !event.shiftKey) {
+        event.preventDefault();
+        setSettings((open) => !open);
+        return;
+      }
+      if (key === "t" && event.shiftKey) {
+        event.preventDefault();
+        if (!event.repeat) runtime.restoreClosed();
+        return;
+      }
+      if (key === "t") {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (!runtime.newTab()) setWorkspaceDialog(true);
+        return;
+      }
+      if (key === "w") {
+        event.preventDefault();
+        if (event.repeat) return;
+        const tab = runtime.active;
+        if (tab) requestClose(tab);
+        return;
+      }
+      if (event.key === "Tab") {
+        event.preventDefault();
+        const list = runtime.tabs;
+        if (list.length < 2) return;
+        const current = Math.max(0, list.findIndex((tab) => tab.id === runtime.activeId));
+        const delta = event.shiftKey ? -1 : 1;
+        runtime.activate(list[(current + delta + list.length) % list.length]!.id);
+        return;
+      }
+      if (/^[1-9]$/.test(event.key)) {
+        event.preventDefault();
+        const list = runtime.tabs;
+        if (!list.length) return;
+        const index = event.key === "9" ? list.length - 1 : Math.min(Number(event.key) - 1, list.length - 1);
+        const tab = list[index];
+        if (tab) runtime.activate(tab.id);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [requestClose, runtime]);
+
+  if (!active) return null;
+  const tabs: SidebarTabs = {
+    workspaces: runtime.workspaces,
+    children: runtime.children,
+    workspacesLoaded: runtime.workspacesLoaded,
+    activeCwd: activeCwd || active.cwd,
+    sessionFile,
+    title,
+    run,
+    level,
+    onNavigate: () => isMobile() && setSide(false),
+    onNewTab: (cwd) => {
+      if (!runtime.newTab(cwd)) setWorkspaceDialog(true);
+    },
+    onOpenSession: (sessionPath, cwd) => void runtime.openSession(sessionPath, cwd),
+    onAddWorkspace: addWorkspace,
+    onIncognito: () => runtime.openIncognito(),
+    onOpenArchive: openArchive,
+    onPinWorkspace: (cwd, pinned) => {
+      void active.client.actions.pinWorkspace(cwd, pinned).then(() => runtime.refresh());
+    },
+    onRemoveWorkspace: (cwd) => {
+      void active.client.actions.removeWorkspace(cwd).then(() => runtime.refresh());
+    },
+    onOpenWindow: (sessionPath, cwd) => void runtime.openInWindow(sessionPath, cwd),
+    onArchiveSession: (sessionPath, cwd) => archiveSession(sessionPath, cwd),
+    onTrashSession: (sessionPath, cwd, title) => {
+      if (archiveApi) setTrashRequest({ sessionPath, cwd, title, active: false });
+    },
+  };
+
+  return (
+    <div id="app" className={cx(empty && "empty", !side && !noWorkspace && "side-hidden")}>
+      <div className="app-workspace" inert={settings}>
+        <Sidebar onAddWorkspace={addWorkspace} onNavigate={() => isMobile() && setSide(false)} onOpenSettings={openSettings} tabs={tabs} />
+        <div className="side-scrim" onClick={() => setSide(false)} />
+        <div id="stage">
+          <TabBar
+            runtime={runtime}
+            previewScreenX={previewScreenX}
+            inSession={!empty}
+            firstRun={noWorkspace}
+            onToggleSide={() => setSide((value) => !value)}
+            onToggleRight={() => patchUi(active.id, { right: !uiOf(active).right })}
+            onToggleBtw={() => patchUi(active.id, { btw: !uiOf(active).btw })}
+            onToggleStats={() => patchUi(active.id, { stats: !uiOf(active).stats })}
+            onNewTab={() => {
+              if (!runtime.newTab()) setWorkspaceDialog(true);
+            }}
+            onRequestClose={requestClose}
+            onCloseOthers={(tab) => {
+              for (const other of runtime.tabs) if (other.id !== tab.id) requestClose(other);
+            }}
+            onCloseRight={(tab) => {
+              const index = runtime.tabs.findIndex((row) => row.id === tab.id);
+              if (index < 0) return;
+              for (const other of runtime.tabs.slice(index + 1)) requestClose(other);
+            }}
+            onArchiveTab={archiveApi ? archiveTab : undefined}
+          />
+          <div id="body">
+            {runtime.tabs.map((tab) => {
+              const isActive = tab.id === runtime.activeId;
+              return (
+                <div className="tab-view" key={tab.id} data-active={isActive || undefined} inert={!isActive || undefined}>
+                  <TabDraftContext.Provider value={tab.draft}>
+                    <ClientProvider client={tab.client}>
+                      <ConversationView
+                        active={isActive}
+                        tab={tab}
+                        ui={uiOf(tab)}
+                        onCloseBtw={() => patchUi(tab.id, { btw: false })}
+                        onCloseStats={() => patchUi(tab.id, { stats: false })}
+                      />
+                    </ClientProvider>
+                  </TabDraftContext.Provider>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        {workspaceDialog && <WorkspaceDialog onClose={() => setWorkspaceDialog(false)} />}
+      </div>
+      {confirmIncognito && (
+        <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setConfirmIncognito(undefined)}>
+          <div className="ws-card" role="alertdialog" aria-label={t("tabs.incognito.close.title")}>
+            <div className="home-title">{t("tabs.incognito.close.title")}</div>
+            <p className="home-body">{t("tabs.incognito.close.body")}</p>
+            <div className="dlg-btns">
+              <button type="button" onClick={() => setConfirmIncognito(undefined)}>{t("common.cancel")}</button>
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  const tab = confirmIncognito;
+                  setConfirmIncognito(undefined);
+                  forgetUi(tab.id);
+                  runtime.closeTab(tab.id);
+                }}
+              >
+                {t("tabs.incognito.close.confirm")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {busyArchive && archiveApi && (
+        <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setBusyArchive(undefined)}>
+          <div className="ws-card" role="alertdialog" aria-label={t("tabs.archive.busy.title")}>
+            <div className="home-title">{t("tabs.archive.busy.title")}</div>
+            <p className="home-body">{t("tabs.archive.busy.body")}</p>
+            <div className="dlg-btns">
+              <button type="button" onClick={() => setBusyArchive(undefined)}>{t("common.cancel")}</button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  const pending = busyArchive;
+                  setBusyArchive(undefined);
+                  void archiveApi.setArchived(pending.sessionPath, true, true).then(() => {
+                    if (pending.tabId) {
+                      forgetUi(pending.tabId);
+                      runtime.closeTab(pending.tabId);
+                    }
+                    runtime.refresh();
+                  }, (error) => active?.client.actions.notify(archiveErrorText(t, error)));
+                }}
+              >
+                {t("tabs.archive.busy.confirm")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {settings && (
+        <Suspense fallback={null}>
+          <SettingsPage profileUrl={profileUrl} api={settingsApi} onClose={() => setSettings(false)} />
+        </Suspense>
+      )}
+      {archive && (archiveApi ? (
+        <ArchivePanel
+          api={archiveApi}
+          onClose={() => setArchive(false)}
+          onOpenSession={(sessionPath, cwd) => {
+            setArchive(false);
+            void runtime.openSession(sessionPath, cwd);
+          }}
+          onSessionsChanged={(change) => {
+            runtime.refresh();
+            if (change.kind === "trash") runtime.closeSessionTabs(change.sessionPath);
+          }}
+          openPaths={runtime.openPaths()}
+        />
+      ) : (
+        <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setArchive(false)}>
+          <div className="ws-card" role="alertdialog" aria-label={t("tabs.archive.unavailable.title")}>
+            <div className="home-title">{t("tabs.archive.unavailable.title")}</div>
+            <p className="home-body">{t("tabs.archive.unavailable.body")}</p>
+            <div className="dlg-btns"><button type="button" onClick={() => setArchive(false)}>{t("tabs.archive.close")}</button></div>
+          </div>
+        </div>
+      ))}
+      {trashRequest && archiveApi && (
+        <TrashSessionDialog
+          request={trashRequest}
+          onCancel={() => setTrashRequest(undefined)}
+          onConfirm={(sessionPath) => archiveApi.trash(sessionPath).then(() => undefined)}
+          onTrashed={(sessionPath) => {
+            setTrashRequest(undefined);
+            runtime.closeSessionTabs(sessionPath);
+            runtime.refresh();
+          }}
+        />
+      )}
+      <Toast />
+      <Suspense fallback={null}>
+        <DesktopEffects onOpenSession={(sessionPath, cwd) => void runtime.openSession(sessionPath, cwd)} />
+      </Suspense>
+    </div>
+  );
+}

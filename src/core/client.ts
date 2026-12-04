@@ -1,4 +1,4 @@
-import { type CompactMode, compactCommand, compactFailed, compactFallback } from "./compact";
+import { type AutoCompactDecision, type CompactMode, compactCommand, compactFailed, compactFallback } from "./compact";
 import { isReadOnlyFrame } from "./frames";
 import { type EventFrame, applyFrame, initialState, newTurnId, ringFor, subagentsFromTools } from "./reducer";
 import { type HistoryCache, type SessionEntry, activeBranch, resumePoint, turnsFromEntries, turnsFromMessages, turnTailIds } from "./history";
@@ -6,7 +6,7 @@ import type { RawMessage } from "./messages";
 import { buildStats, type SessionTotals, type StatsView, type SubagentSnapshot, type UsageMessage } from "./stats";
 import { mergeSubagents, reconcileRoster, subagentsFromSnapshot } from "./subagents";
 import { parsePhases } from "./todos";
-import type { Actions, BtwRecord, ChildStatus, Client, ClientState, DialogAnswer, HistoryWindow, HomeChoice, HostApi, ImageRef, ModelPicker, RawLog, RingState, RpcTransport, SubagentTranscript, ThinkingLevel, ToolCall, Turn } from "./types";
+import type { Actions, BtwRecord, ChildStatus, ClientState, DeviceAccountSnapshot, DialogAnswer, HistoryWindow, HomeChoice, HostApi, ImageRef, ModelPicker, ModelRef, RawLog, RingState, RpcTransport, SessionClient, SubagentTranscript, ThinkingLevel, ToolCall, Turn } from "./types";
 import { getLocale, subscribeLocale, t } from "../i18n";
 
 const RAW_CAP = 3000;
@@ -30,6 +30,13 @@ export interface ClientOptions {
   rpcTimeoutMs?: number;
   /** Where this browser keeps finished conversations: opening one shows its copy at once while the device sends the current history. */
   cache?: HistoryCache;
+  draftFirst?: boolean;
+  incognito?: boolean;
+  /** Optional host policy; browser clients do not evaluate automatic compaction. */
+  autoCompact?: {
+    enabled(): boolean;
+    decide(model: ModelRef, used: number, window: number): Promise<AutoCompactDecision | undefined>;
+  };
 }
 
 interface Pending {
@@ -75,7 +82,7 @@ interface PromptResult {
 }
 
 interface StateData {
-  model?: { provider: string; id: string; name?: string };
+  model?: { provider: string; id: string; name?: string; input?: readonly string[] };
   thinkingLevel?: ThinkingLevel;
   configuredThinkingLevel?: ThinkingLevel | "auto";
   sessionFile?: string;
@@ -88,7 +95,7 @@ interface StateData {
 const toImageContent = (images: ImageRef[] | undefined) => (images?.length ? { images: images.map((i) => ({ type: "image", mimeType: i.mimeType, data: i.data })) } : {});
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function createClient(connect: (childId: string) => RpcTransport, host: HostApi, opts: ClientOptions = {}): Client {
+export function createClient(connect: (childId: string) => RpcTransport, host: HostApi, opts: ClientOptions = {}): SessionClient {
   const now = opts.now ?? Date.now;
   const holdMs = opts.holdMs ?? THINK_HOLD_MS;
   const rpcTimeout = opts.rpcTimeoutMs ?? RPC_TIMEOUT_MS;
@@ -149,11 +156,14 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   let attached: PromiseWithResolvers<boolean> | undefined;
   let closed = false;
   let hydrating = false;
+  let transportReady = false;
   /** Whether the device answers `get_history_page` (ADR 0042); unknown until the first load, and per attached child. */
   let paging: boolean | undefined;
   /** Where a reconnect picks the conversation up (see `resumePoint`); set by every load that reached the screen. */
   let resume: { turnId: string; since: string } | undefined;
-  let snapshot: (EventFrame & { ring?: ChildStatus["ring"]; level?: ThinkingLevel; partial?: EventFrame; toolUpdates?: EventFrame[]; dialogs?: EventFrame[]; queue?: EventFrame }) | undefined;
+  let snapshot: (EventFrame & { fresh?: true; state?: StateData; ring?: ChildStatus["ring"]; level?: ThinkingLevel; partial?: EventFrame; toolUpdates?: EventFrame[]; dialogs?: EventFrame[]; queue?: EventFrame }) | undefined;
+  let awaitingInitialSnapshot = false;
+  let newSessionStartedAt: number | undefined;
 
   /** True while this page may change the conversation: it holds control, or nobody does (ADR 0047). */
   const canWrite = (): boolean => !state.control || state.control.you;
@@ -284,6 +294,9 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       return;
     }
     const info = endInfo;
+    const last = state.turns.at(-1);
+    const completed = info?.status === "completed" && last?.state === "running" && hasUserMessage(last)
+      && !last.user.text.trimStart().startsWith("/") ? last.id : undefined;
     let restore: { text: string; images?: ImageRef[] } | undefined;
     set((s) => {
       const r = finishTurns(s.turns, info?.status, info?.message);
@@ -298,6 +311,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     remember();
     void refreshState();
     void refreshSessions();
+    if (completed && opts.autoCompact?.enabled()) void maybeAutoCompact(completed, opts.autoCompact);
   }
 
   function onPromptResult(f: PromptResult): void {
@@ -317,7 +331,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   function applyState(st: StateData): void {
     set((s) => ({
       ...s,
-      model: st.model ? { provider: st.model.provider, id: st.model.id, name: st.model.name ?? st.model.id } : s.model,
+      model: st.model ? { provider: st.model.provider, id: st.model.id, name: st.model.name ?? st.model.id, ...(Array.isArray(st.model.input) ? { input: st.model.input } : {}) } : s.model,
       thinking: { resolved: st.thinkingLevel ?? s.thinking.resolved, configured: st.configuredThinkingLevel ?? s.thinking.configured },
       sessionFile: st.sessionFile ?? s.sessionFile,
       todos: st.todoPhases === undefined ? s.todos : parsePhases(st.todoPhases),
@@ -337,7 +351,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   }
 
   function syncTitleLanguage(): void {
-    if (!transport || (!hydrating && state.connection !== "ready")) return;
+    if (!transportReady) return;
     const language = getLocale() === "zh" ? "Chinese (Simplified)" : "English";
     // Older omp versions don't recognize this optional command.
     void rpc({ type: "set_title_language", language }).catch(() => {});
@@ -359,13 +373,18 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   }
 
   let accountRequest = 0;
+  function applyAccount(snapshot: DeviceAccountSnapshot | null | undefined): void {
+    const account = snapshot && "balance" in snapshot ? snapshot : undefined;
+    set((s) => ({ ...s, account, providerQuotas: snapshot?.providerQuotas }));
+  }
+
   /** Quiet on failure: a host without an account, or one that is briefly unreachable, keeps the last snapshot (marked stale) or none. */
   async function refreshAccount(): Promise<void> {
     if (!host.account) return;
     const request = ++accountRequest;
     try {
       const account = await host.account();
-      if (!closed && request === accountRequest) set((s) => ({ ...s, account }));
+      if (!closed && request === accountRequest) applyAccount(account);
     } catch {
       if (!closed && request === accountRequest) set((s) => (s.account && !s.account.stale ? { ...s, account: { ...s.account, stale: true } } : s));
     }
@@ -391,8 +410,11 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   async function syncSubagents(): Promise<void> {
     const current = epoch;
     try {
-      await rpc({ type: "set_subagent_subscription", level: "progress" });
-      const roster = subagentsFromSnapshot(await rpc({ type: "get_subagents" }));
+      const [, result] = await Promise.all([
+        rpc({ type: "set_subagent_subscription", level: "progress" }),
+        rpc({ type: "get_subagents" }),
+      ]);
+      const roster = subagentsFromSnapshot(result);
       // What history lists as running but omp does not know is over; what omp lists is merged in.
       if (current === epoch) set((s) => ({ ...s, subagents: mergeSubagents(reconcileRoster(s.subagents, roster), roster) }));
     } catch {
@@ -408,6 +430,8 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     runEnded = false;
     endInfo = undefined;
     deliveringQueue = false;
+    compactFallbackMode = undefined;
+    autoCompaction = undefined;
     dropToolUpdates();
     if (!keepView) resume = undefined;
     set((s) => ({
@@ -415,7 +439,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       ...(keepView ? {} : { turns: [], tools: {}, subagents: [], title: "" }),
       // An older page on its way when the link dropped will not arrive.
       history: keepView ? { ...s.history, status: "idle" } : NEWEST_WINDOW,
-      queue: [], todos: [], dialogs: [], btw: [], loading: true, compacting: false, run: { state: "idle", streaming: false },
+      queue: [], todos: [], dialogs: [], btw: [], loading: true, compacting: false, autoCompactReason: undefined, run: { state: "idle", streaming: false },
       progress: { warnings: 0, statuses: {}, widgets: [] },
     }));
   }
@@ -428,7 +452,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
    */
   function remember(): void {
     const path = state.sessionFile;
-    if (!cache || !path || state.connection !== "ready" || !state.turns.length) return;
+    if (opts.incognito || !cache || !path || state.connection !== "ready" || !state.turns.length) return;
     if (state.turns.some((t) => t.pending || t.state === "running")) return;
     void cache.save(path, { turns: state.turns, tools: state.tools, title: state.title }).catch(() => {});
   }
@@ -449,20 +473,21 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   }
 
   /** Opening a saved session: the previous one is let go at once (its frames must not paint over the next), and its copy shows while the child starts. */
-  function beginOpening(cwd: string, path: string): void {
+  function beginOpening(cwd: string, path?: string): void {
     paging = undefined;
     detach();
     resetSession();
     set((s) => ({ ...s, childId: undefined, activeCwd: cwd, sessionFile: path, connection: "connecting", model: undefined, draftRestore: undefined, control: undefined }));
-    void preview(path);
+    if (path) void preview(path);
+    else set((s) => ({ ...s, loading: false }));
   }
 
-  async function hydrate(): Promise<void> {
+  async function hydrate(initial?: StateData): Promise<void> {
     const current = epoch;
     hydrating = true;
-    snapshot = undefined;
+    if (!initial) snapshot = undefined;
     try {
-      const st = await rpc<StateData>({ type: "get_state" });
+      const st = initial ?? await rpc<StateData>({ type: "get_state" });
       if (current !== epoch) return;
       applyState(st);
       const applyHistory = (built: { turns: Turn[]; tools: Record<string, ToolCall> }, load: HistoryLoad, resumeAt: typeof resume) => {
@@ -500,6 +525,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
           return { ...next, connection: "ready", loading: false };
         });
         resume = resumeAt;
+        if (newSessionStartedAt !== undefined) performance.measure("cgs.new-session.hydrateDone", { start: newSessionStartedAt });
         remember();
         hydrating = false;
         snapshot = undefined;
@@ -507,10 +533,11 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       };
       // Apply on the response frame itself, before any subsequent live event. Earlier persisted events are in the entries.
       const applyEntries = (d: EntriesData, load: HistoryLoad) => applyHistory(turnsFromEntries(d.entries, d.leafId), load, resumePoint(d.entries, d.leafId));
-      let loaded = false;
+      let loaded = !!initial;
+      if (initial) applyHistory({ turns: [], tools: {} }, { kind: "whole" }, undefined);
       // A reconnect asks only for the entries after the turn it can pick up at (ADR 0042); anything unexpected loads the conversation afresh.
       const point = resume;
-      if (point && state.turns.some((t) => t.id === point.turnId)) {
+      if (!loaded && point && state.turns.some((t) => t.id === point.turnId)) {
         try {
           await rpc<EntriesData>({ type: "get_entries", since: point.since, bridgeSnapshot: true }, (d) => {
             if (activeBranch(d.entries, d.leafId)[0]?.id !== point.turnId) throw new Error("the conversation moved on");
@@ -565,8 +592,10 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         set((s) => {
           const tools = { ...built.tools, ...s.tools };
           const turns = [...built.turns, ...s.turns];
+          // Older task results can add historical rows, but the current roster wins for reused ids.
+          const subagents = mergeSubagents(subagentsFromTools(built.tools), s.subagents, true);
           return {
-            ...s, turns, tools, subagents: subagentsFromTools(tools),
+            ...s, turns, tools, subagents,
             title: d.before ? s.title : turns[0]?.user.text.slice(0, 60) || s.title,
             history: { ...(d.before ? { before: d.before } : {}), folded: d.boundary === "compaction", status: "idle" },
           };
@@ -592,6 +621,8 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
 
   function detach(): void {
     ++epoch;
+    transportReady = false;
+    awaitingInitialSnapshot = false;
     attached?.resolve(false);
     attached = undefined;
     rejectPending();
@@ -610,7 +641,15 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     hydrating = true;
     attached = Promise.withResolvers<boolean>();
     const ready = attached;
-    const timer = setTimeout(() => ready.resolve(false), rpcTimeout);
+    const timer = setTimeout(() => {
+      if (attached === ready && awaitingInitialSnapshot) {
+        awaitingInitialSnapshot = false;
+        hydrating = false;
+        set((s) => ({ ...s, connection: "closed", loading: false }));
+        toast(t("err.notConnected"));
+      }
+      ready.resolve(false);
+    }, rpcTimeout);
     void ready.promise.then(() => clearTimeout(timer));
     set((s) => ({
       ...s, childId: child.id, activeCwd: child.cwd, sessionFile: child.sessionPath, connection: "connecting",
@@ -618,10 +657,13 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       children: [...s.children.filter((c) => c.id !== child.id), { ...child, unseen: false }],
     }));
     if (child.sessionPath) void preview(child.sessionPath);
+    let firstAttachment = child.fresh === true;
     transport = connect(child.id);
     const offFrame = transport.onFrame(onFrame);
     const offStatus = transport.onStatus((status) => {
+      transportReady = status === "ready";
       if (status !== "ready") {
+        awaitingInitialSnapshot = false;
         ++epoch;
         rejectPending();
         if (status === "closed") attached?.resolve(false);
@@ -631,23 +673,29 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       }
       resetSession(true);
       hydrating = true;
+      if (newSessionStartedAt !== undefined) performance.measure("cgs.new-session.streamReady", { start: newSessionStartedAt });
+      awaitingInitialSnapshot = firstAttachment;
+      firstAttachment = false;
       syncTitleLanguage();
-      void hydrate();
+      if (!awaitingInitialSnapshot) void hydrate();
     });
     unsubscribeTransport = () => { offFrame(); offStatus(); };
   }
 
-  function navigate(cwd: string, path?: string): Promise<boolean> {
+  function navigate(cwd: string, path?: string, keepView = false): Promise<boolean> {
     const request = ++navigation;
     cancelLocalDialogs();
-    if (path) beginOpening(cwd, path);
+    const optimistic = opts.draftFirst && !path;
+    if (!keepView && (path || optimistic)) beginOpening(cwd, path);
+    newSessionStartedAt = optimistic && !keepView ? performance.now() : undefined;
     const pending = (async (): Promise<boolean> => {
       /** Whether the user allowed taking the conversation from a terminal (ADR 0047). */
       let taking = false;
       for (;;) {
         try {
-          const child = await host.openChild(cwd, path, taking ? { yield: true } : undefined);
+          const child = await host.openChild(cwd, path, opts.incognito ? { incognito: true } : taking ? { yield: true } : undefined);
           if (request !== navigation || closed) return false;
+          if (newSessionStartedAt !== undefined) performance.measure("cgs.new-session.openChild", { start: newSessionStartedAt });
           attach(child);
           return true;
         } catch (e) {
@@ -663,7 +711,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
             taking = true;
             continue;
           }
-          if (path) set((s) => ({ ...s, connection: "closed", loading: false }));
+          if (path || optimistic || opts.incognito) set((s) => ({ ...s, connection: "closed", loading: false }));
           if (code === TERMINAL_DID_NOT_EXIT) toast(t("err.terminalDidNotExit"));
           else if (code === TERMINAL_BUSY) toast(t("session.busy.title"));
           else toast(code);
@@ -682,7 +730,8 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     if (closed) return false;
     if (!opening && !state.childId) {
       const cwd = state.activeCwd || state.workspaces[0]?.cwd;
-      if (cwd) void navigate(cwd);
+      if (opts.incognito) void navigate("");
+      else if (cwd) void navigate(cwd);
       else {
         toast(t("err.addWorkspace"));
         return false;
@@ -750,7 +799,13 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       return;
     }
     if (ev.type === "bridge_snapshot") {
-      if (hydrating) snapshot = ev;
+      if (hydrating) {
+        snapshot = ev;
+        if (awaitingInitialSnapshot) {
+          awaitingInitialSnapshot = false;
+          void hydrate(snapshot.fresh ? snapshot.state : undefined);
+        }
+      }
       return;
     }
     if (hydrating && ev.type !== "bridge_exit") return;
@@ -793,8 +848,13 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
             void startCompaction(next);
             return;
           }
-          set((s) => ({ ...s, compacting: false }));
-          toast(text);
+          if (autoCompaction && !compactFailed(text)) {
+            const after = /^Compaction complete\. Tokens: \d+ -> (\d+) /.exec(text)?.[1];
+            if (after !== undefined) autoCompaction.anchor.tokens = Number(after);
+          }
+          const finalReason = autoCompaction?.reason;
+          endCompaction();
+          toast(finalReason ? `${finalReason} · ${text}` : text);
           void refreshState();
         }
         return;
@@ -821,6 +881,45 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   // ------------------------------------------------------------------ compaction
   /** The mode to run when the one in flight fails (quick compaction falls back to a local summary); cleared once it is used or the run ends. */
   let compactFallbackMode: CompactMode | undefined;
+  const autoAnchors = opts.autoCompact && new Map<string, { turn: string; tokens: number }>();
+  let autoCompaction: { reason: string; anchor: { turn: string; tokens: number } } | undefined;
+
+  function endCompaction(): void {
+    autoCompaction = undefined;
+    set((s) => ({ ...s, compacting: false, autoCompactReason: undefined }));
+  }
+
+  async function maybeAutoCompact(turn: string, policy: NonNullable<ClientOptions["autoCompact"]>): Promise<void> {
+    const current = epoch;
+    const model = state.model;
+    const key = state.sessionFile ?? state.childId;
+    if (!key || !model) return;
+    const idle = () => epoch === current && !closed && policy.enabled() && canWrite() && state.connection === "ready"
+      && !state.run.streaming && !state.compacting && !state.progress.compaction && state.queue.length === 0
+      && state.turns.at(-1)?.id === turn && state.model?.id === model.id && state.model.provider === model.provider;
+    const previous = autoAnchors?.get(key);
+    if (!idle() || previous?.turn === turn) return;
+    try {
+      const stats = await rpc<SessionTotals>({ type: "get_session_stats" });
+      const { tokens, contextWindow } = stats.contextUsage ?? {};
+      if (!idle() || typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= (previous?.tokens ?? 0)
+        || typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) return;
+      const decision = await policy.decide(model, tokens, contextWindow);
+      if (!decision || !idle()) return;
+      const anchor = { turn, tokens };
+      autoAnchors?.set(key, anchor);
+      const reason = decision.threshold === undefined
+        ? t("compact.auto.fallback", { percent: decision.percent })
+        : t("compact.auto.cloud", { percent: decision.percent, threshold: decision.threshold });
+      autoCompaction = { reason, anchor };
+      compactFallbackMode = compactFallback(decision.mode);
+      set((s) => ({ ...s, autoCompactReason: reason }));
+      toast(`${reason} · ${t(`compact.mode.${decision.mode}`)}`);
+      await startCompaction(decision.mode);
+    } catch {
+      // Missing stats or an unavailable policy cannot be treated as a successful appraisal.
+    }
+  }
 
   /** Sends `/compact <mode>`; the result arrives as `command_output`. A refusal frees the button. */
   async function startCompaction(mode: CompactMode): Promise<void> {
@@ -831,7 +930,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     } catch (e) {
       if (epoch === current) {
         compactFallbackMode = undefined;
-        set((s) => ({ ...s, compacting: false }));
+        endCompaction();
         toast(errorMessage(e));
       }
     }
@@ -840,6 +939,20 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   function workspace() {
     if (!host.workspace) throw new Error(t("err.noWorkspace"));
     return host.workspace;
+  }
+
+  async function steer(text: string, images?: ImageRef[]): Promise<boolean> {
+    const current = epoch;
+    try {
+      await rpc({ type: "steer", message: text, ...toImageContent(images) });
+      return epoch === current && !closed;
+    } catch (e) {
+      if (epoch === current && !closed) {
+        restoreDraft(text, images);
+        toast(errorMessage(e));
+      }
+      return false;
+    }
   }
 
   // ------------------------------------------------------------------ actions
@@ -861,13 +974,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       }
       const current = epoch;
       if (state.run.streaming) {
-        try {
-          await rpc({ type: "steer", message: textTrimmed, ...toImageContent(images) });
-        } catch (e) {
-          if (epoch !== current) return;
-          restoreDraft(textTrimmed, images);
-          toast(errorMessage(e));
-        }
+        await steer(textTrimmed, images);
         return;
       }
       const turn: Turn = { id: newTurnId(), user: { text: textTrimmed, ...(images?.length ? { images } : {}) }, assistant: [], state: "running", startedAt: now(), pending: true };
@@ -878,6 +985,10 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       try {
         const r = await rpc<{ agentInvoked?: boolean }>({ type: "prompt", message: textTrimmed, ...toImageContent(images) });
         if (epoch !== current) return;
+        if (newSessionStartedAt !== undefined) {
+          performance.measure("cgs.new-session.firstPromptAck", { start: newSessionStartedAt });
+          newSessionStartedAt = undefined;
+        }
         if (r?.agentInvoked === false) {
           // handled locally (a slash command): no model turn follows, the message stays
           set((s) => ({ ...s, turns: s.turns.map((x) => (x.id === turn.id ? { ...x, pending: false, state: "done" } : x)), run: { ...s.run, streaming: false } }));
@@ -889,6 +1000,17 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         requestRing("idle");
         restoreDraft(textTrimmed, images);
         toast(errorMessage(e));
+      }
+    },
+    async injectNow(text, images) {
+      const draft = text.trim();
+      if (!draft && !images?.length) return;
+      // The old turn may already have settled between rendering and clicking.
+      if (!state.run.streaming) return actions.send(draft, images);
+      const current = epoch;
+      const turn = state.turns.at(-1)?.id;
+      if (await steer(draft, images) && epoch === current && state.run.streaming && state.turns.at(-1)?.id === turn) {
+        await actions.deliverQueueNow();
       }
     },
     stop: () => guard(async () => void (await rpc({ type: "abort" }))),
@@ -1079,13 +1201,17 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   const stopAccountWatch = host.watchAccount?.((account) => {
     // Pushed by the host the moment its poll answers; a request still in flight must not overwrite it with an older answer.
     accountRequest++;
-    if (!closed) set((s) => ({ ...s, account: account ?? undefined }));
+    if (!closed) applyAccount(account);
   });
   const bootstrap = Promise.all([host.info(), host.children(), host.sessions()]).then(
     ([info, children, workspaces]) => {
       if (closed || navigation) return;
       set((s) => ({ ...s, children, workspaces, workspacesLoaded: true, device: info.device ?? "" }));
-      const existing = children.reduce<ChildStatus | undefined>((recent, c) => !recent || c.updatedAt >= recent.updatedAt ? c : recent, undefined);
+      if (opts.incognito) {
+        void navigate("");
+        return;
+      }
+      const existing = children.reduce<ChildStatus | undefined>((recent, c) => !c.incognito && (!recent || c.updatedAt >= recent.updatedAt) ? c : recent, undefined);
       const cwd = info.cwd || workspaces[0]?.cwd;
       if (existing) attach(existing);
       else if (cwd) {
@@ -1109,6 +1235,17 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     },
     actions,
     raw,
+    suspend: () => {
+      if (closed || opts.incognito) return;
+      ++navigation;
+      detach();
+      newSessionStartedAt = undefined;
+      set((s) => ({ ...s, connection: "closed", loading: false }));
+    },
+    resume: async () => {
+      if (closed || opts.incognito || opening || state.connection !== "closed" || !state.activeCwd) return;
+      if (await navigate(state.activeCwd, state.sessionFile, true)) await attached?.promise;
+    },
     close: () => {
       closed = true;
       cancelLocalDialogs();

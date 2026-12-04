@@ -1,4 +1,6 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { FEATURES } from "../features";
+import { mimeFromDataUrl, openImagePreview } from "../image-preview";
 import { markdownBlocks } from "./markdown-blocks";
 
 type Mermaid = typeof import("mermaid").default;
@@ -53,10 +55,24 @@ function Diagram({ src }: { src: string }) {
 }
 
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
-  const blocks = useMemo(() => markdownBlocks(text), [text]);
+  const blocks = useMemo(() => markdownBlocks(text, true, FEATURES.imagePreview), [text]);
+  // SVG fences become ordinary <img> elements inside trusted, escaped HTML; delegation keeps the renderer one source.
+  const openImage = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const image = (event.target as HTMLElement | null)?.closest?.("img.zoomable") as HTMLImageElement | null;
+    if (!image) return;
+    const box = image.closest(".md") ?? image.closest(".svg-box");
+    const images = Array.from(box?.querySelectorAll<HTMLImageElement>("img.zoomable") ?? []);
+    const index = images.indexOf(image);
+    if (index < 0) return;
+    event.preventDefault();
+    openImagePreview(
+      images.map((one) => ({ src: one.src, title: one.alt || undefined, mimeType: mimeFromDataUrl(one.src) })),
+      index,
+    );
+  };
   return (
     <>
-      {blocks.map((b, i) => (b.kind === "html" ? <div key={i} className="md" dangerouslySetInnerHTML={{ __html: b.html }} /> : <Diagram key={`${i}:${b.src}`} src={b.src} />))}
+      {blocks.map((b, i) => (b.kind === "html" ? <div key={i} className="md" onClick={openImage} dangerouslySetInnerHTML={{ __html: b.html }} /> : <Diagram key={`${i}:${b.src}`} src={b.src} />))}
     </>
   );
 });

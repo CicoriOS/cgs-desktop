@@ -36,11 +36,11 @@ const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).inclu
 const isOnSidebar = (e: DragEvent) => e.target instanceof Element && e.target.closest(`[data-drop="${WORKSPACE_DROP}"]`) !== null;
 
 /** Desktop only: files and folders dropped on the window become workspaces and references (the browser has no paths to offer). */
-export function useFileDrop() {
+export function useFileDrop(enabled = true) {
   const actions = useActions();
   useEffect(() => {
     const shell = desktop;
-    if (!shell) return;
+    if (!shell || !enabled) return;
     const root = document.documentElement;
     const setTarget = (on: boolean) => (on ? (root.dataset.dropTarget = WORKSPACE_DROP) : delete root.dataset.dropTarget);
     const over = (e: DragEvent) => {
@@ -72,5 +72,5 @@ export function useFileDrop() {
       document.removeEventListener("drop", drop);
       setTarget(false);
     };
-  }, [actions]);
+  }, [actions, enabled]);
 }
