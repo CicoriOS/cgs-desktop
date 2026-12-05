@@ -490,7 +490,7 @@ function dimension(value) {
 
 function parseFollow(value) {
   if (value === undefined || value === null || value === false) return undefined;
-  if (value === true) return { x: 0, y: 0 };
+  if (value === true) return { anchor: "bottom-right", x: 0, y: 0 };
   if (typeof value !== "object" || Array.isArray(value)) throw fail("invalid_payload", "Expected a followMainWindow object");
   const offset = value.offset ?? {};
   if (!offset || typeof offset !== "object" || Array.isArray(offset)) throw fail("invalid_payload", "Expected a follow offset");
@@ -629,26 +629,31 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
     return undefined;
   }
 
-  function positionFollowing(record, requested) {
+  function positionFollowing(record, requested, { raise = false } = {}) {
     if (!record.follow || record.finalized) return;
     const main = activeMain();
     if (!main || main.isDestroyed() || record.win.isDestroyed()) return;
-    const display = displayFor(main.getBounds());
+    const mainBounds = main.getBounds();
+    const display = displayFor(mainBounds);
     if (!display?.workArea) return;
     const { width, height } = requested ?? record.win.getBounds();
     const size = fitSize(width, height, display.workArea);
-    const bounds = clampPosition({
-      x: Math.round(main.getBounds().x + record.follow.x),
-      y: Math.round(main.getBounds().y + record.follow.y),
-      ...size,
-    }, display.workArea);
+    const x = record.follow.anchor === "bottom-right"
+      ? Math.round(mainBounds.x + mainBounds.width - size.width - 24)
+      : Math.round(mainBounds.x + record.follow.x);
+    const y = record.follow.anchor === "bottom-right"
+      ? Math.round(mainBounds.y + mainBounds.height - size.height - 24)
+      : Math.round(mainBounds.y + record.follow.y);
+    const bounds = clampPosition({ x, y, ...size }, display.workArea);
     record.win.setBounds(bounds);
+    if (raise && record.win.isVisible() && !record.alwaysOnTop) {
+      try { record.win.moveTop?.(); } catch { /* headless/WM may not support moveTop */ }
+    }
   }
 
-  function updateFollowing() {
-    for (const record of windows.values()) positionFollowing(record);
+  function updateFollowing(options) {
+    for (const record of windows.values()) positionFollowing(record, undefined, options);
   }
-
   function recoverOffscreen() {
     const list = displays();
     if (!list.length) return;
@@ -764,16 +769,17 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
     listen(state, win, "focus", () => {
       focusedMains.delete(win);
       focusedMains.add(win);
-      updateFollowing();
+      updateFollowing({ raise: true });
       onMainChange?.();
     });
     for (const event of ["move", "resize", "restore", "blur", "show", "hide", "minimize"]) {
       listen(state, win, event, () => {
-        if (activeMain() === win && (event === "move" || event === "resize" || event === "restore")) updateFollowing();
+        if (activeMain() === win && (event === "move" || event === "resize" || event === "restore" || event === "show")) {
+          updateFollowing({ raise: event === "restore" || event === "show" });
+        }
         onMainChange?.();
       });
     }
-    listen(state, win, "closed", () => detachMain(win, false));
     listen(state, win.webContents, "did-stop-loading", () => {
       void scheduleOverlay(() => applyOverlays(state, true));
     });
@@ -1036,8 +1042,8 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
     const bounds = hasX
       ? clampPosition({ x: Math.round(request.x), y: Math.round(request.y), ...size }, workArea)
       : clampPosition({
-          x: Math.round(workArea.x + (workArea.width - size.width) / 2),
-          y: Math.round(workArea.y + (workArea.height - size.height) / 2),
+          x: Math.round(workArea.x + workArea.width - size.width - 28),
+          y: Math.round(workArea.y + workArea.height - size.height - 28),
           ...size,
         }, workArea);
 
@@ -1053,6 +1059,7 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
         frame: false,
         transparent,
         backgroundColor: transparent ? "#00000000" : "#141416",
+        ...(process.platform === "linux" ? { type: "utility" } : {}),
         resizable: false,
         minimizable: false,
         maximizable: false,
@@ -1096,7 +1103,7 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
       webContentsId: pluginWindow.webContents.id,
       alwaysOnTop,
       clickThrough,
-      follow: follow ? { x: follow.x, y: follow.y } : undefined,
+      follow: follow ? { ...follow } : undefined,
       drag: undefined,
       finalized: false,
     };
@@ -1139,10 +1146,10 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
     const show = () => {
       if (pluginWindow.isDestroyed() || record.finalized) return;
       if (!pluginWindow.isVisible()) pluginWindow.showInactive();
+      try { pluginWindow.moveTop?.(); } catch { /* headless/WM may not support moveTop */ }
     };
     pluginWindow.once("ready-to-show", show);
     pluginWindow.webContents.once("did-finish-load", show);
-
     const url = assetUrl(descriptor.id, parsedPath.relative);
     try {
       await pluginWindow.loadURL(url);
@@ -1151,10 +1158,9 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
       throw fail("asset_load_failed", `Plugin window could not load its asset: ${error.message}`);
     }
     if (record.finalized || pluginWindow.isDestroyed()) throw fail("window_not_found", "Plugin window closed while loading");
-    if (record.follow) positionFollowing(record);
+    if (record.follow) positionFollowing(record, undefined, { raise: true });
     return { windowId, bounds: pluginWindow.getBounds() };
   }
-
   function pointerInInteractiveRegion(record) {
     try {
       const point = screen.getCursorScreenPoint();
@@ -1292,10 +1298,10 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
         const record = windowOf(pluginId, checkWindowId(request.windowId));
         const enabled = boolean(request.enabled);
         if (enabled) {
-          const offset = parseFollow(request.offset === undefined ? true : { offset: request.offset }) ?? { x: 0, y: 0 };
+          const offset = parseFollow(request.offset === undefined ? true : { offset: request.offset }) ?? { anchor: "bottom-right", x: 0, y: 0 };
           record.follow = offset;
-          positionFollowing(record);
-          return { followMainWindow: { enabled: true, offset } };
+          positionFollowing(record, undefined, { raise: true });
+          return { followMainWindow: { enabled: true, offset: { x: offset.x, y: offset.y } } };
         }
         record.follow = undefined;
         return { followMainWindow: { enabled: false, offset: undefined } };

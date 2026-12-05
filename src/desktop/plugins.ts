@@ -47,9 +47,16 @@ export interface PluginErrorPayload {
   params?: Record<string, string | number>;
 }
 
+export interface PluginLocalizedMeta {
+  name?: string;
+  description?: string;
+}
+
 export interface DesktopPluginStatus {
   id: string;
   name: string;
+  description?: string;
+  i18n?: Record<string, PluginLocalizedMeta>;
   version: string;
   mode: "normal" | "overlay";
   builtin: boolean;
@@ -65,6 +72,8 @@ export interface PluginReview {
   existing: { version?: string } | null;
   id: string;
   name: string;
+  description?: string;
+  i18n?: Record<string, PluginLocalizedMeta>;
   version: string;
   mode: DesktopPluginStatus["mode"];
   permissions: string[];
@@ -91,7 +100,7 @@ export interface DesktopPlugins {
   uninstall(id: string): Promise<DesktopPluginStatus[] | null>;
   contentConsent?(): Promise<boolean>;
   onContentConsent?(listener: (allowed: boolean) => void): () => void;
-  setLocale(locale: Locale): void;
+  setLocale(locale: string): void;
   reportActivity(snapshot: ActivitySnapshot | null): void;
   reportSessionEvent(signal: ActivitySignal): void;
   onSessionCommand(listener: (command: PluginSessionCommand) => void): () => void;

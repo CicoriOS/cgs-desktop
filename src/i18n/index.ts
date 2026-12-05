@@ -32,6 +32,16 @@ const preferenceListeners = new Set<() => void>();
 
 export const getLocale = (): Locale => current;
 
+/**
+ * Effective BCP-47 locale tag for desktop plugins: preserves explicit app choice (`"zh"`/`"en"`), or the raw OS
+ * preferred language tag (e.g. `"ja-JP"`, `"zh-TW"`) when following system so plugins can localize beyond CGS's built-in languages.
+ */
+export function getEffectiveLocaleTag(): string {
+  if (preference !== "system") return preference;
+  const raw = (desktop?.systemLocale || globalThis.navigator?.language || "en").trim().replaceAll("_", "-");
+  return /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,3}$/.test(raw) ? raw : "en";
+}
+
 function updateLocale(): void {
   const next = resolveLocale();
   if (next === current) return;
@@ -77,11 +87,18 @@ export function t(key: MessageKey, params?: Record<string, string | number>): st
 }
 
 export const subscribeLocale = (cb: () => void) => (listeners.add(cb), () => listeners.delete(cb));
+export const subscribeEffectiveLocale = (cb: () => void) => {
+  const offLocale = subscribeLocale(cb);
+  const offPref = subscribePreference(cb);
+  return () => { offLocale(); offPref(); };
+};
 
 export function useLocale(): Locale {
   return useSyncExternalStore(subscribeLocale, getLocale);
 }
-
+export function useEffectiveLocaleTag(): string {
+  return useSyncExternalStore(subscribeEffectiveLocale, getEffectiveLocaleTag);
+}
 /** `t` bound to a subscription: the calling component re-renders when the language changes. */
 export function useT(): typeof t {
   useLocale();

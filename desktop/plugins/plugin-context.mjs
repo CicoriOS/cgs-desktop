@@ -1,8 +1,8 @@
 import { encodePluginError, pluginError } from "./errors.mjs";
+import { normalizeLocale, pickLocalized, translateMessages } from "./locale.mjs";
 
 export const EVENT_PERMISSION = {
   "session:activity": "session:read",
-  "session:turn": "session:read",
   "session:message": "session:read",
   "session:tool": "session:read",
   "session:content": "session:content",
@@ -34,13 +34,36 @@ function permitted(plugin, permission) {
 }
 
 export function createPluginContext(plugin, active, { storage, broker, parseSettings, changed }) {
-  const { id, name, version } = plugin;
+  const { id, name, version, description, i18n: manifestI18n } = plugin;
   const invoke = (permission, method, ...args) => {
     permitted(plugin, permission);
     return broker(method, args);
   };
+  const currentLocale = () => normalizeLocale(plugin.locale, "en");
+  const i18n = {
+    get locale() { return currentLocale(); },
+    onChange(handler) {
+      if (typeof handler !== "function") throw new TypeError("Expected a locale change handler");
+      active.localeListeners.add(handler);
+      return () => active.localeListeners.delete(handler);
+    },
+    t(messages, key, params, locale) {
+      return translateMessages(messages, key, params, locale ?? currentLocale());
+    },
+    pick(byLocale, fallback, locale) {
+      return pickLocalized(byLocale, locale ?? currentLocale(), fallback);
+    },
+    createTranslator(messages) {
+      return (key, params, locale) => translateMessages(messages, key, params, locale ?? currentLocale());
+    },
+  };
   return {
-    plugin: Object.freeze({ id, name, version, assetsUrl: `cgs-plugin://${id}/` }),
+    plugin: Object.freeze({
+      id, name, version, ...(description !== undefined ? { description } : {}),
+      ...(manifestI18n ? { i18n: structuredClone(manifestI18n) } : {}),
+      assetsUrl: `cgs-plugin://${id}/`,
+    }),
+    i18n,
     storage,
     events: {
       on(event, handler) {

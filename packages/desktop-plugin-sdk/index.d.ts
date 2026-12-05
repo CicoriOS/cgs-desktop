@@ -34,10 +34,17 @@ export interface ImportSessionResult {
   entryCount: number;
 }
 
+export interface PluginLocalizedMeta {
+  name?: string;
+  description?: string;
+}
+
 export interface PluginManifest {
   apiVersion: 1;
   id: string;
   name: string;
+  description?: string;
+  i18n?: Record<string, PluginLocalizedMeta>;
   version: string;
   entry: string;
   activation: "onStartup" | "onDemand";
@@ -49,6 +56,21 @@ export interface PluginManifest {
   network?: string[];
 }
 
+export type PluginLocale = string;
+export type PluginTranslationParams = Record<string, string | number>;
+export type PluginMessages = Record<string, Record<string, string>>;
+export interface PluginI18n {
+  /** Effective BCP-47 locale (explicit app choice, or OS preferred locale when following system). */
+  readonly locale: PluginLocale;
+  /** Subscribe to live desktop locale changes; returns an unsubscribe callback. */
+  onChange(handler: (locale: PluginLocale) => void | Promise<void>): () => void;
+  /** Translate `key` from `{ [locale]: { [key]: template } }` with BCP-47 prefix matching -> English (`en`) fallback -> `key`. */
+  t(messages: PluginMessages, key: string, params?: PluginTranslationParams, locale?: PluginLocale): string;
+  /** Pick a localized value from `{ [locale]: T }` with BCP-47 prefix matching -> English (`en`) fallback -> `fallback`. */
+  pick<T>(byLocale: Record<string, T>, fallback?: T, locale?: PluginLocale): T | undefined;
+  /** Bind a multi-locale dictionary so calls track live `ctx.i18n.locale` automatically. */
+  createTranslator(messages: PluginMessages): (key: string, params?: PluginTranslationParams, locale?: PluginLocale) => string;
+}
 interface Control {
   id: string;
   label: string;
@@ -136,7 +158,8 @@ export interface PluginEvents {
 }
 
 export interface PluginContext {
-  readonly plugin: Readonly<Pick<PluginManifest, "id" | "name" | "version"> & { assetsUrl: string }>;
+  readonly plugin: Readonly<Pick<PluginManifest, "id" | "name" | "version" | "description" | "i18n"> & { assetsUrl: string }>;
+  readonly i18n: PluginI18n;
   readonly storage: {
     get(key: string): JsonValue | undefined;
     set(key: string, value: JsonValue): Promise<void>;

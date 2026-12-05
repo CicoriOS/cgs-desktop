@@ -2,10 +2,20 @@
   "apiVersion": 1,
   "id": "session-migration",
   "name": "Session Migration",
+  "description": "Import local conversation history from legacy CGS Desktop and other AI coding clients.",
+  "i18n": {
+    "en": {
+      "name": "Session Migration",
+      "description": "Import local conversation history from legacy CGS Desktop and other AI coding clients."
+    },
+    "zh": {
+      "name": "会话记录一键迁移",
+      "description": "从旧版客户端或其他 AI 编程工具只读导入本地历史会话。"
+    }
+  },
   "version": "1.0.0",
   "entry": "dist/index.mjs",
   "activation": "onDemand",
-  "mode": "normal",
   "permissions": ["fs:read", "sessions:import"],
   "fsReadScopes": [
     "${XDG_CONFIG_HOME}/CGS Desktop/omp/agent/sessions",

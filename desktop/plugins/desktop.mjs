@@ -3,6 +3,7 @@ import { createDesktopPluginActivity } from "./activity.mjs";
 import { createPluginCapabilities } from "./capabilities.mjs";
 import { validatePlugin } from "./files.mjs";
 import { formatPluginMessage, pluginMessages } from "./i18n.mjs";
+import { localizeManifestMeta, normalizeLocale } from "./locale.mjs";
 import { createPluginInstaller } from "./installer.mjs";
 import { registerPluginIpc } from "./ipc.mjs";
 import { createPluginRuntime } from "./runtime.mjs";
@@ -16,8 +17,10 @@ export function startDesktopPlugins({
 }) {
   const installedDir = path.join(stateDir, "plugins");
   const locales = new Map();
-  let appLocale;
-  const messagesFor = (client) => pluginMessages(locales.get(client) ?? appLocale ?? app.getPreferredSystemLanguages()[0] ?? app.getLocale());
+  const systemLocale = () => normalizeLocale(app.getPreferredSystemLanguages()[0] ?? app.getLocale(), "en");
+  let appLocale = systemLocale();
+  const localeFor = (client) => locales.get(client) ?? appLocale ?? systemLocale();
+  const messagesFor = (client) => pluginMessages(localeFor(client));
   const installer = createPluginInstaller({ root: installedDir, bundledRoot: bundledDir ?? path.join(runtimeDir, "bundled"), resolveBun, validatePlugin });
   const surfaces = createPluginSurfaces({
     BrowserWindow, session, screen, ipcMain, preload: path.join(runtimeDir, "window-preload.cjs"),
@@ -62,6 +65,7 @@ export function startDesktopPlugins({
   });
   const runtime = createPluginRuntime({
     runtimeDir, bundledDir, stateDir, installedDir, resolveBun,
+    initialLocale: appLocale,
     allowThirdParty: !app.commandLine.hasSwitch("no-sandbox"),
     capability: createPluginCapabilities({
       surfaces, requestHost, resolveBun, runtimeDir, fetch, recentWindow: surfaces.activeMain,
@@ -89,9 +93,11 @@ export function startDesktopPlugins({
     hasContentPermission: () => runtime.hasPermission("session:content"),
     telemetry(client, payload) {
       if (payload?.kind !== "locale") return activity.report(client, payload);
-      if (payload.value === "en" || payload.value === "zh") {
-        locales.set(client, payload.value);
-        appLocale = payload.value;
+      const normalized = normalizeLocale(payload.value, "");
+      if (normalized) {
+        locales.set(client, normalized);
+        appLocale = normalized;
+        runtime.setLocale(normalized);
       }
     },
     forgetClient(client) {
@@ -99,11 +105,14 @@ export function startDesktopPlugins({
       activity.forget(client);
     },
     confirmInstall(sender, review) {
-      const text = messagesFor(sender.id);
+      const locale = localeFor(sender.id);
+      const text = pluginMessages(locale);
+      const display = localizeManifestMeta(review, locale);
       const action = text[review.action];
       const sensitiveMap = new Map(review.sensitivePaths.map(({ path: file, reason }) => [file, reason]));
       const detail = [
         `${literal(review.id)} ${review.existing?.version ? `${literal(review.existing.version)} → ` : ""}${literal(review.version)}`,
+        ...(display.description ? [display.description] : []),
         `${text.source}: ${literal(review.source)}`,
         ...(review.commit ? [`${text.gitCommit}: ${review.commit}`] : []),
         ...(review.package?.installed ? [`${text.packageVersion}: ${literal(review.package.installed)}`] : []),
@@ -119,14 +128,16 @@ export function startDesktopPlugins({
         ...(review.network.length ? ["", text.networkDomains, ...review.network.map((domain) => `  • ${literal(domain)}`)] : []),
       ].join("\n");
       return approve(sender, {
-        type: "warning", message: formatPluginMessage(text.review, { action, name: literal(review.name) }),
+        type: "warning", message: formatPluginMessage(text.review, { action, name: literal(display.name) }),
         detail, button: action, cancel: text.cancel,
       });
     },
     confirmUninstall(sender, plugin) {
-      const text = messagesFor(sender.id);
+      const locale = localeFor(sender.id);
+      const text = pluginMessages(locale);
+      const display = localizeManifestMeta(plugin, locale);
       return approve(sender, {
-        type: "warning", message: formatPluginMessage(text.review, { action: text.uninstall, name: literal(plugin.name) }),
+        type: "warning", message: formatPluginMessage(text.review, { action: text.uninstall, name: literal(display.name) }),
         detail: `${literal(plugin.id)} · ${literal(plugin.version)}\n${text.keptData}`,
         button: text.uninstall, cancel: text.cancel,
       });

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-
+import { normalizeLocale } from "./locale.mjs";
 export async function readJson(file, missing) {
   try {
     return JSON.parse(await fs.readFile(file, "utf8"));
@@ -88,16 +88,45 @@ async function localEntry(root, relative, kind) {
 }
 
 /** Parse a packaged manifest before loading code. `allowSource` is used only for staging Git builds. */
+function parseManifestI18n(raw) {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Unsupported plugin manifest");
+  const entries = Object.entries(raw);
+  if (entries.length > 64) throw new Error("Unsupported plugin manifest");
+  const out = {};
+  for (const [rawLocale, meta] of entries) {
+    const locale = normalizeLocale(rawLocale, "");
+    if (!locale || !meta || typeof meta !== "object" || Array.isArray(meta)) throw new Error("Unsupported plugin manifest");
+    const item = {};
+    if (meta.name !== undefined) {
+      if (typeof meta.name !== "string" || !meta.name.trim() || meta.name.length > 128 || /[\u0000-\u001f\u007f]/.test(meta.name)) {
+        throw new Error("Unsupported plugin manifest");
+      }
+      item.name = meta.name.trim();
+    }
+    if (meta.description !== undefined) {
+      if (typeof meta.description !== "string" || meta.description.length > 512 || /[\u0000-\u001f\u007f]/.test(meta.description)) {
+        throw new Error("Unsupported plugin manifest");
+      }
+      item.description = meta.description.trim();
+    }
+    if (item.name || item.description) out[locale] = item;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export async function validatePlugin(dir, expectedId, { allowSource = false } = {}) {
   const root = await fs.realpath(dir);
   const manifest = await readJson(await localEntry(root, "cgs-plugin.json", "file"));
-  const { apiVersion, id, name, version, activation, mode = "normal" } = manifest ?? {};
+  const { apiVersion, id, name, description, version, activation, mode = "normal" } = manifest ?? {};
   if (apiVersion !== 1 || typeof id !== "string" || !ID.test(id) || (expectedId !== undefined && id !== expectedId) ||
       typeof name !== "string" || !name.trim() || name.length > 128 || /[\u0000-\u001f\u007f]/.test(name) ||
+      (description !== undefined && (typeof description !== "string" || description.length > 512 || /[\u0000-\u001f\u007f]/.test(description))) ||
       typeof version !== "string" || version.length > 128 || !VERSION.test(version) ||
       !["onStartup", "onDemand"].includes(activation) || !["normal", "overlay"].includes(mode)) {
     throw new Error("Unsupported plugin manifest");
   }
+  const i18n = parseManifestI18n(manifest.i18n);
   const permissions = checkedList(manifest.permissions, (permission) => {
     if (!PERMISSIONS.has(permission)) throw new Error("Unknown plugin permission");
     return permission;
@@ -125,9 +154,11 @@ export async function validatePlugin(dir, expectedId, { allowSource = false } = 
     overlay = path.relative(assetsDir, stylesheet).split(path.sep).join("/");
   }
   if (permissions.includes("window:overlay") && !assetsDir) throw new Error("Plugin windows require assetsDir");
-  return { root, id, name, version, activation, mode, entry, permissions, fsReadScopes, fsReadScopeMap, network, assetsDir, overlay };
+  return {
+    root, id, name, ...(description !== undefined ? { description: description.trim() } : {}), ...(i18n ? { i18n } : {}),
+    version, activation, mode, entry, permissions, fsReadScopes, fsReadScopeMap, network, assetsDir, overlay,
+  };
 }
-
 /** Scan only a known app-managed catalog; entries and package roots never follow symlinks. */
 export async function readPluginCatalog(dir, log, source) {
   let entries;

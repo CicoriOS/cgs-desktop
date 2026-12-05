@@ -3,11 +3,11 @@ import { Console } from "node:console";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { readJson, writeJson } from "./files.mjs";
+import { normalizeLocale } from "./locale.mjs";
 import { createPluginContext, EVENT_PERMISSION, validateToolDefinition } from "./plugin-context.mjs";
 import { VERSION, readMessages, writeMessage } from "./protocol.mjs";
 import { connectPluginChild } from "./rpc-child.mjs";
 import { parseSettings, settingsAction } from "./settings-schema.mjs";
-
 process.title = "cgsdesktop-plugin-host";
 const reply = (message) => writeMessage(process.stdout, message);
 globalThis.console = new Console(process.stderr);
@@ -150,9 +150,11 @@ async function activate(plugin) {
     active.child = child;
     plugin.active = active;
     try {
-      const { id, name, version, permissions, sandbox, fsReadScopeMap } = plugin;
+      const { id, name, description, i18n, version, permissions, sandbox, fsReadScopeMap, locale } = plugin;
       const errors = await child.request("configure", { descriptors: [{
-        id, name, version, permissions, entry: sandbox.entry, dataDir: "/data", activation: "onStartup",
+        id, name, ...(description !== undefined ? { description } : {}), ...(i18n ? { i18n } : {}),
+        version, permissions, entry: sandbox.entry, dataDir: "/data", activation: "onStartup",
+        locale: normalizeLocale(locale, "en"),
         ...(permissions.includes("fs:read") && { fsReadScopeMap }),
         initialEvents: [...plugin.lastEvents],
       }] });
@@ -166,7 +168,7 @@ async function activate(plugin) {
   const module = await import(pathToFileURL(plugin.entry).href);
   if (typeof module.activate !== "function") throw new TypeError("Plugin entry must export activate()");
   const storage = await openStorage(plugin.dataDir);
-  const active = { module, settings: parseSettings([]), tools: new Map(), calls: new Map(), services: new Map(), events: new Map() };
+  const active = { module, settings: parseSettings([]), tools: new Map(), calls: new Map(), services: new Map(), events: new Map(), localeListeners: new Set() };
   plugin.active = active;
   try {
     await module.activate(createPluginContext(plugin, active, {
@@ -231,8 +233,14 @@ async function configure(descriptors) {
   const errors = await Promise.all(descriptors.map(async (descriptor) => {
     let plugin = plugins.get(descriptor.id);
     if (!plugin) {
-      plugin = { ...descriptor, views: new Set(), tail: Promise.resolve(), lastEvents: new Map(descriptor.initialEvents) };
+      plugin = {
+        ...descriptor,
+        locale: normalizeLocale(descriptor.locale, "en"),
+        views: new Set(), tail: Promise.resolve(), lastEvents: new Map(descriptor.initialEvents),
+      };
       plugins.set(descriptor.id, plugin);
+    } else if (descriptor.locale) {
+      plugin.locale = normalizeLocale(descriptor.locale, plugin.locale);
     }
     if (plugin.activation !== "onStartup") return undefined;
     try {
@@ -252,9 +260,32 @@ async function closeView(plugin, client) {
   scheduleIdle(plugin);
 }
 
-async function handle({ version, method, pluginId, client, descriptors, action, event, data, name, caller, callId, windowId }) {
+async function setLocale(rawLocale) {
+  const next = normalizeLocale(rawLocale, "en");
+  await Promise.all([...plugins.values()].map((plugin) => serial(plugin, async () => {
+    if (plugin.locale === next) return;
+    plugin.locale = next;
+    const active = plugin.active;
+    if (!active) return;
+    if (active.child?.alive) {
+      await active.child.request("locale", { locale: next }).catch((error) => console.error(`[${plugin.id}] locale:`, error));
+      return;
+    }
+    for (const listener of active.localeListeners ?? []) {
+      try {
+        await listener(next);
+      } catch (error) {
+        console.error(`[${plugin.id}] locale:`, error);
+      }
+    }
+  })));
+  return null;
+}
+
+async function handle({ version, method, pluginId, client, descriptors, action, event, data, name, caller, callId, windowId, locale }) {
   if (version !== VERSION) throw new Error("Incompatible desktop plugin protocol");
   if (method === "configure") return configure(descriptors);
+  if (method === "locale") return setLocale(locale);
   if (method === "release") {
     await Promise.all([...plugins.values()].map((plugin) => serial(plugin, () => closeView(plugin, client))));
     return null;

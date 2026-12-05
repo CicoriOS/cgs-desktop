@@ -1,12 +1,13 @@
 import { ArrowLeft } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { SettingsAction, SettingsControl, SettingsSection } from "../../../packages/desktop-plugin-sdk";
-import { useLocale } from "../../i18n";
+import { useEffectiveLocaleTag, useLocale } from "../../i18n";
 import type { DesktopPlugins, DesktopPluginStatus, PluginReview } from "../plugins";
-import { formatPluginError, pluginText } from "../plugins-i18n";
+import { formatPluginError, localizePluginMeta, pluginText } from "../plugins-i18n";
 
 export function PluginsPanel({ api, initialPluginId }: { api: DesktopPlugins; initialPluginId?: string }) {
   const locale = useLocale();
+  const localeTag = useEffectiveLocaleTag();
   const text = pluginText[locale];
   const [list, setList] = useState<DesktopPluginStatus[]>();
   const [error, setError] = useState<unknown>();
@@ -53,25 +54,29 @@ export function PluginsPanel({ api, initialPluginId }: { api: DesktopPlugins; in
       {!list && error === undefined && <p className="set-note" role="status">{text.loading}</p>}
       {list?.length === 0 && <p className="set-note">{text.empty}</p>}
       {list && list.length > 0 && <div className="set-rows">
-        {list.map((item) => (
-          <div className="set-row" key={item.id}>
-            <div className="set-text-col">
-              <div className="set-label">{item.name}</div>
-              <div className="set-desc">{item.version} · {item.builtin ? text.builtin : text.installed} · {text[item.mode]}</div>
-              {item.error && <div className="set-desc" role="alert">{text.failed}: {formatPluginError(locale, item.error)}</div>}
-              {item.toolProblem && <div className="set-desc" role="alert">{item.toolProblem.name}: {text.toolProblem[item.toolProblem.code]}</div>}
+        {list.map((item) => {
+          const display = localizePluginMeta(item, localeTag);
+          return (
+            <div className="set-row" key={item.id}>
+              <div className="set-text-col">
+                <div className="set-label">{display.name}</div>
+                {display.description && <div className="set-desc">{display.description}</div>}
+                <div className="set-desc">{item.version} · {item.builtin ? text.builtin : text.installed} · {text[item.mode]}</div>
+                {item.error && <div className="set-desc" role="alert">{text.failed}: {formatPluginError(locale, item.error)}</div>}
+                {item.toolProblem && <div className="set-desc" role="alert">{item.toolProblem.name}: {text.toolProblem[item.toolProblem.code]}</div>}
+              </div>
+              {!item.builtin && <button type="button" className="set-btn danger" disabled={busy} onClick={() => {
+                setBusy(true);
+                setError(undefined);
+                void api.uninstall(item.id).then((next) => { if (next) setList(next); }, (err: unknown) => setError(err))
+                  .finally(() => setBusy(false));
+              }}>{text.uninstall}</button>}
+              <button type="button" className="set-btn" disabled={busy || !item.enabled || !!item.error} onClick={() => select(item.id)}>{text.settings}</button>
+              <button type="button" className="sw" role="switch" aria-label={display.name} aria-checked={item.enabled} disabled={busy}
+                onClick={() => void toggle(item)}><i /></button>
             </div>
-            {!item.builtin && <button type="button" className="set-btn danger" disabled={busy} onClick={() => {
-              setBusy(true);
-              setError(undefined);
-              void api.uninstall(item.id).then((next) => { if (next) setList(next); }, (err: unknown) => setError(err))
-                .finally(() => setBusy(false));
-            }}>{text.uninstall}</button>}
-            <button type="button" className="set-btn" disabled={busy || !item.enabled || !!item.error} onClick={() => select(item.id)}>{text.settings}</button>
-            <button type="button" className="sw" role="switch" aria-label={item.name} aria-checked={item.enabled} disabled={busy}
-              onClick={() => void toggle(item)}><i /></button>
-          </div>
-        ))}
+          );
+        })}
       </div>}
     </>
   );
@@ -79,6 +84,7 @@ export function PluginsPanel({ api, initialPluginId }: { api: DesktopPlugins; in
 
 function PackageManager({ api, back }: { api: DesktopPlugins; back(): void }) {
   const locale = useLocale();
+  const localeTag = useEffectiveLocaleTag();
   const text = pluginText[locale];
   const [kind, setKind] = useState<PluginReview["kind"]>("git");
   const [source, setSource] = useState("");
@@ -116,16 +122,19 @@ function PackageManager({ api, back }: { api: DesktopPlugins; back(): void }) {
           <button type="submit" className="set-btn" disabled={busy || !!review || !source.trim()}>{text.review}</button>
         </div>
       </form>
-      {review && <div className="set-card">
-        <p>
-          <strong>{text.reviewAction[review.action]}: {review.name}</strong> · {review.version}
-          {review.existing?.version ? ` (← ${review.existing.version})` : ""}
-        </p>
-        <div className="set-desc">{text.reviewFields.id}: {review.id} · {text[review.mode]}</div>
-        <div className="set-desc">{text.reviewFields.source}: {review.source}</div>
-        {review.commit && <div className="set-desc">{text.reviewFields.commit}: {review.commit}</div>}
-        {review.package?.installed && <div className="set-desc">{text.reviewFields.packageVersion}: {review.package.installed}</div>}
-        <div className="set-label">{text.reviewFields.permissions}</div>
+      {review && (() => {
+        const display = localizePluginMeta(review, localeTag);
+        return <div className="set-card">
+          <p>
+            <strong>{text.reviewAction[review.action]}: {display.name}</strong> · {review.version}
+            {review.existing?.version ? ` (← ${review.existing.version})` : ""}
+          </p>
+          {display.description && <div className="set-desc">{display.description}</div>}
+          <div className="set-desc">{text.reviewFields.id}: {review.id} · {text[review.mode]}</div>
+          <div className="set-desc">{text.reviewFields.source}: {review.source}</div>
+          {review.commit && <div className="set-desc">{text.reviewFields.commit}: {review.commit}</div>}
+          {review.package?.installed && <div className="set-desc">{text.reviewFields.packageVersion}: {review.package.installed}</div>}
+          <div className="set-label">{text.reviewFields.permissions}</div>
         {review.permissions.length === 0 ? (
           <div className="set-desc">{text.reviewFields.noPermissions}</div>
         ) : (
@@ -174,14 +183,17 @@ function PackageManager({ api, back }: { api: DesktopPlugins; back(): void }) {
             setReview(undefined);
           })}>{text.cancel}</button>
         </div>
-      </div>}
+      </div>;
+      })()}
     </>
   );
 }
 
 function PluginDetail({ api, item, back }: { api: DesktopPlugins; item: DesktopPluginStatus; back(): void }) {
   const locale = useLocale();
+  const localeTag = useEffectiveLocaleTag();
   const text = pluginText[locale];
+  const display = localizePluginMeta(item, localeTag);
   const [sections, setSections] = useState<SettingsSection[]>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -222,7 +234,8 @@ function PluginDetail({ api, item, back }: { api: DesktopPlugins; item: DesktopP
   return (
     <>
       <button type="button" className="set-back" onClick={back}><ArrowLeft className="i" />{text.back}</button>
-      <h3>{item.name}</h3>
+      <h3>{display.name}</h3>
+      {display.description && <p className="set-note">{display.description}</p>}
       {error !== undefined && <p className="set-note" role="alert">{text.failed}: {formatPluginError(locale, error)}</p>}
       {!sections && error === undefined && <p className="set-note" role="status">{text.loading}</p>}
       {sections?.length === 0 && <p className="set-note">{text.noSettings}</p>}

@@ -446,3 +446,110 @@ describe("security and robustness audit regressions", () => {
     connector.setOnline(false);
   });
 });
+
+describe("Plugin SDK multi-locale i18n (BCP-47 matching + English fallback)", () => {
+  test("supports plugin-adapted locales beyond client languages (e.g. ja-JP -> ja) and falls back to English", async () => {
+    const { normalizeLocale, pickLocalized, translateMessages, localizeManifestMeta } = await import("../../desktop/plugins/locale.mjs");
+    const { localizePluginMeta } = await import("../../src/desktop/plugins-i18n.ts");
+    expect(normalizeLocale("ja_JP")).toBe("ja-JP");
+    expect(normalizeLocale("zh_hant_tw")).toBe("zh-Hant-TW");
+    expect(normalizeLocale("bad locale!")).toBe("en");
+
+    const messages = {
+      en: { greet: "Hello, {name}!", onlyEn: "English fallback" },
+      ja: { greet: "こんにちは、{name}さん！" },
+      "zh-CN": { greet: "你好，{name}！" },
+    };
+    // Japanese hits `ja` via `ja-JP` prefix even though CGS Desktop itself has no Japanese UI!
+    expect(translateMessages(messages, "greet", { name: "KLP" }, "ja-JP")).toBe("こんにちは、KLPさん！");
+    // Missing key in `ja` falls back per-key to English!
+    expect(translateMessages(messages, "onlyEn", {}, "ja-JP")).toBe("English fallback");
+    // Unadapted language `fr-FR` falls back cleanly to English!
+    expect(translateMessages(messages, "greet", { name: "KLP" }, "fr-FR")).toBe("Hello, KLP!");
+    // Regional zh-CN hits exact `zh-CN`!
+    expect(translateMessages(messages, "greet", { name: "KLP" }, "zh-CN")).toBe("你好，KLP！");
+    // `pickLocalized` matches ja-JP -> ja and fr-FR -> en!
+    expect(pickLocalized({ en: "EN", ja: "JA" }, "ja-JP")).toBe("JA");
+    expect(pickLocalized({ en: "EN", ja: "JA" }, "fr-FR")).toBe("EN");
+
+    const manifestMeta = {
+      name: "Whale Musume",
+      description: "English default",
+      i18n: {
+        en: { name: "Whale Musume", description: "Desktop pet" },
+        zh: { name: "鲸鱼娘桌宠", description: "桌面宠物" },
+        ja: { name: "クジラ娘", description: "デスクトップマスコット" },
+      },
+    };
+    expect(localizeManifestMeta(manifestMeta, "ja-JP")).toEqual({ name: "クジラ娘", description: "デスクトップマスコット" });
+    expect(localizeManifestMeta(manifestMeta, "zh-CN")).toEqual({ name: "鲸鱼娘桌宠", description: "桌面宠物" });
+    expect(localizeManifestMeta(manifestMeta, "de-DE")).toEqual({ name: "Whale Musume", description: "Desktop pet" });
+    expect(localizePluginMeta(manifestMeta, "ja-JP")).toEqual({ name: "クジラ娘", description: "デスクトップマスコット" });
+    expect(localizePluginMeta(manifestMeta, "ko-KR")).toEqual({ name: "Whale Musume", description: "Desktop pet" });
+  });
+
+  test("runtime delivers initial BCP-47 locale and live ctx.i18n.onChange updates to active plugins", async () => {
+    const { createPluginRuntime } = await import("../../desktop/plugins/runtime.mjs");
+    const bun = resolveBun();
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cgs-i18n-rt-"));
+    tempDirs.push(dir);
+    const bundledDir = path.join(dir, "bundled");
+    const pluginDir = path.join(bundledDir, "i18n-fixture");
+    await fs.mkdir(pluginDir, { recursive: true });
+    await fs.writeFile(path.join(pluginDir, "cgs-plugin.json"), JSON.stringify({
+      apiVersion: 1, id: "i18n-fixture", name: "I18n Fixture", version: "1.0.0",
+      description: "Default description",
+      i18n: {
+        en: { name: "I18n Fixture", description: "English desc" },
+        ja: { name: "多言語テスト", description: "日本語の説明" },
+      },
+      entry: "index.mjs", activation: "onStartup", permissions: [],
+    }));
+    await fs.writeFile(path.join(pluginDir, "index.mjs"), `
+      const dict = {
+        en: { title: "Hello {who}", fallbackOnly: "EN-ONLY" },
+        ja: { title: "こんにちは {who}" },
+        zh: { title: "你好 {who}" },
+      };
+      export async function activate(ctx) {
+        const t = ctx.i18n.createTranslator(dict);
+        const record = () => ctx.storage.set("seen", [
+          ...(ctx.storage.get("seen") ?? []),
+          { locale: ctx.i18n.locale, title: t("title", { who: "World" }), fb: t("fallbackOnly") },
+        ]);
+        await record();
+        ctx.i18n.onChange(async () => { await record(); });
+      }
+    `);
+    const runtime = createPluginRuntime({
+      runtimeDir: path.resolve("desktop/plugins"),
+      bundledDir,
+      stateDir: path.join(dir, "state"),
+      resolveBun: () => bun,
+      initialLocale: "ja-JP",
+    });
+    try {
+      await runtime.start();
+      const list = await runtime.list();
+      expect(list[0].i18n?.ja?.name).toBe("多言語テスト");
+      runtime.setLocale("fr-FR");
+      runtime.setLocale("zh-CN");
+      const kvFile = path.join(dir, "state", "plugin-data", "i18n-fixture", "kv.json");
+      let seen;
+      await until(async () => {
+        try {
+          const entries = Object.fromEntries(JSON.parse(await fs.readFile(kvFile, "utf8")));
+          if (entries.seen?.length >= 3) { seen = entries.seen; return true; }
+        } catch { /* waiting */ }
+        return false;
+      }, "all 3 locale transitions recorded");
+      expect(seen).toEqual([
+        { locale: "ja-JP", title: "こんにちは World", fb: "EN-ONLY" },
+        { locale: "fr-FR", title: "Hello World", fb: "EN-ONLY" },
+        { locale: "zh-CN", title: "你好 World", fb: "EN-ONLY" },
+      ]);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+});

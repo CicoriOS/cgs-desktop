@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { readPluginCatalog, readJson, writeJson } from "./files.mjs";
 import { pluginError, toPluginError } from "./errors.mjs";
+import { normalizeLocale } from "./locale.mjs";
 import { EVENT_PERMISSION } from "./plugin-context.mjs";
 import { connectPluginChild } from "./rpc-child.mjs";
 import { createPluginSandbox } from "./sandbox.mjs";
@@ -26,7 +27,7 @@ function brokerEnv() {
 /** Electron owns the approved catalog; its one Bun broker selects isolated workers for installed plugins. */
 export function createPluginRuntime({
   runtimeDir, bundledDir = path.join(runtimeDir, "bundled"), installedDir, stateDir, resolveBun, idleMs = 60_000, log = console.error,
-  capability, onDescriptors, onDeactivated, onTools, onPermissionsChanged, getInitialEvents, allowThirdParty = true,
+  capability, onDescriptors, onDeactivated, onTools, onPermissionsChanged, getInitialEvents, allowThirdParty = true, initialLocale = "en",
 }) {
   const configFile = path.join(stateDir, "plugin-state.json");
   const grantsFile = path.join(stateDir, "plugin-grants.json");
@@ -41,7 +42,7 @@ export function createPluginRuntime({
   let hostError;
   let failures = new Map();
   let toolProblems = new Map();
-
+  let currentLocale = normalizeLocale(initialLocale, "en");
   function checkInstall() {
     if (!allowThirdParty) throw pluginError("chromium_sandbox_required");
     return sandbox.check();
@@ -69,8 +70,9 @@ export function createPluginRuntime({
   }
 
   function snapshot({ catalog, disabled }) {
-    return catalog.map(({ id, name, version, mode, source, builtin }) => ({
-      id, name, version, mode, builtin: source === "builtin" || builtin === true,
+    return catalog.map(({ id, name, description, i18n, version, mode, source, builtin }) => ({
+      id, name, ...(description !== undefined ? { description } : {}), ...(i18n ? { i18n } : {}),
+      version, mode, builtin: source === "builtin" || builtin === true,
       enabled: !disabled.has(id),
       error: disabled.has(id) ? undefined : failures.get(id) ?? hostError,
       toolProblem: disabled.has(id) ? undefined : toolProblems.get(id),
@@ -120,9 +122,12 @@ export function createPluginRuntime({
           command = await sandbox.command(plugin, dataDir, idleMs);
         }
         enabled.set(plugin.id, plugin);
-        const { id, name, version, entry, permissions, activation, fsReadScopeMap } = plugin;
-        descriptors.push({ id, name, version, entry, permissions, activation, dataDir, sandbox: command,
-          ...(permissions.includes("fs:read") && { fsReadScopeMap }) });
+        const { id, name, description, i18n, version, entry, permissions, activation, fsReadScopeMap } = plugin;
+        descriptors.push({
+          id, name, ...(description !== undefined ? { description } : {}), ...(i18n ? { i18n } : {}),
+          version, entry, permissions, activation, dataDir, sandbox: command, locale: currentLocale,
+          ...(permissions.includes("fs:read") && { fsReadScopeMap }),
+        });
       } catch (error) {
         failures.set(plugin.id, toPluginError(error));
       }
@@ -287,6 +292,13 @@ export function createPluginRuntime({
     },
     invokeTool: (pluginId, name, callId, data) => settings("tool", { pluginId, name, callId, data }),
     cancelTool: (pluginId, callId) => settings("cancel", { pluginId, callId }),
+    setLocale(nextLocale) {
+      const normalized = normalizeLocale(nextLocale, "");
+      if (!normalized || normalized === currentLocale) return;
+      currentLocale = normalized;
+      if (!host?.alive || closing) return;
+      void host.request("locale", { locale: currentLocale }).catch((error) => log(error.message));
+    },
     publish(event, data) {
       if (!host?.alive || closing) return;
       for (const plugin of enabled.values()) {

@@ -5,7 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useSyncExter
 import type { ClientOptions } from "../../core/client";
 import type { HostApi, RpcTransport } from "../../core/types";
 import type { SettingsApi } from "../../core/settings";
-import { getLocale, subscribeLocale, useT } from "../../i18n";
+import { getEffectiveLocaleTag, getLocale, subscribeEffectiveLocale, useT } from "../../i18n";
 import { ArchivePanel } from "../../desktop/ArchivePanel";
 import { archiveErrorText, createArchiveApi } from "../../desktop/archive";
 import { TrashSessionDialog, type TrashSessionRequest } from "../../desktop/TrashDialog";
@@ -77,9 +77,9 @@ export function TabsApp({ connect, host, autoCompact, profileUrl, settingsApi }:
       offs.push(plugins.onSessionsChanged(() => { void runtime.refreshSessions(); }));
     }
     if (plugins) {
-      const syncLocale = () => plugins.setLocale(getLocale());
+      const syncLocale = () => plugins.setLocale(getEffectiveLocaleTag());
       syncLocale();
-      offs.push(subscribeLocale(syncLocale));
+      offs.push(subscribeEffectiveLocale(syncLocale));
     }
     let live = true;
     void (async () => {

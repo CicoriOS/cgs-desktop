@@ -279,3 +279,33 @@ export function formatPluginError(locale: Locale, input: unknown): string {
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (match: string, key: string) => (Object.hasOwn(params, key) ? String(params[key]) : match));
 }
+
+/** Resolve localized plugin manifest `name`/`description` for a BCP-47 locale tag with English fallback. */
+export function localizePluginMeta(
+  meta: { name: string; description?: string; i18n?: Record<string, { name?: string; description?: string }> },
+  localeTag: string,
+): { name: string; description?: string } {
+  const entries = meta.i18n ? Object.entries(meta.i18n) : [];
+  if (!entries.length) return { name: meta.name, description: meta.description };
+  const normalized = (localeTag || "en").trim().replaceAll("_", "-").toLowerCase();
+  const parts = normalized.split("-");
+  const candidates: string[] = [];
+  for (let i = parts.length; i >= 1; i--) {
+    const c = parts.slice(0, i).join("-");
+    if (!candidates.includes(c)) candidates.push(c);
+  }
+  if (!candidates.includes("en")) candidates.push("en");
+  const byKey = new Map(entries.map(([k, v]) => [k.trim().replaceAll("_", "-").toLowerCase(), v]));
+  const pick = (field: "name" | "description", fallback?: string) => {
+    for (const c of candidates) {
+      const val = byKey.get(c)?.[field];
+      if (typeof val === "string" && val.trim()) return val;
+    }
+    for (const [k, v] of byKey) {
+      const val = v?.[field];
+      if (k.startsWith("en-") && typeof val === "string" && val.trim()) return val;
+    }
+    return fallback;
+  };
+  return { name: pick("name", meta.name) ?? meta.name, description: pick("description", meta.description) };
+}
