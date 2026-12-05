@@ -38,6 +38,8 @@ bun --bun run build        # build the web version
 
 Plugin host smoke test: run `bun run build:desktop && bun run smoke:desktop-plugins` in a Linux container with `xvfb-run`. It loads only bundled fixtures. To verify Git/Bun installation and real Bubblewrap isolation using temporary state and local fixtures, run `CGS_TEST_REQUIRE_PLUGIN_SANDBOX=1 bun --bun run test test/desktop/plugin-installer.test.mjs`.
 
+See the [SDK](./packages/desktop-plugin-sdk/index.d.ts) for the desktop plugin API. Once the session migration plugin is enabled, open it from Settings → System → Sessions. Importing adds new local sessions without replacing existing files or modifying the source history.
+
 Packaging: on the matching OS run `bun run dist:win` (NSIS) or `bun run dist:linux` (AppImage). Pushing a tag such as `v0.3.0` makes GitHub Actions build the packages and create a Release.
 
 Layout:

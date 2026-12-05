@@ -38,6 +38,8 @@ bun --bun run build        # 构建网页版
 
 插件宿主冒烟：在有 `xvfb-run` 的 Linux 容器中运行 `bun run build:desktop && bun run smoke:desktop-plugins`。该冒烟只加载内置夹具。验证 Git / Bun 安装与真实 Bubblewrap 隔离：`CGS_TEST_REQUIRE_PLUGIN_SANDBOX=1 bun --bun run test test/desktop/plugin-installer.test.mjs`，只使用临时状态和本地测试源。
 
+桌面插件 API 定义见 [SDK](./packages/desktop-plugin-sdk/index.d.ts)。会话迁移插件启用后，可从「设置 → 系统 → 会话」打开。导入仅新增本地会话，不覆盖已有文件，也不修改源记录。
+
 打包：在对应系统上运行 `bun run dist:win`(NSIS)或 `bun run dist:linux`(AppImage)。推送形如 `v0.3.0` 的 tag 会由 GitHub Actions 打包并创建 Release。
 
 目录：
