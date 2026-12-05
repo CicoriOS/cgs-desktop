@@ -3,6 +3,7 @@ import { normalizeLocale, pickLocalized, translateMessages } from "./locale.mjs"
 
 export const EVENT_PERMISSION = {
   "session:activity": "session:read",
+  "session:turn": "session:read",
   "session:message": "session:read",
   "session:tool": "session:read",
   "session:content": "session:content",
