@@ -19,6 +19,7 @@ if (real) {
 }
 const server = await createServer({
   root,
+  mode: "desktop",
   server: { host: "127.0.0.1", port: 5173 },
   plugins: [{
     name: "cgs-desktop-refresh-dependencies",

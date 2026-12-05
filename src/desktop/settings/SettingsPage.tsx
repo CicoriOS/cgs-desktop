@@ -1,7 +1,7 @@
-import { ArrowLeft, ChevronLeft, ExternalLink, Search, UserRound } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ExternalLink, Puzzle, Search, UserRound } from "lucide-react";
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import type { SettingsApi } from "../../core/settings";
-import { useT } from "../../i18n";
+import { getLocale, useT } from "../../i18n";
 import { AccountAvatar } from "../../ui/AccountAvatar";
 import { useActions, useClientState } from "../../ui/client-context";
 import { desktop } from "../../ui/desktop";
@@ -12,6 +12,8 @@ import { setSmartCompactEnabled, smartCompactEnabled } from "../smart-compact";
 import { SettingRow } from "./controls";
 import { AgentsPanel } from "./AgentsPanel";
 import { DevicePanel } from "./DevicePanel";
+import { pluginText } from "../plugins-i18n";
+import { PluginsPanel } from "./PluginsPanel";
 import { ProvidersPanel } from "./Providers";
 import { SafetyPanel } from "./SafetyPanel";
 import { UsagePanel } from "./UsagePanel";
@@ -25,7 +27,7 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api }:
   const account = useClientState((s) => s.account);
   // The desktop learns the site from the signed-in account; the web build is configured with it at build time.
   const profileUrl = account?.siteUrl && URL.canParse(account.siteUrl) ? new URL("/profile", account.siteUrl).href : configuredProfileUrl;
-  const [pageId, setPageId] = useState<PageId>("general");
+  const [pageId, setPageId] = useState<PageId | "desktop-plugins">("general");
   const [query, setQuery] = useState("");
   const [values, setValues] = useState(defaultValues);
   const [navOpen, setNavOpen] = useState(isMobile); // on a narrow screen the list and the page take turns
@@ -34,6 +36,12 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api }:
   const searching = query.trim() !== "";
   const page = PAGES.find((p) => p.id === pageId);
   const hits = searching ? searchSettings(query, t) : [];
+  const pluginPage = import.meta.env.MODE === "desktop" && desktop?.plugins
+    ? { id: "desktop-plugins" as const, title: pluginText[getLocale()].title, api: desktop.plugins }
+    : undefined;
+  const pluginHit = searching && pluginPage && query.trim().toLowerCase().split(/\s+/).every((word) => pluginPage.title.toLowerCase().includes(word))
+    ? pluginPage : undefined;
+  const activePlugins = pluginPage?.id === pageId ? pluginPage : undefined;
 
   useLayoutEffect(() => {
     back.current?.focus();
@@ -42,7 +50,7 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api }:
     if (scroll.current) scroll.current.scrollTop = 0;
   }, [pageId, query]);
 
-  const go = (id: PageId) => {
+  const go = (id: typeof pageId) => {
     setPageId(id);
     setQuery("");
     setNavOpen(false);
@@ -121,6 +129,10 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api }:
                   <span>{t(`set.page.${p.id}`)}</span>
                 </button>
               ))}
+              {pluginPage && group === "app" && (
+                <button type="button" className="set-nav-item" aria-current={!searching && activePlugins ? "page" : undefined}
+                  onClick={() => go(pluginPage.id)}><Puzzle className="i" /><span>{pluginPage.title}</span></button>
+              )}
             </Fragment>
           ))}
         </div>
@@ -128,19 +140,24 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api }:
       <div id="settings-main">
         <div className="set-scroll" ref={scroll} tabIndex={-1}>
           <div className="set-page">
-            <h2 className="set-title">{searching ? t("set.search") : page && t(`set.page.${page.id}`)}</h2>
+            <h2 className="set-title">{searching ? t("set.search") : activePlugins?.title ?? (page && t(`set.page.${page.id}`))}</h2>
             {!searching && page?.keywords && api?.preview && <p className="set-note">{t("set.ui.demoNotice")}</p>}
             {searching ? (
-              hits.length === 0 ? (
+              hits.length === 0 && !pluginHit ? (
                 <div className="muted" role="status">{t("set.noMatch", { query: query.trim() })}</div>
-              ) : Array.from(byPage, ([p, list]) => (
-                <section key={p.id} className="set-section">
-                  <h3 className="set-sec">
-                    <button type="button" onClick={() => go(p.id)}>{t(`set.page.${p.id}`)}</button>
-                  </h3>
-                  {list.some(({ row }) => row) && <div className="set-rows">{list.map(({ row }) => row && renderRow(row))}</div>}
-                </section>
-              ))
+              ) : <>
+                {pluginHit && <section className="set-section"><h3 className="set-sec"><button type="button" onClick={() => go(pluginHit.id)}>{pluginHit.title}</button></h3></section>}
+                {Array.from(byPage, ([p, list]) => (
+                  <section key={p.id} className="set-section">
+                    <h3 className="set-sec">
+                      <button type="button" onClick={() => go(p.id)}>{t(`set.page.${p.id}`)}</button>
+                    </h3>
+                    {list.some(({ row }) => row) && <div className="set-rows">{list.map(({ row }) => row && renderRow(row))}</div>}
+                  </section>
+                ))}
+              </>
+            ) : activePlugins ? (
+              <PluginsPanel api={activePlugins.api} />
             ) : page && (
               <>
                 {page.id === "models" && <ProvidersPanel api={api?.providers} />}

@@ -74,7 +74,7 @@ function settleMainRequests(error) {
  * Status is delivered by polling `STATUS` on subscribe (which survives a reload) and by broadcasts on change; the
  * revision counter keeps an older poll answer from overwriting a newer broadcast.
  */
-export function startLocalHost({ env = process.env, cgs } = {}) {
+export function startLocalHost({ env = process.env, cgs, onStatus, onEvent } = {}) {
   let sidecar;
   let revision = 0;
 
@@ -120,17 +120,17 @@ export function startLocalHost({ env = process.env, cgs } = {}) {
   const scoped = (message, token) => {
     switch (message.type) {
       case "req":
-        return typeof message.id === "string" ? { ...message, id: `${token}${message.id}` } : message;
+        return typeof message.id === "string" && message.id.length > 0 ? { ...message, id: `${token}${message.id}` } : undefined;
       case "open": {
-        if (typeof message.cid !== "string" || typeof message.path !== "string") return message;
+        if (typeof message.cid !== "string" || !message.cid || typeof message.path !== "string") return undefined;
         const path = `${message.path}${message.path.includes("?") ? "&" : "?"}child=${encodeURIComponent(message.cid)}`;
         return { ...message, cid: `${token}${message.cid}`, path };
       }
       case "frame":
       case "close":
-        return typeof message.cid === "string" ? { ...message, cid: `${token}${message.cid}` } : message;
+        return typeof message.cid === "string" && message.cid.length > 0 ? { ...message, cid: `${token}${message.cid}` } : undefined;
       default:
-        return message;
+        return undefined;
     }
   };
 
@@ -173,9 +173,11 @@ export function startLocalHost({ env = process.env, cgs } = {}) {
   ipcMain.on(SEND, (event, message) => {
     if (!sidecar || !message || typeof message !== "object") return;
     const token = tokenOf(event.sender);
+    const wire = scoped(message, token);
+    if (!wire) return;
     if (message.type === "open" && typeof message.cid === "string") scopeOf(event.sender).cids.add(`${token}${message.cid}`);
     if (message.type === "close" && typeof message.cid === "string") scopeOf(event.sender).cids.delete(`${token}${message.cid}`);
-    sidecar.send(scoped(message, token));
+    sidecar.send(wire);
   });
   ipcMain.handle(STATUS, () => (sidecar ? { status: sidecar.status, detail: sidecar.detail(), revision } : { status: "connecting", detail: {}, revision }));
   ipcMain.handle(CALL, (_event, method, params) => {
@@ -200,12 +202,17 @@ export function startLocalHost({ env = process.env, cgs } = {}) {
     );
     sidecar.on("status", (status, detail) => {
       if (status === "down" || status === "upgrade") settleMainRequests(new Error("link_down"));
+      onStatus?.(status);
       revision += 1;
       broadcast(STATUS, status, detail, revision);
     });
     sidecar.on("message", (message) => route(message));
-    sidecar.on("event", (name, data) => broadcast(EVENT, name, data));
+    sidecar.on("event", (name, data) => {
+      onEvent?.(name, data);
+      broadcast(EVENT, name, data);
+    });
     currentSidecar = sidecar;
+    onStatus?.(sidecar.status);
     // A window can only exist after this callback, but replaying the starting status keeps a reload in sync even then.
     revision += 1;
     broadcast(STATUS, sidecar.status, sidecar.detail(), revision);

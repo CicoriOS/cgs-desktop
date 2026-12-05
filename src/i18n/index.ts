@@ -40,7 +40,17 @@ function updateLocale(): void {
   for (const cb of listeners) cb();
 }
 
-if (typeof window !== "undefined") window.addEventListener("languagechange", updateLocale);
+if (typeof window !== "undefined") {
+  window.addEventListener("languagechange", updateLocale);
+  window.addEventListener("storage", (event) => {
+    if (event.key !== STORAGE_KEY) return;
+    const next = storedLocale();
+    if (next === preference) return;
+    preference = next;
+    updateLocale();
+    for (const cb of preferenceListeners) cb();
+  });
+}
 
 export function setLocale(next: LocalePreference): void {
   if (next === preference) return;

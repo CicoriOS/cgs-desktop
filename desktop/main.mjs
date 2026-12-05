@@ -11,7 +11,11 @@ import { SHELL_SYNC, createCliSync, registerCliSyncIpc, restartConfirmer } from 
 import { CORE_CHANNELS, createCoreUpdate, registerCoreUpdateIpc } from "./core-update.mjs";
 import { requestHost, shutdownLocalHost, startLocalHost } from "./host-ipc.mjs";
 import { createImagePreview } from "./image-preview.mjs";
+import { resolveBun } from "./platform.mjs";
+import { startDesktopPlugins } from "./plugins/desktop.mjs";
+import { pluginScheme } from "./plugins/surfaces.mjs";
 import { createTabWindows } from "./tab-windows.mjs";
+import { bundledToolsDir } from "./toolchain/paths.mjs";
 import { startResident } from "./resident.mjs";
 import { createUpdater, registerUpdaterIpc } from "./updater.mjs";
 import { registerWorkspaceIpc } from "./workspace.mjs";
@@ -24,15 +28,26 @@ if (!devUrl && !app.isPackaged) {
 }
 // A packaged app serves dist/ over `cgs://`; modules cannot load from file:// (see app-protocol.mjs).
 const distRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "dist");
-if (app.isPackaged) registerAppScheme(protocol);
 const url = devUrl ?? APP_URL;
 /** `?demo` is in-memory: no sidecar, so the demo dev shell never touches the real daemon. */
 const demo = new URL(url).searchParams.has("demo");
 
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
+let plugins;
+if (app.isPackaged) registerAppScheme(protocol, demo ? [] : [pluginScheme]);
+else if (!demo) protocol.registerSchemesAsPrivileged([pluginScheme]);
+const mainWindows = new Set();
+app.on("will-quit", (event) => {
+  if (!plugins) return;
+  const stopping = plugins.shutdown();
+  plugins = undefined;
+  event.preventDefault();
+  void stopping.catch(console.error).finally(() => app.quit());
+});
+
 const broadcast = (channel, ...args) => {
-  for (const win of BrowserWindow.getAllWindows()) if (!win.webContents.isDestroyed()) win.webContents.send(channel, ...args);
+  for (const win of mainWindows) if (!win.webContents.isDestroyed()) win.webContents.send(channel, ...args);
 };
 
 // CLI sync runs first (ADR 0046 §3): the sidecar starts only with the CLI copy it validated. The page subscribes to the
@@ -61,7 +76,13 @@ function startHostFromSync(state) {
   }
   if (hostStarted || state.phase !== "ready") return;
   hostStarted = true;
-  startLocalHost({ cgs: state.cgs, env: process.env });
+  startLocalHost({
+    cgs: state.cgs,
+    env: process.env,
+    onStatus: (status) => plugins?.hostStatus(status),
+    onEvent: (name, data) => plugins?.hostEvent(name, data),
+  });
+  void plugins?.start().catch((error) => console.error("Desktop plugins:", error));
 }
 if (sync) {
   registerCliSyncIpc(ipcMain, sync);
@@ -117,7 +138,7 @@ const tabWindows = createTabWindows({ ipcMain, screen, createWindow });
 tabWindows.registerIpc();
 
 app.on("second-instance", () => {
-  const [win] = BrowserWindow.getAllWindows().filter((window) => !imagePreview.isWindow(window));
+  const [win] = mainWindows;
   if (!win) return;
   if (win.isMinimized()) win.restore();
   if (!win.isVisible()) win.show();
@@ -204,6 +225,7 @@ function createWindow({ full = false, tabWindow = false, initialPayload } = {}) 
       additionalArguments: [
         ...(glass ? ["--cgs-glass"] : []),
         ...(tabWindow ? ["--cgs-tab-window"] : []),
+        ...(plugins ? ["--cgs-desktop-plugins"] : []),
         `--cgs-app-version=${app.getVersion()}`,
         `--cgs-system-locale=${app.getPreferredSystemLanguages()[0] ?? ""}`,
       ],
@@ -211,7 +233,9 @@ function createWindow({ full = false, tabWindow = false, initialPayload } = {}) 
       sandbox: true,
     },
   });
+  mainWindows.add(win);
   tabWindows.register(win, { tabWindow });
+  plugins?.attach(win);
   if (initialPayload) tabWindows.setInitial(win, initialPayload);
   // A torn-off window starts at FULL size and never takes the compact first-run gate (ADR 0066 §5.1).
   if (!demo && !tabWindow) beforeCompact.set(win, FULL);
@@ -232,8 +256,8 @@ function createWindow({ full = false, tabWindow = false, initialPayload } = {}) 
   if (demo) win.once("ready-to-show", () => reveal(win));
   // A real close takes the preview with it once no app window is left; another tab window closing leaves it alone.
   win.on("closed", () => {
-    const remaining = BrowserWindow.getAllWindows().filter((window) => !imagePreview.isWindow(window) && !window.isDestroyed());
-    if (!remaining.length) imagePreview.destroy();
+    mainWindows.delete(win);
+    if (!mainWindows.size) imagePreview.destroy();
   });
   void win.loadURL(url);
   return win;
@@ -241,6 +265,18 @@ function createWindow({ full = false, tabWindow = false, initialPayload } = {}) 
 
 app.whenReady().then(() => {
   if (app.isPackaged) handleAppRequests({ protocol, root: distRoot });
+  if (!demo) {
+    // The Bun broker reads real files, not Electron's virtual ASAR filesystem.
+    plugins = startDesktopPlugins({
+      app, BrowserWindow, dialog, ipcMain, session, screen, requestHost, pageUrl: url,
+      runtimeDir: app.isPackaged
+        ? path.join(`${app.getAppPath()}.unpacked`, "desktop", "plugins")
+        : fileURLToPath(new URL("./plugins/", import.meta.url)),
+      stateDir: path.join(os.homedir(), ".cgs", "desktop"),
+      resolveBun: () => resolveBun() ?? (process.platform === "win32" && app.isPackaged ? path.join(bundledToolsDir(), "bun.exe") : undefined),
+      fetch: (...args) => net.fetch(...args),
+    });
+  }
   resident.attach(createWindow());
   void resident.start();
   updater.start();
@@ -248,7 +284,7 @@ app.whenReady().then(() => {
   if (sync) void sync.start();
   coreUpdate?.start();
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().every((window) => imagePreview.isWindow(window))) resident.attach(createWindow());
+    if (!mainWindows.size) resident.attach(createWindow());
   });
 });
 

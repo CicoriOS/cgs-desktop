@@ -28,6 +28,51 @@ contextBridge.exposeInMainWorld("cgsDesktop", {
   imagePreview: {
     open: (payload) => ipcRenderer.invoke("cgs:image-preview:open", payload),
   },
+  ...(process.argv.includes("--cgs-desktop-plugins") && {
+    plugins: (() => {
+      const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args).catch((error) => {
+        const text = String(error instanceof Error ? error.message : error);
+        const marker = "Error: ";
+        const at = text.lastIndexOf(marker);
+        throw new Error(at < 0 ? text : text.slice(at + marker.length));
+      });
+      return {
+        list: () => invoke("cgs:desktop-plugins:list"),
+        setEnabled: (id, enabled) => invoke("cgs:desktop-plugins:enable", id, enabled),
+        open: (id) => invoke("cgs:desktop-plugins:open", id),
+        close: (id) => invoke("cgs:desktop-plugins:close", id),
+        action: (id, action) => invoke("cgs:desktop-plugins:action", id, action),
+        prepare: (kind, source) => invoke("cgs:desktop-plugins:prepare", kind, source),
+        commit: () => invoke("cgs:desktop-plugins:commit"),
+        discard: () => invoke("cgs:desktop-plugins:discard"),
+        uninstall: (id) => invoke("cgs:desktop-plugins:uninstall", id),
+        contentConsent: () => invoke("cgs:desktop-plugins:contentConsent"),
+        setLocale: (value) => ipcRenderer.send("cgs:desktop-plugins:telemetry", { kind: "locale", value }),
+        reportActivity: (value) => ipcRenderer.send("cgs:desktop-plugins:telemetry", { kind: "activity", value }),
+        reportSessionEvent: (value) => ipcRenderer.send("cgs:desktop-plugins:telemetry", { kind: "signal", value }),
+        onContentConsent: (listener) => {
+          const forward = (_event, allowed) => listener(allowed === true);
+          ipcRenderer.on("cgs:desktop-plugins:content-consent", forward);
+          return () => ipcRenderer.removeListener("cgs:desktop-plugins:content-consent", forward);
+        },
+        onSessionCommand: (listener) => {
+          const forward = (_event, command) => listener(command);
+          ipcRenderer.on("cgs:desktop-plugins:session-command", forward);
+          return () => ipcRenderer.removeListener("cgs:desktop-plugins:session-command", forward);
+        },
+        onSettings: (listener) => {
+          const forward = (_event, id, schema) => listener(id, schema);
+          ipcRenderer.on("cgs:desktop-plugins:settings", forward);
+          return () => ipcRenderer.removeListener("cgs:desktop-plugins:settings", forward);
+        },
+        onChanged: (listener) => {
+          const forward = (_event, statuses) => listener(statuses);
+          ipcRenderer.on("cgs:desktop-plugins:changed", forward);
+          return () => ipcRenderer.removeListener("cgs:desktop-plugins:changed", forward);
+        },
+      };
+    })(),
+  }),
   /** This window is a torn-off tab workspace (ADR 0066 §5): it starts at FULL size and, once its last tab leaves, closes. */
   tabWindow: process.argv.includes("--cgs-tab-window"),
   /**

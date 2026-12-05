@@ -1,5 +1,6 @@
 // What the Electron shell tells the page (desktop/preload.cjs). Absent in a browser: code that needs it branches on `desktop`, so the
 // web build and the desktop build stay one source (ADR 0032).
+import type { DesktopPlugins } from "../desktop/plugins";
 import type { DesktopCore, DesktopHost, DesktopImagePreview, DesktopShell, DesktopTabs, DesktopUpdater } from "../desktop/protocol";
 
 interface CgsDesktop {
@@ -16,6 +17,8 @@ interface CgsDesktop {
   core?: DesktopCore;
   /** The desktop's standalone image preview window (ADR 0071); absent in a browser. */
   imagePreview?: DesktopImagePreview;
+  /** Packaged desktop plugins, absent in a browser or the in-memory demo. */
+  plugins?: DesktopPlugins;
   /** Multi-window tabs (ADR 0066 §5); absent in the PWA's browser build. */
   tabs?: DesktopTabs;
   /** This window was created for a torn-off tab: it starts at FULL size and closes with its last tab. */

@@ -4,6 +4,7 @@
 import { createClient, type ClientOptions } from "../../core/client";
 import type { ChildStatus, ChildTiming, DeviceAccountSnapshot, HostApi, RpcTransport, SessionClient, Workspace } from "../../core/types";
 import type { DesktopTabs, TabWindowPayload } from "../../desktop/protocol";
+import type { PluginActivityReporter, SessionControlCommand } from "../../desktop/plugin-activity";
 import { DraftController, type TabDraft } from "./draft";
 
 /** A background tab that stays idle this long gives its omp child back (`suspend`). */
@@ -39,6 +40,8 @@ export interface TabRuntimeDeps {
   autoCompact?: ClientOptions["autoCompact"];
   tabs?: DesktopTabs;
   tabWindow?: boolean;
+  /** ADR 0077 §4.4: reports the active tab's activity and live counters; absent in a browser or the demo. */
+  activity?: PluginActivityReporter;
 }
 
 let tabSeq = 0;
@@ -154,6 +157,7 @@ export class AppRuntime {
   #rawHost: HostApi;
   #tabsApi?: DesktopTabs;
   #autoCompact?: ClientOptions["autoCompact"];
+  #activity?: PluginActivityReporter;
   #listeners = new Set<() => void>();
   #version = 0;
   #closed: TabWindowPayload[] = [];
@@ -188,6 +192,7 @@ export class AppRuntime {
     this.#rawHost = deps.host;
     this.#tabsApi = deps.tabs;
     this.#autoCompact = deps.autoCompact;
+    this.#activity = deps.activity;
     this.tabWindow = deps.tabWindow === true;
     this.host = this.#makeHost();
     this.#stopAccountWatch = deps.host.watchAccount?.((account) => {
@@ -282,6 +287,7 @@ export class AppRuntime {
     });
     this.tabs.push(tab);
     this.#unsubs.set(tab.id, tab.client.subscribe(() => this.#tabChanged(tab)));
+    this.#activity?.attach(tab.id, tab.client, tab.incognito);
     this.activate(tab.id);
     this.bump();
     this.report();
@@ -296,6 +302,7 @@ export class AppRuntime {
     tab.unseen = false;
     tab.resume();
     this.touchActiveWorkspace();
+    this.#activity?.select(id);
     this.bump();
     this.report();
   }
@@ -363,6 +370,7 @@ export class AppRuntime {
     const at = index === undefined ? this.tabs.length : Math.min(Math.max(index, 0), this.tabs.length);
     this.tabs.splice(at, 0, tab);
     this.#unsubs.set(tab.id, tab.client.subscribe(() => this.#tabChanged(tab)));
+    this.#activity?.attach(tab.id, tab.client, tab.incognito);
     this.activate(tab.id);
     this.bump();
     this.report();
@@ -453,6 +461,32 @@ export class AppRuntime {
     return this.#tabsApi.tearOff({ tabId: newTabId(), cwd, sessionPath }).catch(() => false);
   }
 
+  /** ADR 0074 `session:control`: select a known tab/child, or put text in the selected tab's draft. Never sends. */
+  sessionCommand(command: SessionControlCommand): void {
+    if (command.kind === "fill") {
+      if (typeof command.text === "string") this.active?.draft.set("text", command.text);
+      return;
+    }
+    if (command.kind !== "select") return;
+    const target = command.target;
+    const known = target.sessionPath
+      ? this.tabs.find((tab) => tab.sessionPath === target.sessionPath)
+      : target.childId
+        ? this.tabs.find((tab) => tab.state.childId === target.childId)
+        : target.cwd
+          ? this.tabs.find((tab) => tab.cwd === target.cwd || tab.state.activeCwd === target.cwd)
+          : undefined;
+    if (known) {
+      this.activate(known.id);
+      return;
+    }
+    // A notification target may name a child that is not open in this window yet.
+    const child = target.childId ? this.children.find((row) => row.id === target.childId) : undefined;
+    const sessionPath = target.sessionPath ?? child?.sessionPath;
+    const cwd = target.cwd ?? child?.cwd;
+    if (sessionPath && cwd) void this.openSession(sessionPath, cwd);
+  }
+
   /** Refreshes the shared workspace/child/account picture now (after a pin, remove, restore or trash). */
   refresh(): void {
     void this.#refreshSessions();
@@ -492,6 +526,7 @@ export class AppRuntime {
     }
     for (const tab of this.tabs) this.#drop(tab);
     this.tabs.length = 0;
+    this.#activity?.dispose();
     this.#listeners.clear();
   }
 
@@ -533,6 +568,7 @@ export class AppRuntime {
   #drop(tab: TabSession): void {
     this.#unsubs.get(tab.id)?.();
     this.#unsubs.delete(tab.id);
+    this.#activity?.detach(tab.id);
     tab.close();
   }
 
@@ -540,6 +576,7 @@ export class AppRuntime {
     const next = this.tabs[index] ?? this.tabs[index - 1];
     this.activeId = next?.id ?? "";
     if (next) next.lastActiveAt = Date.now();
+    this.#activity?.select(this.activeId);
   }
 
   #pushClosed(payload: TabWindowPayload): void {

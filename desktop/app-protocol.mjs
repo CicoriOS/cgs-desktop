@@ -29,9 +29,10 @@ const TYPES = {
 };
 
 /** Must run before `app.whenReady()` (Electron's scheme registration window). */
-export function registerAppScheme(protocol) {
+export function registerAppScheme(protocol, schemes = []) {
   protocol.registerSchemesAsPrivileged([
     { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+    ...schemes,
   ]);
 }
 

@@ -252,6 +252,7 @@ export interface ClientState {
   /** Workspace and identity of the attached child. */
   activeCwd: string;
   childId?: string;
+  sessionId?: string;
   sessionFile?: string;
   title: string;
   model?: ModelRef;

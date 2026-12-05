@@ -15,10 +15,11 @@
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "build:desktop": "vite build --base=./",
+    "build:desktop": "vite build --mode desktop --base=./",
     "dist:linux": "bun run build:desktop && electron-builder --linux AppImage --x64 --publish never && node installer/linux/build.mjs",
     "dist:win": "node scripts/fetch-win-bundle.mjs && bun run build:desktop && electron-builder --win --x64 --publish never",
     "smoke:desktop": "xvfb-run -a electron test/desktop/smoke/main.mjs --no-sandbox",
+    "smoke:desktop-plugins": "xvfb-run -a electron test/desktop/plugins-smoke.mjs --no-sandbox",
     "e2e:desktop": "bun run build:desktop && xvfb-run -a electron test/e2e/main.mjs --no-sandbox"
   },
   "devDependencies": {
@@ -90,6 +91,9 @@
       "dist/**/*"
     ],
     "asar": true,
+    "asarUnpack": [
+      "desktop/plugins/**/*"
+    ],
     "publish": [
       {
         "provider": "github",

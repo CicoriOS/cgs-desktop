@@ -86,6 +86,7 @@ interface StateData {
   thinkingLevel?: ThinkingLevel;
   configuredThinkingLevel?: ThinkingLevel | "auto";
   sessionFile?: string;
+  sessionId?: string;
   isStreaming?: boolean;
   isSettled?: boolean;
   queuedMessages?: { steering?: string[]; followUp?: string[] };
@@ -334,6 +335,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       model: st.model ? { provider: st.model.provider, id: st.model.id, name: st.model.name ?? st.model.id, ...(Array.isArray(st.model.input) ? { input: st.model.input } : {}) } : s.model,
       thinking: { resolved: st.thinkingLevel ?? s.thinking.resolved, configured: st.configuredThinkingLevel ?? s.thinking.configured },
       sessionFile: st.sessionFile ?? s.sessionFile,
+      sessionId: typeof st.sessionId === "string" && st.sessionId ? st.sessionId : s.sessionId,
       todos: st.todoPhases === undefined ? s.todos : parsePhases(st.todoPhases),
       run: { ...s.run, streaming: !(st.isSettled ?? !st.isStreaming) },
     }));
@@ -477,7 +479,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     paging = undefined;
     detach();
     resetSession();
-    set((s) => ({ ...s, childId: undefined, activeCwd: cwd, sessionFile: path, connection: "connecting", model: undefined, draftRestore: undefined, control: undefined }));
+    set((s) => ({ ...s, childId: undefined, sessionId: undefined, activeCwd: cwd, sessionFile: path, connection: "connecting", model: undefined, draftRestore: undefined, control: undefined }));
     if (path) void preview(path);
     else set((s) => ({ ...s, loading: false }));
   }

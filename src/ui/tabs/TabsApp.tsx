@@ -5,7 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useSyncExter
 import type { ClientOptions } from "../../core/client";
 import type { HostApi, RpcTransport } from "../../core/types";
 import type { SettingsApi } from "../../core/settings";
-import { useT } from "../../i18n";
+import { getLocale, subscribeLocale, useT } from "../../i18n";
 import { ArchivePanel } from "../../desktop/ArchivePanel";
 import { archiveErrorText, createArchiveApi } from "../../desktop/archive";
 import { TrashSessionDialog, type TrashSessionRequest } from "../../desktop/TrashDialog";
@@ -24,6 +24,9 @@ import "./tabs.css";
 
 const SettingsPage = lazy(() => import("../../desktop/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 const DesktopEffects = lazy(() => import("../../desktop/effects"));
+const createPluginActivity = import.meta.env.MODE === "desktop"
+  ? (await import("../../desktop/plugin-activity")).createPluginActivity
+  : undefined;
 
 export interface TabsAppProps {
   connect: (childId: string) => RpcTransport;
@@ -39,7 +42,14 @@ export interface TabsAppProps {
  * mounted so their drafts, scroll anchors and dock/right-bar state survive a switch (ADR 0066 §2.2).
  */
 export function TabsApp({ connect, host, autoCompact, profileUrl, settingsApi }: TabsAppProps) {
-  const runtime = useMemo(() => new AppRuntime({ connect, host, autoCompact, tabs: desktop?.tabs, tabWindow: desktop?.tabWindow }), [connect, host, autoCompact]);
+  // ADR 0077 §4.4: the plugin host gets the active tab's activity only. The bridge is optional (browser, demo), and the
+  // capability check inside the factory is what keeps a web renderer from ever injecting plugin events.
+  const plugins = import.meta.env.MODE === "desktop" ? desktop?.plugins : undefined;
+  const activity = useMemo(() => createPluginActivity?.({
+    mode: "desktop",
+    bridge: plugins,
+  }), []);
+  const runtime = useMemo(() => new AppRuntime({ connect, host, autoCompact, tabs: desktop?.tabs, tabWindow: desktop?.tabWindow, activity }), [connect, host, autoCompact, activity]);
   useSyncExternalStore(runtime.subscribe, () => runtime.version);
   const [booted, setBooted] = useState(false);
   const [previewScreenX, setPreviewScreenX] = useState<number>();
@@ -55,6 +65,16 @@ export function TabsApp({ connect, host, autoCompact, profileUrl, settingsApi }:
         runtime.receive(message.payload, index);
       }));
       offs.push(api.onPreview((preview) => setPreviewScreenX(preview?.screenX)));
+    }
+    // ADR 0074 `session:control`: the plugin host only delivers this to the focused desktop main window. Selection
+    // reuses a known tab (or the notification's open-session path); fill only edits the selected tab's draft, never sends.
+    if (typeof plugins?.onSessionCommand === "function") {
+      offs.push(plugins.onSessionCommand((command) => runtime.sessionCommand(command)));
+    }
+    if (plugins) {
+      const syncLocale = () => plugins.setLocale(getLocale());
+      syncLocale();
+      offs.push(subscribeLocale(syncLocale));
     }
     let live = true;
     void (async () => {
