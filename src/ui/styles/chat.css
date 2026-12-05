@@ -30,7 +30,7 @@
 .md li.task { list-style: none; margin-inline-start: -20px; }
 .md li input[type="checkbox"] { margin: 0 6px 0 0; vertical-align: -1px; }
 .md del { color: var(--muted); }
-.md a { color: var(--accent); }
+.md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 .md code { font-family: var(--mono); font-size: 13px; background: var(--code); padding: 1px 5px; border-radius: 5px; }
 .md pre { margin: 8px 0 12px; padding: 12px 14px; background: var(--code); border-radius: 12px; overflow-x: auto; }
 .md pre code { background: none; padding: 0; font-size: 12.8px; }
@@ -86,7 +86,7 @@
 .thought > .tt { padding: 2px 0 8px 22px; font-size: 13px; color: var(--ink2); white-space: pre-wrap; word-break: break-word; }
 .proc > .plist { margin: 4px 0 8px 6px; padding-left: 10px; border-left: 2px solid var(--line); }
 .proc.live > .plist { margin: 0; padding: 0; border: 0; }
-.pnote { font-size: 13px; color: var(--muted); margin: 4px 0; }
+.pnote { color: var(--text); margin: 8px 0; }
 .chain .cards { padding-left: 4px; }
 
 /* ---- tool cards ---- */
