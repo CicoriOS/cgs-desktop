@@ -142,19 +142,29 @@ input, textarea, select { font: inherit; color: inherit; }
 
 /* ---- composer ---- */
 #composer-wrap { flex: none; position: relative; padding: 0 24px 18px; }
-.queue { max-width: var(--composer-w); margin: 0 auto 8px; display: flex; flex-direction: column; gap: 6px; }
-.chip { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 14px; background: var(--bubble); border-radius: 14px; border: 1px dashed var(--line2); }
-.chip-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
-.chip-x { width: 22px; height: 22px; border-radius: 7px; color: var(--muted); display: grid; place-items: center; }
-.chip-x:hover { background: var(--hover); color: var(--text); }
-.chip-x .i { width: 14px; height: 14px; }
-.queue-hint { max-width: var(--composer-w); margin: 0 auto 5px; color: var(--muted); font-size: 12px; padding: 0 6px; }
-.inject-now { display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex: none; min-width: 32px; height: 32px; border-radius: 12px; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
-.inject-now.queued { align-self: flex-end; padding: 0 10px; }
-.inject-now:hover { background: color-mix(in srgb, var(--accent) 20%, var(--surface)); }
-.inject-now .i { width: 16px; height: 16px; }
+.queue { max-width: var(--composer-w); margin: 0 auto; border: 1px solid var(--line); border-bottom: none; border-radius: 18px 18px 0 0; background: var(--surface2); overflow: hidden; }
+.queue-row, .queue-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 8px 6px 14px; }
+.queue-head[data-expanded] { border-bottom: 1px solid var(--line); }
+.queue-tag { flex: none; font-size: 11px; font-weight: 600; letter-spacing: .04em; color: var(--muted); }
+.queue-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text); }
+.queue-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0; color: var(--muted); font-size: 12px; font-weight: 600; text-align: left; }
+.queue-chev { flex: none; width: 14px; height: 14px; transform: rotate(-90deg); transition: transform .15s; }
+.queue-toggle[aria-expanded="true"] .queue-chev { transform: rotate(0deg); }
+.queue-count { flex: none; color: var(--faint); font-family: var(--mono); font-size: 11px; font-weight: 500; }
+.queue-preview { flex: 1; min-width: 0; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 12px; font-weight: 400; }
+.queue-actions { flex: none; display: inline-flex; align-items: center; gap: 2px; }
+.queue-btn { flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 3px 8px; border-radius: 7px; color: var(--muted); font-size: 12px; font-weight: 500; }
+.queue-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.queue-btn:disabled { opacity: .45; }
+.queue-btn.steer { color: var(--accent); font-weight: 600; background: color-mix(in srgb, var(--accent) 11%, transparent); }
+.queue-btn.steer:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); }
+.queue-btn .i { width: 13px; height: 13px; }
+.queue-list { max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; background: var(--line); }
+.queue-item { display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 14px; background: var(--surface); font-size: 12.5px; }
+.queue-badge { flex: none; padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface2); color: var(--muted); font-size: 10.5px; font-weight: 600; }
+.queue-badge[data-mode="steer"] { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 11%, transparent); color: var(--accent); }
 #composer { max-width: var(--composer-w); transition: max-width .25s ease; margin: 0 auto; display: flex; align-items: flex-end; gap: 4px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 28px; box-shadow: 0 2px 14px rgba(0, 0, 0, .06); }
-#composer[data-steering] { border-color: color-mix(in srgb, var(--accent) 44%, var(--line)); }
+#composer[data-has-queue] { border-radius: 0 0 24px 24px; }
 #composer textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: none; padding: 8px 6px; max-height: 220px; line-height: 1.5; }
 #composer .icon { align-self: flex-end; margin-bottom: 1px; }
 #send { width: 34px; height: 34px; margin-bottom: 1px; border-radius: 50%; background: var(--btn); color: var(--on-btn); display: inline-flex; align-items: center; justify-content: center; align-self: flex-end; }

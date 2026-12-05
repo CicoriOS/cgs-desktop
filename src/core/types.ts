@@ -320,8 +320,8 @@ export interface Actions {
   stop(): Promise<void>;
   /** `abort_and_deliver_queue`: interrupt the running output and continue with the queued messages now. */
   deliverQueueNow(): Promise<void>;
-  /** Takes a queued message back into the composer draft (`remove_queued_message`). */
-  removeQueued(index: number): Promise<void>;
+  /** Removes a queued message (`remove_queued_message`); restores it to the composer draft when `restore` is true (default). */
+  removeQueued(index: number, restore?: boolean): Promise<void>;
   /** Shows a short notice (toast). */
   notify(text: string): void;
   /** Puts text, pictures and file references (absolute paths) into the composer editor. */

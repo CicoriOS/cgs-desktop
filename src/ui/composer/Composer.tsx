@@ -1,4 +1,4 @@
-import { File as FileIcon } from "lucide-react";
+import { ChevronDown, File as FileIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ImageRef } from "../../core/types";
 import { useT } from "../../i18n";
@@ -47,7 +47,7 @@ export function Composer() {
   const [refs, setRefs] = useDraftField("refs", []);
   const [dragging, setDragging] = useState(false);
   const [popover, setPopover] = useState(false);
-  const [focused, setFocused] = useState(false);
+  const [queueExpanded, setQueueExpanded] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const ringBtn = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -134,7 +134,7 @@ export function Composer() {
   const mode = streaming ? (hasInput ? "steer" : queue.length ? "deliver" : "stop") : "send";
   const blocked = readOnly || (!!control && !control.you);
   const canInject = streaming && ready && !blocked;
-  const showHint = canInject && (focused || queue.length > 0);
+  const firstQueued = queue[0];
 
   const submit = (inject = false) => {
     if (blocked || (inject && !canInject)) return;
@@ -160,23 +160,6 @@ export function Composer() {
 
   return (
     <div id="composer-wrap" className={dragging ? "dragging" : undefined}>
-      {queue.length > 0 && (
-        <div className="queue" aria-label={t("composer.queueAria")}>
-          {queue.map((q, i) => (
-            <div key={`${i}:${q.text}`} className="chip">
-              <span className="chip-t">{q.text}</span>
-              <button type="button" className="chip-x" disabled={blocked} title={t("composer.recall")} aria-label={t("composer.recall")} onClick={() => void actions.removeQueued(i)}>
-                <CloseIcon />
-              </button>
-            </div>
-          ))}
-          {canInject && (
-            <button type="button" className="inject-now queued" title={t("composer.deliver")} onClick={() => void actions.deliverQueueNow()}>
-              <BoltIcon /> {t("composer.inject")}
-            </button>
-          )}
-        </div>
-      )}
       {(images.length > 0 || refs.length > 0 || dragging) && (
         <div className="att-tray">
           {refs.map((path) => (
@@ -201,10 +184,77 @@ export function Composer() {
           {dragging && <div className="att-drop">{t(desktop ? "attach.dropDesktop" : "attach.drop")}</div>}
         </div>
       )}
-      {showHint && <div id="composer-steer-hint" className="queue-hint">{t("composer.queueHint")}</div>}
+      {queue.length > 0 && (
+        <div className="queue" aria-label={t("composer.queueAria")}>
+          {queue.length === 1 && firstQueued ? (
+            <div className="queue-row">
+              <span className="queue-tag">{t(firstQueued.mode === "followUp" ? "composer.queuedFollowUp" : "composer.queuedLabel")}</span>
+              <span className="queue-text" title={firstQueued.text}>{firstQueued.text}</span>
+              <span className="queue-actions">
+                <button type="button" className="queue-btn" disabled={blocked} title={t("composer.recall")} onClick={() => void actions.removeQueued(0, true)}>
+                  {t("composer.queueEdit")}
+                </button>
+                <button type="button" className="queue-btn" disabled={blocked} title={t("composer.queueDeleteTitle")} onClick={() => void actions.removeQueued(0, false)}>
+                  {t("composer.queueDelete")}
+                </button>
+                {canInject && (
+                  <button type="button" className="queue-btn steer inject-now" title={t("composer.deliver")} onClick={() => void actions.deliverQueueNow()}>
+                    <BoltIcon /> {t("composer.inject")}
+                  </button>
+                )}
+              </span>
+            </div>
+          ) : (
+            <>
+              <div className="queue-head" data-expanded={queueExpanded || undefined}>
+                <button
+                  type="button"
+                  className="queue-toggle"
+                  aria-expanded={queueExpanded}
+                  title={t(queueExpanded ? "composer.queueCollapse" : "composer.queueExpand")}
+                  onClick={() => setQueueExpanded((v) => !v)}
+                >
+                  <ChevronDown className="i queue-chev" aria-hidden="true" />
+                  <span>{t("composer.queuedPrompts")}</span>
+                  <span className="queue-count">({queue.length})</span>
+                  {!queueExpanded && firstQueued && <span className="queue-preview">{firstQueued.text}</span>}
+                </button>
+                <span className="queue-actions">
+                  <button type="button" className="queue-btn" onClick={() => setQueueExpanded((v) => !v)}>
+                    {t(queueExpanded ? "composer.queueCollapse" : "composer.queueExpand")}
+                  </button>
+                  {canInject && (
+                    <button type="button" className="queue-btn steer inject-now" title={t("composer.deliver")} onClick={() => void actions.deliverQueueNow()}>
+                      <BoltIcon /> {t("composer.inject")}
+                    </button>
+                  )}
+                </span>
+              </div>
+              {queueExpanded && (
+                <div className="queue-list">
+                  {queue.map((q, i) => (
+                    <div key={`${i}:${q.text}`} className="queue-item">
+                      <span className="queue-badge" data-mode={q.mode}>{t(q.mode === "followUp" ? "composer.queuedFollowUp" : "composer.queuedLabel")}</span>
+                      <span className="queue-text" title={q.text}>{q.text}</span>
+                      <span className="queue-actions">
+                        <button type="button" className="queue-btn" disabled={blocked} title={t("composer.recall")} onClick={() => void actions.removeQueued(i, true)}>
+                          {t("composer.queueEdit")}
+                        </button>
+                        <button type="button" className="queue-btn" disabled={blocked} title={t("composer.queueDeleteTitle")} onClick={() => void actions.removeQueued(i, false)}>
+                          {t("composer.queueDelete")}
+                        </button>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
       <form
         id="composer"
-        data-steering={showHint || undefined}
+        data-has-queue={queue.length > 0 || undefined}
         autoComplete="off"
         onSubmit={(e) => {
           e.preventDefault();
@@ -235,11 +285,8 @@ export function Composer() {
           rows={1}
           value={text}
           readOnly={blocked}
-          aria-describedby={showHint ? "composer-steer-hint" : undefined}
           placeholder={streaming ? t("composer.placeholderBusy") : t("composer.placeholder")}
           onChange={(e) => setText(e.target.value)}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
           onPaste={(e) => {
             const files = imageFiles(e.clipboardData);
             if (!files.length) return;
@@ -256,11 +303,6 @@ export function Composer() {
         <button ref={ringBtn} type="button" className="icon" aria-haspopup="dialog" title={modelTooltip} onClick={(e) => (e.stopPropagation(), setPopover((v) => !v))}>
           <Ring state={ringState} level={level} />
         </button>
-        {canInject && hasInput && (
-          <button type="button" className="inject-now" title={t("composer.injectDraft")} aria-label={t("composer.injectDraft")} onClick={() => submit(true)}>
-            <BoltIcon />
-          </button>
-        )}
         <button type="submit" id="send" data-mode={mode} title={BUTTON.title} aria-label={BUTTON.title} disabled={blocked || (mode === "send" && !hasInput)}>
           {BUTTON.icon}
         </button>

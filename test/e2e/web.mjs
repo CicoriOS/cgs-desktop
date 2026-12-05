@@ -225,9 +225,7 @@ async function run() {
       await shot("steer-draft");
       await pressEnter(true);
       await waitFor(() => readEvents().some((e) => e.kind === "deliver_queue" && e.steering[0] === "unsent draft"), 8_000, "shortcut injection");
-      await setComposer("explicit draft action");
-      await page("document.querySelector('#composer .inject-now').click()");
-      await waitFor(() => readEvents().some((e) => e.kind === "deliver_queue" && e.steering[0] === "explicit draft action"), 8_000, "draft button injection");
+      assert(await page("document.querySelector('#composer .inject-now') === null"), "draft bar should not add a second Steer button");
       await setComposer("two Enter presses");
       await pressEnter();
       await waitFor(() => page("document.querySelector('#send').dataset.mode === 'deliver'"), 8_000, "empty draft with queue");

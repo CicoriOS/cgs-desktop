@@ -1029,12 +1029,12 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
           throw e;
         }
       }),
-    removeQueued: (index) =>
+    removeQueued: (index, restore = true) =>
       guard(async () => {
         const item = state.queue[index];
         if (!item) return;
         const r = await rpc<{ removed?: boolean }>({ type: "remove_queued_message", message: item.text, queue: item.mode === "steer" ? "steering" : "followUp" });
-        if (r?.removed) restoreDraft(item.text);
+        if (r?.removed && restore) restoreDraft(item.text);
       }),
     restoreDraft,
     notify: toast,
