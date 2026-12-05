@@ -5,7 +5,7 @@ import { pluginError } from "./errors.mjs";
 
 const BWRAP = "/usr/bin/bwrap";
 const BUN = "/cgs/bun";
-const FILES = ["host.mjs", "files.mjs", "protocol.mjs", "rpc-child.mjs", "plugin-context.mjs", "settings-schema.mjs"];
+const FILES = ["host.mjs", "errors.mjs", "files.mjs", "protocol.mjs", "rpc-child.mjs", "plugin-context.mjs", "settings-schema.mjs"];
 const ISOLATION_PROBE = `
 import { existsSync, readFileSync, readlinkSync } from "node:fs";
 for (const kind of ["mnt", "net", "pid", "user"]) {

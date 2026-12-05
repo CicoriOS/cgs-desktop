@@ -26,7 +26,10 @@ export function parseSettings(sections) {
       let control;
       if (kind === "switch" && typeof value === "boolean") control = { ...base, value };
       else if (kind === "button" && text(node.buttonLabel)) control = { ...base, buttonLabel: node.buttonLabel };
-      else if (kind === "input" && text(value)) control = { ...base, value, placeholder: descriptionOf(node.placeholder) };
+      else if (kind === "input" && text(value) && (node.secret === undefined || typeof node.secret === "boolean")) {
+        control = { ...base, value, placeholder: descriptionOf(node.placeholder),
+          ...(node.secret !== undefined && { secret: node.secret }) };
+      }
       else if (kind === "slider" && Number.isFinite(node.min) && Number.isFinite(node.max) && node.max > node.min &&
                finite(value, node.min, node.max) && finite(node.step, Number.EPSILON, node.max - node.min)) {
         control = { ...base, value, min: node.min, max: node.max, step: node.step };

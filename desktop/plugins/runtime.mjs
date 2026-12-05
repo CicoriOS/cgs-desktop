@@ -120,8 +120,9 @@ export function createPluginRuntime({
           command = await sandbox.command(plugin, dataDir, idleMs);
         }
         enabled.set(plugin.id, plugin);
-        const { id, name, version, entry, permissions, activation } = plugin;
-        descriptors.push({ id, name, version, entry, permissions, activation, dataDir, sandbox: command });
+        const { id, name, version, entry, permissions, activation, fsReadScopeMap } = plugin;
+        descriptors.push({ id, name, version, entry, permissions, activation, dataDir, sandbox: command,
+          ...(permissions.includes("fs:read") && { fsReadScopeMap }) });
       } catch (error) {
         failures.set(plugin.id, toPluginError(error));
       }

@@ -59,6 +59,9 @@ const KNOWN_CODES = new Set([
   "overlay_css_rejected",
   "overlay_css_read_failed",
   "permission_required",
+  "invalid_payload",
+  "session_import_invalid",
+  "session_import_failed",
   "activate_failed",
   "unknown_error",
 ]);

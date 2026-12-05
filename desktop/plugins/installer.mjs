@@ -32,7 +32,7 @@ const BUILD_TIMEOUT_MS = 2 * 60_000;
 const DEFAULT_STAGING_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ID = /^(?!(?:aux|con|nul|prn|com[1-9]|lpt[1-9])$)[a-z][a-z0-9-]{0,63}$/;
-const HIGHLIGHT = new Set(["session:content", "account:balance", "fs:read", "ui:style", "network", "agent:tools"]);
+const HIGHLIGHT = new Set(["session:content", "sessions:import", "account:balance", "fs:read", "ui:style", "network", "agent:tools"]);
 const PACKAGE_NAME = "(?:@[a-z0-9][a-z0-9._~-]*\\/[a-z0-9][a-z0-9._~-]*|[a-z0-9][a-z0-9._~-]*)";
 const PACKAGE_VERSION = "^(?:[0-9A-Za-z.*^~<>=+|\\-]{1,128})$";
 const BUN_SOURCE = new RegExp(`^(${PACKAGE_NAME})(?:@(${PACKAGE_VERSION.slice(1, -1)}))?$`);
@@ -543,7 +543,7 @@ function buildReview({ kind, source, requested, resolved, descriptor, existing, 
  * @param {number} [options.stagingMaxAgeMs] abandoned staging age before create() sweeps it
  */
 export function createPluginInstaller({
-  root, resolveBun, validatePlugin, registry, env = process.env, stagingMaxAgeMs = DEFAULT_STAGING_MAX_AGE_MS,
+  root, bundledRoot, resolveBun, validatePlugin, registry, env = process.env, stagingMaxAgeMs = DEFAULT_STAGING_MAX_AGE_MS,
 } = {}) {
   if (typeof root !== "string" || !root.trim()) throw new TypeError("createPluginInstaller requires a root directory");
   if (typeof resolveBun !== "function") throw new TypeError("createPluginInstaller requires resolveBun()");
@@ -809,6 +809,16 @@ export function createPluginInstaller({
     };
   }
 
+  async function inspectBundled(id) {
+    if (typeof bundledRoot !== "string" || !bundledRoot.trim()) return null;
+    const target = path.join(bundledRoot, id);
+    try {
+      const manifest = JSON.parse(await readBounded(path.join(target, MANIFEST), MAX_MANIFEST_BYTES));
+      if (manifest?.id === id) return { id, version: typeof manifest.version === "string" ? manifest.version : undefined, target };
+    } catch { /* no bundled plugin with this id */ }
+    return null;
+  }
+
   async function inspectTarget(id) {
     const target = path.join(rootReal, id);
     let stats;
@@ -831,7 +841,6 @@ export function createPluginInstaller({
     if (manifest?.id !== id) throw fail("conflict", `The existing ${id} directory belongs to another plugin; refusing to replace it`);
     return { id, version: typeof manifest.version === "string" ? manifest.version : undefined, target };
   }
-
   async function verifyStaged(state) {
     const stageReal = await fs.realpath(state.stageDir);
     if (stageReal !== state.stageReal || !within(rootReal, stageReal)) throw fail("commit_failed", "The staged plugin moved outside the staging area");
@@ -877,7 +886,7 @@ export function createPluginInstaller({
 
       const data = descriptorData(staged.descriptor);
       if (!data || typeof data.id !== "string" || !ID.test(data.id)) throw fail("invalid_manifest", "Plugin validator returned no usable id");
-      const existing = await inspectTarget(data.id);
+      const existing = (await inspectTarget(data.id)) ?? (await inspectBundled(data.id));
       const target = path.join(rootReal, data.id);
       const descriptor = rebasePaths(staged.descriptor, staged.pluginReal, target);
       const entryRel = relativeTo(staged.pluginReal, staged.entryReal);

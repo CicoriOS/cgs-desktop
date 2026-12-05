@@ -121,5 +121,8 @@ export function registerPluginIpc(ipcMain, runtime, pageUrl, { installer, confir
     if (hasContentPermission && !client.isDestroyed()) client.send(channel("content-consent"), Boolean(hasContentPermission()));
   };
   attach.broadcastContentConsent = broadcastContentConsent;
+  attach.broadcastSessionsChanged = () => {
+    for (const client of clients) if (!client.isDestroyed()) client.send(channel("sessions-changed"));
+  };
   return attach;
 }

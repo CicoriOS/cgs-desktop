@@ -12,13 +12,13 @@ import { createPluginToolConnector } from "./tool-connector.mjs";
 const literal = (value) => JSON.stringify(value);
 
 export function startDesktopPlugins({
-  app, BrowserWindow, dialog, ipcMain, session, screen, runtimeDir, stateDir, resolveBun, requestHost, fetch, pageUrl,
+  app, BrowserWindow, dialog, ipcMain, session, screen, runtimeDir, bundledDir, stateDir, resolveBun, requestHost, fetch, pageUrl,
 }) {
   const installedDir = path.join(stateDir, "plugins");
   const locales = new Map();
   let appLocale;
   const messagesFor = (client) => pluginMessages(locales.get(client) ?? appLocale ?? app.getPreferredSystemLanguages()[0] ?? app.getLocale());
-  const installer = createPluginInstaller({ root: installedDir, resolveBun, validatePlugin });
+  const installer = createPluginInstaller({ root: installedDir, bundledRoot: bundledDir ?? path.join(runtimeDir, "bundled"), resolveBun, validatePlugin });
   const surfaces = createPluginSurfaces({
     BrowserWindow, session, screen, ipcMain, preload: path.join(runtimeDir, "window-preload.cjs"),
     rendererRpc: (...args) => runtime.windowRpc(...args),
@@ -61,9 +61,12 @@ export function startDesktopPlugins({
     },
   });
   const runtime = createPluginRuntime({
-    runtimeDir, stateDir, installedDir, resolveBun,
+    runtimeDir, bundledDir, stateDir, installedDir, resolveBun,
     allowThirdParty: !app.commandLine.hasSwitch("no-sandbox"),
-    capability: createPluginCapabilities({ surfaces, requestHost, resolveBun, runtimeDir, fetch, recentWindow: surfaces.activeMain }),
+    capability: createPluginCapabilities({
+      surfaces, requestHost, resolveBun, runtimeDir, fetch, recentWindow: surfaces.activeMain,
+      onSessionsImported: () => attach.broadcastSessionsChanged(),
+    }),
     getInitialEvents: activity.initialEvents,
     onDescriptors: surfaces.configure,
     onDeactivated: surfaces.closePluginWindows,

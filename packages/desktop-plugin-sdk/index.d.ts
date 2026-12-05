@@ -2,7 +2,37 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
 
 export type PluginPermission =
   | "window:overlay" | "ui:style" | "session:read" | "session:content" | "session:control"
-  | "fs:read" | "account:balance" | "network" | "agent:tools";
+  | "sessions:import" | "fs:read" | "account:balance" | "network" | "agent:tools";
+
+export type ImportContentPart =
+  | { type: "text"; text: string }
+  | { type: "thinking"; thinking: string }
+  | { type: "image"; mimeType: "image/png" | "image/jpeg" | "image/gif" | "image/webp"; data: string };
+
+export interface ImportSessionMessage {
+  role: "user" | "assistant";
+  content: string | ImportContentPart[];
+  timestamp?: number | string;
+  model?: string;
+  provider?: string;
+}
+
+export interface ImportSessionPayload {
+  cwd?: string | null;
+  title?: string;
+  createdAt?: number | string;
+  updatedAt?: number | string;
+  source?: string;
+  messages: ImportSessionMessage[];
+}
+
+export interface ImportSessionResult {
+  sessionId: string;
+  cwd: string;
+  usedFallbackCwd: boolean;
+  title: string;
+  entryCount: number;
+}
 
 export interface PluginManifest {
   apiVersion: 1;
@@ -28,7 +58,7 @@ interface Control {
 type InteractiveControl = Control & (
   | { kind: "switch"; value: boolean }
   | { kind: "button"; buttonLabel: string }
-  | { kind: "input"; value: string; placeholder?: string }
+  | { kind: "input"; value: string; placeholder?: string; secret?: boolean }
   | { kind: "slider"; value: number; min: number; max: number; step: number }
   | { kind: "select"; value: string; options: { value: string; label: string }[] }
 );
@@ -127,10 +157,13 @@ export interface PluginContext {
     setClickThrough(windowId: PluginWindowId, enabled: boolean): Promise<{ clickThrough: boolean }>;
     bounds(windowId: PluginWindowId): Promise<WindowBounds>;
     followMainWindow(windowId: PluginWindowId, enabled: boolean): Promise<{ followMainWindow: { enabled: boolean; offset?: { x: number; y: number } } }>;
+    send(windowId: PluginWindowId, name: string, data?: JsonValue): Promise<{ sent: boolean }>;
     onRpc(handler: (windowId: PluginWindowId, name: string, data: JsonValue) => JsonValue | void | Promise<JsonValue | void>): void;
   };
   readonly fs: {
-    readFile(path: string): Promise<{ base64: string }>;
+    /** Approved manifest scope templates mapped to their expanded host paths. */
+    readonly scopes: Readonly<Record<string, string>>;
+    readFile(path: string, options?: { offset?: number; length?: number }): Promise<{ base64: string; size: number; eof: boolean }>;
     readdir(path: string): Promise<{ name: string; kind: "file" | "directory" | "other" }[]>;
     stat(path: string): Promise<{ kind: "file" | "directory" | "other"; size: number; modifiedAt: number }>;
     sqlite(path: string, sql: string, params?: (number | string | null)[]): Promise<Record<string, JsonValue>[]>;
@@ -147,6 +180,7 @@ export interface PluginContext {
     focus(): Promise<null>;
     select(target: { childId: string }): Promise<null>;
     fill(text: string): Promise<null>;
+    importSession(payload: ImportSessionPayload): Promise<ImportSessionResult>;
   };
   readonly services: {
     provide(name: string, handler: (payload: JsonValue, caller: string) => JsonValue | void | Promise<JsonValue | void>): void;

@@ -16,6 +16,8 @@ import { Sidebar, type SidebarTabs } from "../Sidebar";
 import { Toast } from "../Toast";
 import { isMobile } from "../viewport";
 import { WorkspaceDialog } from "../WorkspaceDialog";
+import { PluginsPanel } from "../../desktop/settings/PluginsPanel";
+import { pluginText } from "../../desktop/plugins-i18n";
 import { TabDraftContext } from "./draft";
 import { TabBar, tabInsertIndex } from "./TabBar";
 import { ConversationView, INITIAL_VIEW_UI, type ViewUi } from "./ConversationView";
@@ -70,6 +72,9 @@ export function TabsApp({ connect, host, autoCompact, profileUrl, settingsApi }:
     // reuses a known tab (or the notification's open-session path); fill only edits the selected tab's draft, never sends.
     if (typeof plugins?.onSessionCommand === "function") {
       offs.push(plugins.onSessionCommand((command) => runtime.sessionCommand(command)));
+    }
+    if (typeof plugins?.onSessionsChanged === "function") {
+      offs.push(plugins.onSessionsChanged(() => { void runtime.refreshSessions(); }));
     }
     if (plugins) {
       const syncLocale = () => plugins.setLocale(getLocale());
@@ -371,7 +376,12 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
       )}
       {settings && (
         <Suspense fallback={null}>
-          <SettingsPage profileUrl={profileUrl} api={settingsApi} onClose={() => setSettings(false)} />
+          <SettingsPage profileUrl={profileUrl} api={settingsApi} onClose={() => setSettings(false)}
+            pluginPage={desktop?.plugins ? {
+              api: desktop.plugins,
+              text: pluginText[getLocale()],
+              Panel: PluginsPanel,
+            } : undefined} />
         </Suspense>
       )}
       {archive && (archiveApi ? (

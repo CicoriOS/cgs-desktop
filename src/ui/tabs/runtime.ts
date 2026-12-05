@@ -493,6 +493,12 @@ export class AppRuntime {
     void this.#refreshChildren();
   }
 
+  /** An import may have landed after an in-flight sidebar poll began. Fetch again after that poll. */
+  async refreshSessions(): Promise<void> {
+    await this.#sessionsCall?.catch(() => {});
+    if (!this.#disposed) await this.#refreshSessions().catch(() => {});
+  }
+
   /** Whether any tab (this window) already shows this archived/open session. */
   openPaths(): string[] {
     return this.tabs.flatMap((tab) => (tab.sessionPath ? [tab.sessionPath] : []));

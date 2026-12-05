@@ -150,9 +150,10 @@ async function activate(plugin) {
     active.child = child;
     plugin.active = active;
     try {
-      const { id, name, version, permissions, sandbox } = plugin;
+      const { id, name, version, permissions, sandbox, fsReadScopeMap } = plugin;
       const errors = await child.request("configure", { descriptors: [{
         id, name, version, permissions, entry: sandbox.entry, dataDir: "/data", activation: "onStartup",
+        ...(permissions.includes("fs:read") && { fsReadScopeMap }),
         initialEvents: [...plugin.lastEvents],
       }] });
       if (errors.length) throw new Error(errors[0][1]);

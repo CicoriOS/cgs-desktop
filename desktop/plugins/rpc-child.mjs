@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { encodePluginError, PluginError } from "./errors.mjs";
 import { VERSION, readMessages, writeMessage } from "./protocol.mjs";
 
 /** One protocol peer, used by Electron for the broker and by the broker for isolated Bun workers. */
@@ -47,7 +48,8 @@ export function connectPluginChild({ command, args, cwd, env, log, onExit, onCal
       activeCalls += 1;
       Promise.resolve().then(() => onCall(message)).then(
         (value) => send({ type: "return", id: message.id, ok: true, value }),
-        (error) => send({ type: "return", id: message.id, ok: false, error: error?.message ?? String(error) }),
+        (error) => send({ type: "return", id: message.id, ok: false,
+          error: error instanceof PluginError ? encodePluginError(error) : error?.message ?? String(error) }),
       ).finally(() => { activeCalls -= 1; });
     } else if (message.type === "event") {
       onEvent?.(message);

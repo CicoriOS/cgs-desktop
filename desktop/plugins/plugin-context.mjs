@@ -1,3 +1,5 @@
+import { encodePluginError, pluginError } from "./errors.mjs";
+
 export const EVENT_PERMISSION = {
   "session:activity": "session:read",
   "session:turn": "session:read",
@@ -74,6 +76,7 @@ export function createPluginContext(plugin, active, { storage, broker, parseSett
       setClickThrough: (windowId, enabled) => invoke("window:overlay", "windows.setClickThrough", windowId, enabled),
       bounds: (windowId) => invoke("window:overlay", "windows.bounds", windowId),
       followMainWindow: (windowId, enabled) => invoke("window:overlay", "windows.followMainWindow", windowId, enabled),
+      send: (windowId, name, data) => invoke("window:overlay", "windows.send", windowId, name, data ?? null),
       onRpc(handler) {
         permitted(plugin, "window:overlay");
         if (typeof handler !== "function") throw new TypeError("Expected a plugin window RPC handler");
@@ -84,9 +87,17 @@ export function createPluginContext(plugin, active, { storage, broker, parseSett
       focus: () => invoke("session:control", "session.focus"),
       select: (target) => invoke("session:control", "session.select", target),
       fill: (text) => invoke("session:control", "session.fill", text),
+      importSession(payload) {
+        const permission = "sessions:import";
+        if (!plugin.permissions.includes(permission)) throw new Error(encodePluginError(pluginError("permission_required", { permission })));
+        return broker("session.import", [payload]);
+      },
     },
     fs: {
-      readFile: (file) => invoke("fs:read", "fs.readFile", file),
+      scopes: Object.freeze(plugin.permissions.includes("fs:read") ? { ...plugin.fsReadScopeMap } : {}),
+      readFile: (file, options) => options === undefined
+        ? invoke("fs:read", "fs.readFile", file)
+        : invoke("fs:read", "fs.readFile", file, options),
       readdir: (dir) => invoke("fs:read", "fs.readdir", dir),
       stat: (file) => invoke("fs:read", "fs.stat", file),
       sqlite: (file, sql, params = []) => invoke("fs:read", "fs.sqlite", file, sql, params),

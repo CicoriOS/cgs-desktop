@@ -30,11 +30,18 @@ function normalizeOutputPermissions(outDir: string) {
 
 export default defineConfig(({ mode }) => {
   const outDir = mode === "connect" ? "dist-connect" : "dist";
+  const desktopPluginAliases = mode === "desktop" ? [] : [
+    { find: "../../desktop/plugins-i18n", replacement: path.resolve(__dirname, "src/desktop/plugin-stub.ts") },
+    { find: "../../desktop/settings/PluginsPanel", replacement: path.resolve(__dirname, "src/desktop/plugin-stub.ts") },
+  ];
   return {
     plugins: [react(), normalizeOutputPermissions(outDir)],
     // The connect wire library is shared with the cgscli daemon: one source, in the sibling checkout (ADR 0036).
     // CI has no sibling directory; it checks cgscli out inside the workspace and names it in CGSCLI_DIR.
-    resolve: { alias: { "@cgs/wire": path.resolve(__dirname, process.env.CGSCLI_DIR ?? "../cgscli", "packages/connect/src/remote/wire/index.ts") } },
+    resolve: { alias: [
+      { find: "@cgs/wire", replacement: path.resolve(__dirname, process.env.CGSCLI_DIR ?? "../cgscli", "packages/connect/src/remote/wire/index.ts") },
+      ...desktopPluginAliases,
+    ] },
     base: mode === "connect" ? "/connect/" : "/",
     root: ".",
     // `vendor/` holds sources of the old ompweb; scanning it for imports only produces errors.

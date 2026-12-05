@@ -1,5 +1,5 @@
 import { ArrowLeft, ChevronLeft, ExternalLink, Puzzle, Search, UserRound } from "lucide-react";
-import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useLayoutEffect, useRef, useState, type ComponentType } from "react";
 import type { SettingsApi } from "../../core/settings";
 import { getLocale, useT } from "../../i18n";
 import { AccountAvatar } from "../../ui/AccountAvatar";
@@ -12,22 +12,32 @@ import { setSmartCompactEnabled, smartCompactEnabled } from "../smart-compact";
 import { SettingRow } from "./controls";
 import { AgentsPanel } from "./AgentsPanel";
 import { DevicePanel } from "./DevicePanel";
-import { pluginText } from "../plugins-i18n";
-import { PluginsPanel } from "./PluginsPanel";
 import { ProvidersPanel } from "./Providers";
 import { SafetyPanel } from "./SafetyPanel";
 import { UsagePanel } from "./UsagePanel";
 import type { Hit, Page, PageId, Row, Section, Value } from "./schema";
 import { defaultValues, GROUPS, PAGES, searchSettings } from "./schema";
+import type { DesktopPlugins } from "../plugins";
+
+export interface SettingsPluginPage {
+  api: DesktopPlugins;
+  text: {
+    title: string;
+    migration: { title: string; description: string; open: string };
+  };
+  Panel: ComponentType<{ api: DesktopPlugins; initialPluginId?: string }>;
+}
 
 /** Full-screen settings with cross-page search. Custom panels use host capabilities; schema-based controls are previews. */
-export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api }: { onClose: () => void; profileUrl?: string; api?: SettingsApi }) {
+export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api, pluginPage }: {
+  onClose: () => void; profileUrl?: string; api?: SettingsApi; pluginPage?: SettingsPluginPage;
+}) {
   const t = useT();
   const actions = useActions();
   const account = useClientState((s) => s.account);
   // The desktop learns the site from the signed-in account; the web build is configured with it at build time.
   const profileUrl = account?.siteUrl && URL.canParse(account.siteUrl) ? new URL("/profile", account.siteUrl).href : configuredProfileUrl;
-  const [pageId, setPageId] = useState<PageId | "desktop-plugins">("general");
+  const [{ id: pageId, pluginId }, setPage] = useState<{ id: PageId | "desktop-plugins"; pluginId?: string }>({ id: "general" });
   const [query, setQuery] = useState("");
   const [values, setValues] = useState(defaultValues);
   const [navOpen, setNavOpen] = useState(isMobile); // on a narrow screen the list and the page take turns
@@ -36,12 +46,12 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api }:
   const searching = query.trim() !== "";
   const page = PAGES.find((p) => p.id === pageId);
   const hits = searching ? searchSettings(query, t) : [];
-  const pluginPage = import.meta.env.MODE === "desktop" && desktop?.plugins
-    ? { id: "desktop-plugins" as const, title: pluginText[getLocale()].title, api: desktop.plugins }
+  const pluginRoute = import.meta.env.MODE === "desktop" && desktop?.plugins && pluginPage
+    ? { id: "desktop-plugins" as const, ...pluginPage }
     : undefined;
-  const pluginHit = searching && pluginPage && query.trim().toLowerCase().split(/\s+/).every((word) => pluginPage.title.toLowerCase().includes(word))
-    ? pluginPage : undefined;
-  const activePlugins = pluginPage?.id === pageId ? pluginPage : undefined;
+  const pluginHit = searching && pluginRoute && query.trim().toLowerCase().split(/\s+/).every((word) => pluginRoute.text.title.toLowerCase().includes(word))
+    ? pluginRoute : undefined;
+  const activePlugins = pluginRoute?.id === pageId ? pluginRoute : undefined;
 
   useLayoutEffect(() => {
     back.current?.focus();
@@ -50,8 +60,8 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api }:
     if (scroll.current) scroll.current.scrollTop = 0;
   }, [pageId, query]);
 
-  const go = (id: typeof pageId) => {
-    setPageId(id);
+  const go = (id: typeof pageId, pluginId?: string) => {
+    setPage(import.meta.env.MODE === "desktop" && pluginId ? { id, pluginId } : { id });
     setQuery("");
     setNavOpen(false);
     if (isMobile()) requestAnimationFrame(() => scroll.current?.focus());
@@ -68,7 +78,20 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api }:
   const renderSection = (section: Section, i: number) => (
     <section key={section.title ?? i} className="set-section">
       {section.title && <h3 className="set-sec">{t(section.title)}</h3>}
-      <div className="set-rows">{section.rows.map(renderRow)}</div>
+      <div className="set-rows">
+        {section.rows.map(renderRow)}
+        {import.meta.env.MODE === "desktop" && pluginRoute && page?.id === "system" && section.title === "set.sec.session" && (
+          <div className="set-row">
+            <div className="set-text-col">
+              <div className="set-label">{pluginRoute.text.migration.title}</div>
+              <div className="set-desc">{pluginRoute.text.migration.description}</div>
+            </div>
+            <button type="button" className="set-btn" onClick={() => go(pluginRoute.id, "session-migration")}>
+              {pluginRoute.text.migration.open}
+            </button>
+          </div>
+        )}
+      </div>
     </section>
   );
 
@@ -129,9 +152,9 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api }:
                   <span>{t(`set.page.${p.id}`)}</span>
                 </button>
               ))}
-              {pluginPage && group === "app" && (
+              {pluginRoute && group === "app" && (
                 <button type="button" className="set-nav-item" aria-current={!searching && activePlugins ? "page" : undefined}
-                  onClick={() => go(pluginPage.id)}><Puzzle className="i" /><span>{pluginPage.title}</span></button>
+                  onClick={() => go(pluginRoute.id)}><Puzzle className="i" /><span>{pluginRoute.text.title}</span></button>
               )}
             </Fragment>
           ))}
@@ -140,13 +163,13 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api }:
       <div id="settings-main">
         <div className="set-scroll" ref={scroll} tabIndex={-1}>
           <div className="set-page">
-            <h2 className="set-title">{searching ? t("set.search") : activePlugins?.title ?? (page && t(`set.page.${page.id}`))}</h2>
+            <h2 className="set-title">{searching ? t("set.search") : activePlugins?.text.title ?? (page && t(`set.page.${page.id}`))}</h2>
             {!searching && page?.keywords && api?.preview && <p className="set-note">{t("set.ui.demoNotice")}</p>}
             {searching ? (
               hits.length === 0 && !pluginHit ? (
                 <div className="muted" role="status">{t("set.noMatch", { query: query.trim() })}</div>
               ) : <>
-                {pluginHit && <section className="set-section"><h3 className="set-sec"><button type="button" onClick={() => go(pluginHit.id)}>{pluginHit.title}</button></h3></section>}
+                {pluginHit && <section className="set-section"><h3 className="set-sec"><button type="button" onClick={() => go(pluginHit.id)}>{pluginHit.text.title}</button></h3></section>}
                 {Array.from(byPage, ([p, list]) => (
                   <section key={p.id} className="set-section">
                     <h3 className="set-sec">
@@ -157,7 +180,7 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api }:
                 ))}
               </>
             ) : activePlugins ? (
-              <PluginsPanel api={activePlugins.api} />
+              <activePlugins.Panel key={pluginId} api={activePlugins.api} initialPluginId={pluginId} />
             ) : page && (
               <>
                 {page.id === "models" && <ProvidersPanel api={api?.providers} />}

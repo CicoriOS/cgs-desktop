@@ -32,10 +32,11 @@ const ID = /^(?!(?:aux|con|nul|prn|com[1-9]|lpt[1-9])$)[a-z][a-z0-9-]{0,63}$/;
 const VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/;
 const ENTRY_PART = /^(?!\.{1,2}$)[a-zA-Z0-9_.-]+$/;
 const PERMISSIONS = new Set(["window:overlay", "ui:style", "session:read", "session:content", "session:control",
-  "fs:read", "account:balance", "network", "agent:tools"]);
+  "sessions:import", "fs:read", "account:balance", "network", "agent:tools"]);
 const PATH_VARIABLES = new Set(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TEMP", "TMP", "TMPDIR",
   "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "SYSTEMROOT", "WINDIR", "PROGRAMFILES",
   "CGS_HOME", "AGENT_DIR", "CLAUDE_CONFIG_DIR"]);
+const WINDOWS_VARIABLES = new Set(["APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "USERPROFILE", "SYSTEMROOT", "WINDIR", "PROGRAMFILES"]);
 
 function checkedList(value, convert) {
   if (!Array.isArray(value) || value.length > 64) throw new Error("Invalid plugin manifest list");
@@ -54,13 +55,18 @@ function expandScope(input) {
     XDG_CONFIG_HOME: path.join(home, ".config"), XDG_DATA_HOME: path.join(home, ".local", "share"),
     XDG_STATE_HOME: path.join(home, ".local", "state"), XDG_CACHE_HOME: path.join(home, ".cache"),
   };
-  const expanded = input.replace(/\$\{([A-Z_]+)\}/g, (_, key) => {
+  let skip = false;
+  const expanded = input.replace(/\$\{([^{}]*)\}/g, (_, key) => {
+    if (process.platform !== "win32" && WINDOWS_VARIABLES.has(key) && !process.env[key]) {
+      skip = true;
+      return "";
+    }
     const value = PATH_VARIABLES.has(key) && (process.env[key] || defaults[key]);
     if (!value || !path.isAbsolute(value)) throw new Error(`Unsupported path variable \${${key}}`);
     return value;
   });
-  if (!path.isAbsolute(expanded) || expanded.includes("${")) throw new Error("Plugin read scope must expand to an absolute path");
-  return path.resolve(expanded);
+  if (expanded.includes("${") || (!skip && !path.isAbsolute(expanded))) throw new Error("Plugin read scope must expand to an absolute path");
+  return skip ? undefined : path.resolve(expanded);
 }
 
 function domain(input) {
@@ -96,7 +102,13 @@ export async function validatePlugin(dir, expectedId, { allowSource = false } = 
     if (!PERMISSIONS.has(permission)) throw new Error("Unknown plugin permission");
     return permission;
   });
-  const fsReadScopes = checkedList(manifest.fsReadScopes ?? [], expandScope);
+  const scopeEntries = [];
+  for (const template of checkedList(manifest.fsReadScopes ?? [], (value) => value)) {
+    const expanded = expandScope(template);
+    if (expanded !== undefined) scopeEntries.push([template, expanded]);
+  }
+  const fsReadScopeMap = Object.fromEntries(scopeEntries);
+  const fsReadScopes = [...new Set(Object.values(fsReadScopeMap))];
   const network = checkedList(manifest.network ?? [], domain);
   if (permissions.includes("fs:read") !== !!fsReadScopes.length || permissions.includes("network") !== !!network.length ||
       permissions.includes("ui:style") !== (mode === "overlay") || (mode === "overlay" && permissions.includes("window:overlay"))) {
@@ -113,7 +125,7 @@ export async function validatePlugin(dir, expectedId, { allowSource = false } = 
     overlay = path.relative(assetsDir, stylesheet).split(path.sep).join("/");
   }
   if (permissions.includes("window:overlay") && !assetsDir) throw new Error("Plugin windows require assetsDir");
-  return { root, id, name, version, activation, mode, entry, permissions, fsReadScopes, network, assetsDir, overlay };
+  return { root, id, name, version, activation, mode, entry, permissions, fsReadScopes, fsReadScopeMap, network, assetsDir, overlay };
 }
 
 /** Scan only a known app-managed catalog; entries and package roots never follow symlinks. */

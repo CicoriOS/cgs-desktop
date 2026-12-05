@@ -60,6 +60,11 @@ contextBridge.exposeInMainWorld("cgsDesktop", {
           ipcRenderer.on("cgs:desktop-plugins:session-command", forward);
           return () => ipcRenderer.removeListener("cgs:desktop-plugins:session-command", forward);
         },
+        onSessionsChanged: (listener) => {
+          const forward = () => listener();
+          ipcRenderer.on("cgs:desktop-plugins:sessions-changed", forward);
+          return () => { ipcRenderer.removeListener("cgs:desktop-plugins:sessions-changed", forward); };
+        },
         onSettings: (listener) => {
           const forward = (_event, id, schema) => listener(id, schema);
           ipcRenderer.on("cgs:desktop-plugins:settings", forward);

@@ -3,7 +3,9 @@ import { constants as FILE } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runProcess } from "../run-process.mjs";
+import { pluginError } from "./errors.mjs";
 import { inside } from "./files.mjs";
+import { importSession } from "./session-import.mjs";
 
 const LIMIT = 4 * 1024 * 1024;
 
@@ -19,17 +21,35 @@ async function scopedPath(plugin, input) {
   return resolved;
 }
 
-async function readFile(plugin, input) {
+async function readFile(plugin, input, options) {
   const target = await scopedPath(plugin, input);
+  let offset = 0;
+  let length = LIMIT;
+  if (options !== undefined) {
+    if (!options || typeof options !== "object" || Array.isArray(options) ||
+        Object.keys(options).some((key) => key !== "offset" && key !== "length")) throw pluginError("invalid_payload");
+    ({ offset = 0, length = LIMIT } = options);
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0 || length > LIMIT) {
+      throw pluginError("invalid_payload");
+    }
+  }
   const handle = await fs.open(target, FILE.O_RDONLY | (FILE.O_NOFOLLOW ?? 0) | (FILE.O_NONBLOCK ?? 0));
   try {
     if (process.platform === "linux") await scopedPath(plugin, `/proc/self/fd/${handle.fd}`);
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > LIMIT) throw new Error("Plugin file exceeds read limits");
-    const buffer = Buffer.allocUnsafe(stat.size + 1);
-    const { bytesRead } = await handle.read(buffer, { length: buffer.length });
-    if (bytesRead > stat.size) throw new Error("Plugin file changed while reading");
-    return { base64: buffer.toString("base64", 0, bytesRead) };
+    if (!stat.isFile() || (options === undefined && stat.size > LIMIT)) throw new Error("Plugin file exceeds read limits");
+    const size = stat.size;
+    const bytes = options === undefined ? size + 1 : Math.min(length, Math.max(0, size - offset));
+    if (!bytes) return { base64: "", size, eof: offset >= size };
+    const buffer = Buffer.allocUnsafe(bytes);
+    let read = 0;
+    while (read < bytes) {
+      const { bytesRead } = await handle.read(buffer, read, bytes - read, offset + read);
+      if (!bytesRead) break;
+      read += bytesRead;
+    }
+    if (options === undefined && read > size) throw new Error("Plugin file changed while reading");
+    return { base64: buffer.toString("base64", 0, read), size, eof: read < bytes || offset + read >= size };
   } finally {
     await handle.close();
   }
@@ -53,7 +73,7 @@ async function fetchAllowed(plugin, fetch, value, options = {}) {
   }
   const headers = new Headers();
   for (const [key, value] of Object.entries(options.headers ?? {})) {
-    if (!/^(accept|authorization|content-type)$/i.test(key) || typeof value !== "string" || value.length > 4096) {
+    if (!/^(accept|api-key|authorization|content-type)$/i.test(key) || typeof value !== "string" || value.length > 4096) {
       throw new Error("Plugin HTTP header is not allowed");
     }
     headers.set(key, value);
@@ -80,7 +100,7 @@ async function fetchAllowed(plugin, fetch, value, options = {}) {
 }
 
 /** The only Electron capabilities the Bun broker can ask for. A plugin ID comes from the broker, never the capability payload. */
-export function createPluginCapabilities({ surfaces, requestHost, resolveBun, runtimeDir, fetch, recentWindow }) {
+export function createPluginCapabilities({ surfaces, requestHost, resolveBun, runtimeDir, fetch, recentWindow, onSessionsImported }) {
   return async (plugin, method, args) => {
     if (typeof method !== "string" || !Array.isArray(args) || args.length > 4) throw new Error("Invalid plugin capability request");
     if (method.startsWith("windows.")) {
@@ -89,11 +109,14 @@ export function createPluginCapabilities({ surfaces, requestHost, resolveBun, ru
       const [target, value] = args;
       if (name === "open") return surfaces.call(plugin.id, name, { ...target, url: target?.page });
       if (typeof target !== "string" || !target) throw new Error("Expected a plugin window ID");
-      const payload = name === "resize" ? { width: value?.width, height: value?.height } : name === "followMainWindow" ? { enabled: value } : { value };
+      const payload = name === "resize" ? { width: value?.width, height: value?.height }
+        : name === "followMainWindow" ? { enabled: value }
+        : name === "send" ? { name: value, data: args[2] }
+        : { value };
       return surfaces.call(plugin.id, name, { ...payload, windowId: target });
     }
     switch (method) {
-      case "fs.readFile": return readFile(plugin, args[0]);
+      case "fs.readFile": return readFile(plugin, args[0], args[1]);
       case "fs.readdir": {
         const dir = await fs.opendir(await scopedPath(plugin, args[0]));
         const rows = [];
@@ -147,6 +170,13 @@ export function createPluginCapabilities({ surfaces, requestHost, resolveBun, ru
           level: null,
           currency: validSign && shown[2] ? { "¥": "CNY", "￥": "CNY", "$": "USD", "€": "EUR", "£": "GBP" }[shown[2]] : null,
         };
+      }
+      case "session.import": {
+        const result = await importSession(plugin, args[0]);
+        // A slow/unavailable host must not turn a successful write into a timed-out import.
+        void Promise.resolve().then(() => requestHost("/api/sessions")).catch(() => {});
+        void Promise.resolve().then(onSessionsImported).catch(() => {});
+        return result;
       }
       case "session.focus":
       case "session.select":

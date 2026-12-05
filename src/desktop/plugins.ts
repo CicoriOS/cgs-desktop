@@ -36,6 +36,9 @@ export type PluginErrorCode =
   | "overlay_css_rejected"
   | "overlay_css_read_failed"
   | "permission_required"
+  | "invalid_payload"
+  | "session_import_invalid"
+  | "session_import_failed"
   | "activate_failed"
   | "unknown_error";
 
@@ -92,6 +95,7 @@ export interface DesktopPlugins {
   reportActivity(snapshot: ActivitySnapshot | null): void;
   reportSessionEvent(signal: ActivitySignal): void;
   onSessionCommand(listener: (command: PluginSessionCommand) => void): () => void;
+  onSessionsChanged(listener: () => void): () => void;
   onSettings(listener: (id: string, schema: SettingsSection[]) => void): () => void;
   onChanged(listener: (statuses: DesktopPluginStatus[]) => void): () => void;
 }

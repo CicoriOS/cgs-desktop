@@ -8,6 +8,11 @@ const ERROR_PREFIX = "cgs-plugin-error:";
 export const pluginText = {
   zh: {
     title: "桌面体验插件",
+    migration: {
+      title: "会话迁移",
+      description: "通过桌面插件导入此设备上的历史会话。",
+      open: "打开会话迁移",
+    },
     empty: "没有已安装的插件。",
     back: "返回插件列表",
     builtin: "内置",
@@ -109,12 +114,20 @@ export const pluginText = {
       overlay_css_rejected: "样式表包含不受支持或被禁止的 CSS 规则。",
       overlay_css_read_failed: "无法读取样式插件的 CSS 文件。",
       permission_required: "缺少必需权限：{permission}。",
+      invalid_payload: "插件请求参数无效。",
+      session_import_invalid: "会话数据不符合导入格式或超出大小限制。",
+      session_import_failed: "无法保存导入的会话。",
       activate_failed: "插件启动失败。",
       unknown_error: "发生未知插件错误。",
     } satisfies Record<PluginErrorCode, string>,
   },
   en: {
     title: "Desktop experience plugins",
+    migration: {
+      title: "Session migration",
+      description: "Import conversation history from this device using a desktop plugin.",
+      open: "Open session migration",
+    },
     empty: "No installed plugins.",
     back: "Back to plugins",
     builtin: "Built-in",
@@ -216,6 +229,9 @@ export const pluginText = {
       overlay_css_rejected: "The overlay stylesheet contains unsupported or disallowed CSS.",
       overlay_css_read_failed: "Could not read the overlay CSS file.",
       permission_required: "Missing required permission: {permission}.",
+      invalid_payload: "The plugin request has invalid parameters.",
+      session_import_invalid: "The session data has an invalid format or exceeds the import limits.",
+      session_import_failed: "The imported session could not be saved.",
       activate_failed: "The plugin failed to start.",
       unknown_error: "An unexpected plugin error occurred.",
     } satisfies Record<PluginErrorCode, string>,

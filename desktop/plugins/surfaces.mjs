@@ -15,6 +15,7 @@
 //   resize           { windowId, width, height } -> { x, y, width, height }   // clamped to the window's display
 //   setAlwaysOnTop   { windowId, value: boolean } -> { alwaysOnTop: boolean }
 //   setClickThrough  { windowId, value: boolean } -> { clickThrough: boolean }
+//   send             { windowId, name, data? } -> { sent: boolean }
 //   bounds           { windowId } -> { x, y, width, height }
 //   followMainWindow { windowId, enabled: boolean, offset?: { x?, y? } }
 //                    -> { followMainWindow: { enabled, offset } }
@@ -58,6 +59,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pluginError } from "./errors.mjs";
 
 export const PLUGIN_SCHEME = "cgs-plugin";
 
@@ -65,6 +67,7 @@ export const PLUGIN_CHANNELS = {
   rpc: "cgs:plugin:rpc",
   window: "cgs:plugin:window",
   drag: "cgs:plugin:drag",
+  message: "cgs:plugin:message",
 };
 
 const ID = /^(?!(?:aux|con|nul|prn|com[1-9]|lpt[1-9])$)[a-z][a-z0-9-]{0,63}$/;
@@ -74,6 +77,7 @@ const PERMISSIONS = new Set([
   "session:read",
   "session:content",
   "session:control",
+  "sessions:import",
   "fs:read",
   "account:balance",
   "network",
@@ -421,7 +425,7 @@ function cspFor(descriptor) {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
-    "media-src 'self' blob:",
+    "media-src 'self' data: blob:",
     `connect-src ${network.join(" ")}`,
     "worker-src 'none'",
     "frame-src 'none'",
@@ -513,6 +517,34 @@ function checkRpc(action, payload) {
   }
   if (encoded.length > MAX_RPC_BYTES) throw fail("invalid_payload", "Plugin RPC payload is too large");
   return payload;
+}
+
+function cleanMessage(name, data) {
+  if (typeof name !== "string" || !name.trim() || name.length > MAX_ACTION || /\p{Cc}/u.test(name)) {
+    throw pluginError("invalid_payload");
+  }
+  try {
+    const json = JSON.stringify(data ?? null, (_key, value) => {
+      if (typeof value === "undefined" || typeof value === "symbol" || typeof value === "function" ||
+          (typeof value === "number" && !Number.isFinite(value))) throw pluginError("invalid_payload");
+      return value;
+    });
+    if (Buffer.byteLength(json) <= MAX_RPC_BYTES) return JSON.parse(json);
+  } catch {
+    // Serialization failed (for example, cyclic data).
+  }
+  throw pluginError("invalid_payload");
+}
+
+function interactiveRegions(value) {
+  if (!Array.isArray(value) || value.length > 32) throw pluginError("invalid_payload");
+  return Array.from(value, (rect) => {
+    const { x, y, width, height } = rect ?? {};
+    if (!finite(x) || !finite(y) || !finite(width) || !finite(height) || width <= 0 || height <= 0) {
+      throw pluginError("invalid_payload");
+    }
+    return { x, y, width, height };
+  });
 }
 
 /**
@@ -915,6 +947,8 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
   function cleanupRecord(record) {
     if (record.finalized) return;
     record.finalized = true;
+    clearInterval(record.regionTimer);
+    record.regionTimer = undefined;
     record.drag = undefined;
     if (windows.get(record.windowId) === record) windows.delete(record.windowId);
     if (record.webContentsId !== undefined) byWebContents.delete(record.webContentsId);
@@ -1076,7 +1110,7 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
       /* not every platform exposes a menu */
     }
     pluginWindow.setAlwaysOnTop(alwaysOnTop, "floating");
-    setIgnoreMouse(pluginWindow, clickThrough);
+    syncClickThrough(record);
     pluginWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
     const stay = (event, target) => {
@@ -1093,6 +1127,9 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
     pluginWindow.webContents.on("will-redirect", stay);
     pluginWindow.webContents.on("will-attach-webview", (event) => event.preventDefault());
     pluginWindow.on("closed", () => cleanupRecord(record));
+    if (process.platform === "linux") {
+      for (const event of ["show", "hide", "minimize", "restore"]) pluginWindow.on(event, () => syncClickThrough(record));
+    }
     pluginWindow.on("render-process-gone", () => {
       if (!record.finalized) {
         if (!pluginWindow.isDestroyed()) pluginWindow.destroy();
@@ -1118,13 +1155,47 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
     return { windowId, bounds: pluginWindow.getBounds() };
   }
 
-  function setIgnoreMouse(win, ignore) {
-    if (ignore) {
-      const forward = process.platform === "darwin" || process.platform === "win32" ? { forward: true } : undefined;
-      win.setIgnoreMouseEvents(true, forward);
-    } else {
-      win.setIgnoreMouseEvents(false);
+  function pointerInInteractiveRegion(record) {
+    try {
+      const point = screen.getCursorScreenPoint();
+      const bounds = record.win.getBounds();
+      const x = point.x - bounds.x;
+      const y = point.y - bounds.y;
+      return x >= 0 && x < bounds.width && y >= 0 && y < bounds.height &&
+        record.regions.some((region) => x >= region.x && x - region.x < region.width &&
+          y >= region.y && y - region.y < region.height);
+    } catch {
+      return false;
     }
+  }
+
+  function syncClickThrough(record) {
+    const { win } = record;
+    const alive = !disposed && !record.finalized && !win.isDestroyed();
+    const poll = alive && process.platform === "linux" && record.clickThrough && record.regions?.length &&
+      win.isVisible() && !win.isMinimized();
+    if (poll && !record.regionTimer) {
+      record.regionTimer = setInterval(() => syncClickThrough(record), 80);
+      record.regionTimer.unref();
+    } else if (!poll && record.regionTimer) {
+      clearInterval(record.regionTimer);
+      record.regionTimer = undefined;
+    }
+    if (!alive) return;
+    const ignore = record.clickThrough && !(poll && (record.drag || pointerInInteractiveRegion(record)));
+    if (record.ignoreMouse === ignore) return;
+    record.ignoreMouse = ignore;
+    if (ignore && (process.platform === "darwin" || process.platform === "win32")) {
+      win.setIgnoreMouseEvents(true, { forward: true });
+    } else {
+      win.setIgnoreMouseEvents(ignore);
+    }
+  }
+
+  function setClickThrough(record, value) {
+    record.clickThrough = boolean(value);
+    syncClickThrough(record);
+    return { clickThrough: record.clickThrough };
   }
 
   function resizeWindow(record, width, height) {
@@ -1203,10 +1274,15 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
       }
       case "setClickThrough": {
         const record = windowOf(pluginId, checkWindowId(request.windowId));
-        const value = boolean(request.value);
-        setIgnoreMouse(record.win, value);
-        record.clickThrough = value;
-        return { clickThrough: value };
+        return setClickThrough(record, request.value);
+      }
+      case "send": {
+        const record = windows.get(checkWindowId(request.windowId));
+        const clean = cleanMessage(request.name, request.data);
+        if (!record || record.pluginId !== pluginId || record.finalized || record.win.isDestroyed() ||
+            record.win.webContents.isDestroyed()) return { sent: false };
+        record.win.webContents.send(PLUGIN_CHANNELS.message, request.name, clean);
+        return { sent: true };
       }
       case "bounds": {
         const record = windowOf(pluginId, checkWindowId(request.windowId));
@@ -1240,11 +1316,12 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
         record.alwaysOnTop = value;
         return { alwaysOnTop: value };
       }
-      case "setClickThrough": {
-        const value = boolean(request.value);
-        setIgnoreMouse(record.win, value);
-        record.clickThrough = value;
-        return { clickThrough: value };
+      case "setClickThrough":
+        return setClickThrough(record, request.value);
+      case "setInteractiveRegions": {
+        record.regions = interactiveRegions(request.regions);
+        syncClickThrough(record);
+        return { count: record.regions.length };
       }
       case "bounds":
         return record.win.getBounds();
@@ -1274,6 +1351,7 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
       if (!finite(message.screenX) || !finite(message.screenY)) return;
       const [x, y] = record.win.getPosition();
       record.drag = { offsetX: message.screenX - x, offsetY: message.screenY - y };
+      syncClickThrough(record);
       return;
     }
     if (phase === "move" && record.drag) {
@@ -1284,7 +1362,10 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
       );
       return;
     }
-    if (phase === "end") record.drag = undefined;
+    if (phase === "end") {
+      record.drag = undefined;
+      syncClickThrough(record);
+    }
   };
 
   ipcMain.handle(PLUGIN_CHANNELS.rpc, rpcHandler);

@@ -5,13 +5,13 @@ import { useLocale } from "../../i18n";
 import type { DesktopPlugins, DesktopPluginStatus, PluginReview } from "../plugins";
 import { formatPluginError, pluginText } from "../plugins-i18n";
 
-export function PluginsPanel({ api }: { api: DesktopPlugins }) {
+export function PluginsPanel({ api, initialPluginId }: { api: DesktopPlugins; initialPluginId?: string }) {
   const locale = useLocale();
   const text = pluginText[locale];
   const [list, setList] = useState<DesktopPluginStatus[]>();
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
-  const [selectedId, select] = useState<string>();
+  const [selectedId, select] = useState(initialPluginId);
   const [manager, setManager] = useState(false);
   const selected = list?.find((item) => item.id === selectedId && item.enabled);
   useEffect(() => {
@@ -284,7 +284,8 @@ function PluginControl({ control, busy, act }: { control: SettingsControl } & Co
       onChange={(event) => change(event.target.value)}>
       {control.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
     </select>}
-    {control.kind === "input" && <input className="set-text" aria-label={control.label} disabled={busy} maxLength={2048}
+    {control.kind === "input" && <input className="set-text" type={control.secret ? "password" : "text"}
+      aria-label={control.label} disabled={busy} maxLength={2048}
       key={control.value} defaultValue={control.value} placeholder={control.placeholder}
       onBlur={(event) => { if (event.target.value !== control.value) change(event.target.value); }}
       onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur(); }} />}

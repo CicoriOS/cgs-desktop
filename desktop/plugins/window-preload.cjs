@@ -9,6 +9,7 @@ const CH = {
   rpc: "cgs:plugin:rpc",
   window: "cgs:plugin:window",
   drag: "cgs:plugin:drag",
+  message: "cgs:plugin:message",
 };
 
 const SCHEME = "cgs-plugin";
@@ -81,12 +82,22 @@ contextBridge.exposeInMainWorld("cgsPlugin", {
   assetsUrl,
   /** Ask the plugin's Bun host. Resolves/rejects with the host's JSON reply. */
   rpc: (action, payload) => invoke(CH.rpc, action, payload),
+  /** Listen for host messages addressed to this window without receiving the IPC event object. */
+  onMessage(listener) {
+    if (typeof listener !== "function") throw new TypeError("invalid_payload");
+    const forward = (_event, name, data) => listener(name, data);
+    ipcRenderer.on(CH.message, forward);
+    return () => { ipcRenderer.removeListener(CH.message, forward); };
+  },
   /** Resize this window (clamped to the current display's work area). Resolves to `{ x, y, width, height }`. */
   setSize: (width, height) => invoke(CH.window, { method: "resize", width, height }),
   /** Toggle always-on-top. Resolves to `{ alwaysOnTop }`. */
   setAlwaysOnTop: (value) => invoke(CH.window, { method: "setAlwaysOnTop", value }),
   /** Toggle mouse pass-through (default: on). Resolves to `{ clickThrough }`. */
   setClickThrough: (value) => invoke(CH.window, { method: "setClickThrough", value }),
+  /** Linux-only click-through exceptions. Coordinates are in window-local device-independent pixels. */
+  setInteractiveRegions: (regions) => invoke(CH.window, { method: "setInteractiveRegions", regions }),
+  supportsClickThroughForward: process.platform === "darwin" || process.platform === "win32",
   /** Current screen bounds. Resolves to `{ x, y, width, height }`. */
   bounds: () => invoke(CH.window, { method: "bounds" }),
   /** Pointer-driven drag; see the function comment. Returns false when already dragging or given non-numbers. */
