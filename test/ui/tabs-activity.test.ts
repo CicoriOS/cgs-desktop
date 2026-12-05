@@ -1,0 +1,41 @@
+import { expect, test } from "vitest";
+import type { PluginActivityReporter } from "../../src/desktop/plugin-activity";
+import { fakeHost, fakeTransport } from "../core/fake";
+import { AppRuntime } from "../../src/ui/tabs/runtime";
+
+test("the tab runtime attaches, selects and releases the activity reporter with the active tab", () => {
+  const calls: string[] = [];
+  const activity: PluginActivityReporter = {
+    attach: (tabId) => calls.push(`attach:${tabId}`),
+    select: (tabId) => calls.push(`select:${tabId}`),
+    detach: (tabId) => calls.push(`detach:${tabId}`),
+    notify: () => calls.push("notify"),
+    dispose: () => calls.push("dispose"),
+  };
+  const runtime = new AppRuntime({ connect: () => fakeTransport().transport, host: fakeHost, activity });
+  try {
+    runtime.start();
+    const first = runtime.activeId;
+    expect(first).not.toBe("");
+    expect(calls.slice(0, 2)).toEqual([`attach:${first}`, `select:${first}`]);
+
+    const incognito = runtime.openIncognito();
+    expect(calls.slice(2, 4)).toEqual([`attach:${incognito.id}`, `select:${incognito.id}`]);
+
+    const firstSession = runtime.create({ cwd: "/w", sessionPath: "/s1.jsonl", mode: "session" });
+    const secondSession = runtime.create({ cwd: "/w", sessionPath: "/s2.jsonl", mode: "session" });
+    expect(runtime.activeId).toBe(secondSession.id);
+    runtime.sessionCommand({ kind: "select", target: { sessionPath: "/s1.jsonl" } });
+    expect(runtime.activeId).toBe(firstSession.id);
+    runtime.sessionCommand({ kind: "fill", text: "a draft, not a send" });
+    expect(firstSession.draft.state.text).toBe("a draft, not a send");
+    expect(secondSession.draft.state.text).toBe("");
+    expect(firstSession.client.getState().turns).toEqual([]);
+
+    runtime.closeTab(first);
+    expect(calls).toContain(`detach:${first}`);
+  } finally {
+    runtime.dispose();
+  }
+  expect(calls.at(-1)).toBe("dispose");
+});
