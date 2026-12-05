@@ -361,7 +361,7 @@ test("Bun package: stage, install, upgrade while disabled, re-enable and uninsta
     await assert.rejects(install.prepare({ kind: "bun", source: bad }), /Bun sources|package name|version|invalid/i);
   }
   const runtime = createPluginRuntime({
-    runtimeDir: path.resolve("desktop/plugins"), stateDir: dir, installedDir: root, resolveBun: () => bun,
+    runtimeDir: path.resolve("desktop/plugins"), bundledDir: path.join(dir, "empty-bundled"), stateDir: dir, installedDir: root, resolveBun: () => bun,
   });
   const supported = await Promise.resolve().then(runtime.checkInstall).then(() => true, (error) => {
     if (process.env.CGS_TEST_REQUIRE_PLUGIN_SANDBOX === "1") throw error;
@@ -420,8 +420,9 @@ test("the approved installer activates in an isolated worker or refuses without 
   await fsp.writeFile(path.join(repo, "src", "index.ts"), `
     import { existsSync, readFileSync } from "node:fs";
     import { value } from "./value.ts";
-    export async function activate({ storage }) {
+    export async function activate({ storage, fs }) {
       await storage.set("fixture", { value, outside: existsSync(${JSON.stringify(outside)}), cwd: process.cwd(),
+        scopes: fs.scopes, frozenScopes: Object.isFrozen(fs.scopes),
         hasCapabilities: !/^CapEff:\\s+0+$/m.test(readFileSync("/proc/self/status", "utf8")) });
     }
   `);
@@ -429,7 +430,7 @@ test("the approved installer activates in an isolated worker or refuses without 
   git(repo, ["commit", "-qm", "worker fixture"]);
   const installedDir = path.join(stateDir, "plugins");
   const install = installer(installedDir);
-  const runtime = createPluginRuntime({ runtimeDir: path.resolve("desktop/plugins"), stateDir, installedDir, resolveBun: () => bun });
+  const runtime = createPluginRuntime({ runtimeDir: path.resolve("desktop/plugins"), bundledDir: path.join(stateDir, "empty-bundled"), stateDir, installedDir, resolveBun: () => bun });
   const prepared = await install.prepare({ kind: "git", source: pathToFileURL(repo).href });
   try {
     const isolated = await Promise.resolve().then(runtime.checkInstall).then(() => true, (error) => {
@@ -447,7 +448,10 @@ test("the approved installer activates in an isolated worker or refuses without 
     assert.equal(status?.enabled, true);
     const kv = path.join(stateDir, "plugin-data", "git-fixture", "kv.json");
     assert.deepEqual(JSON.parse(await fsp.readFile(kv, "utf8")), [["fixture", {
-      value: "git-v1", outside: false, cwd: "/bundle", hasCapabilities: false,
+      value: "git-v1", outside: false, cwd: "/bundle", scopes: {
+        "${HOME}/docs": path.join(os.homedir(), "docs"),
+        "${CGS_HOME}/plugin-data": path.join(process.env.CGS_HOME || path.join(os.homedir(), process.env.PI_CONFIG_DIR?.trim() || ".cgs"), "plugin-data"),
+      }, frozenScopes: true, hasCapabilities: false,
     }]]);
     assert.deepEqual(await runtime.uninstall("git-fixture", install.uninstall), []);
     assert.equal(fs.existsSync(kv), true, "uninstall retains plugin data");
@@ -463,7 +467,7 @@ test("declining the main-process permission review publishes neither code nor gr
   const installedDir = path.join(stateDir, "plugins");
   const install = installer(installedDir);
   const runtime = createPluginRuntime({
-    runtimeDir: path.resolve("desktop/plugins"), stateDir, installedDir, resolveBun: () => bun,
+    runtimeDir: path.resolve("desktop/plugins"), bundledDir: path.join(stateDir, "empty-bundled"), stateDir, installedDir, resolveBun: () => bun,
   });
   const supported = await Promise.resolve().then(runtime.checkInstall).then(() => true, () => false);
   if (!supported) return; // the worker lifecycle test separately exercises the refusal path
@@ -507,7 +511,7 @@ test("capability broker rejects missing approval and symlink escapes and strips 
     fetch: async () => new Response("fixture", { status: 202, headers: { "content-type": "text/plain" } }),
   });
   const read = { permissions: ["fs:read"], fsReadScopes: [scope] };
-  assert.deepEqual(await cap(read, "fs.readFile", [file]), { base64: Buffer.from("allowed").toString("base64") });
+  assert.deepEqual(await cap(read, "fs.readFile", [file]), { base64: Buffer.from("allowed").toString("base64"), size: 7, eof: true });
   for (const method of ["fs.readFile", "fs.stat"]) {
     await assert.rejects(cap(read, method, [link]), /scope exceeded/i);
     await assert.rejects(cap({ ...read, permissions: [] }, method, [file]), /permission required/i);

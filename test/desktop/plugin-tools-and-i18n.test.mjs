@@ -327,9 +327,9 @@ describe("startDesktopPlugins native confirmation dialogs follow app locale", ()
       session: fakeSession,
       screen: { on: () => {}, removeListener: () => {}, getAllDisplays: () => [], getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }) },
       runtimeDir: path.resolve("desktop/plugins"),
+      bundledDir: path.join(stateDir, "empty-bundled"),
       stateDir,
       resolveBun: () => bun,
-      requestHost: async () => ({ status: 404 }),
       fetch: async () => new Response(null, { status: 404 }),
       pageUrl,
     });

@@ -1,4 +1,5 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import type { Workspace } from "../../src/core/types";
 import type { PluginActivityReporter } from "../../src/desktop/plugin-activity";
 import { fakeHost, fakeTransport } from "../core/fake";
 import { AppRuntime } from "../../src/ui/tabs/runtime";
@@ -38,4 +39,21 @@ test("the tab runtime attaches, selects and releases the activity reporter with 
     runtime.dispose();
   }
   expect(calls.at(-1)).toBe("dispose");
+});
+
+test("an import notification refreshes the sidebar even while the previous poll is in flight", async () => {
+  const stale = Promise.withResolvers<Workspace[]>();
+  const imported = [{ cwd: "/w", sessions: [{ id: "imported", path: "/s1.jsonl", title: "Imported", updatedAt: 1 }] }];
+  const sessions = vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValue(imported);
+  const runtime = new AppRuntime({ connect: () => fakeTransport().transport, host: { ...fakeHost, sessions } });
+  try {
+    expect(sessions).toHaveBeenCalledTimes(1);
+    const refreshed = runtime.refreshSessions();
+    stale.resolve([]);
+    await refreshed;
+    expect(sessions).toHaveBeenCalledTimes(2);
+    expect(runtime.workspaces).toEqual(imported);
+  } finally {
+    runtime.dispose();
+  }
 });

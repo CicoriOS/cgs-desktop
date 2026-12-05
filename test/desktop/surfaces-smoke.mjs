@@ -193,11 +193,19 @@ async function run() {
   assert.equal(rpcCalls.at(-1).pluginId, "normal");
   assert.match(await evaluate(plugin, `window.cgsPlugin.rpc("fail").then(() => "resolved", (error) => error.message)`), /host_rejected/);
 
+  await evaluate(plugin, `void (window.unsubscribe = window.cgsPlugin.onMessage((...args) => { window.push = args; }))`);
+  assert.deepEqual(await surfaces.call("normal", "send", { windowId: opened.windowId, name: "update", data: { text: "欢迎" } }), { sent: true });
+  assert.deepEqual(await until(() => evaluate(plugin, "window.push"), "plugin push"),
+    ["update", { text: "欢迎" }]);
+  await evaluate(plugin, `window.unsubscribe()`);
+
   const resized = await evaluate(plugin, `window.cgsPlugin.setSize(123, 234)`);
   assert.equal(resized.width, 123);
   assert.equal(resized.height, 234);
   await evaluate(plugin, `window.cgsPlugin.setAlwaysOnTop(true)`);
   await evaluate(plugin, `window.cgsPlugin.setClickThrough(false)`);
+  assert.deepEqual(await evaluate(plugin, `window.cgsPlugin.setInteractiveRegions([{ x: 5, y: 5, width: 20, height: 20 }])`), { count: 1 });
+  assert.deepEqual(await evaluate(plugin, `window.cgsPlugin.setInteractiveRegions([])`), { count: 0 });
   assert.equal(typeof (await evaluate(plugin, `window.cgsPlugin.bounds()`)).x, "number");
   assert.equal(await evaluate(plugin, `(() => { const ok = window.cgsPlugin.startDrag(10, 10); window.dispatchEvent(new PointerEvent("pointerup")); return ok; })()`), true);
 
