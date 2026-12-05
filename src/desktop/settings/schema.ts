@@ -67,7 +67,6 @@ export const PAGES: Page[] = [
           toggle("set.row.openUrl", false),
           select("set.row.activeRun", "set.opt.queue", ["set.opt.queue", "set.opt.steer", "set.opt.ask"]),
           toggle("set.row.wordCompletion", true),
-          { id: "set.row.dockAutoClose", control: { kind: "dockAutoClose" } },
         ],
       },
       { title: "set.sec.toolCalls", rows: [toggle("set.row.keepCollapsed", true), toggle("set.row.expandThinking", false), toggle("set.row.hideActivity", false)] },
@@ -171,7 +170,12 @@ export const PAGES: Page[] = [
     sections: [
       {
         title: "set.sec.policy",
-        rows: [number("set.row.maxParallel", 4, 1, 16), select("set.row.agentToolPolicy", "set.opt.inherit", ["set.opt.inherit", "set.opt.readOnly", "set.opt.full"]), toggle("set.row.subagentAsk", true)],
+        rows: [
+          { id: "set.row.dockAutoClose", control: { kind: "dockAutoClose" } },
+          number("set.row.maxParallel", 4, 1, 16),
+          select("set.row.agentToolPolicy", "set.opt.inherit", ["set.opt.inherit", "set.opt.readOnly", "set.opt.full"]),
+          toggle("set.row.subagentAsk", true),
+        ],
       },
     ],
   },

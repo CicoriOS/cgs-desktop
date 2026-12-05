@@ -25,6 +25,7 @@ describe("settings search", () => {
   it("directs panel-specific queries to the new pages and no longer offers the old pages", () => {
     expect(searchSettings("统计范围", chinese).map((h) => [h.page.group, h.page.id])).toEqual([["app", "usage"]]);
     expect(searchSettings("网络搜索方式", chinese).map((h) => h.page.id)).toEqual(["agents"]);
+    expect(searchSettings("自动关闭 子智能体", chinese).map((h) => [h.page.id, h.row?.id])).toEqual([["agents", "set.row.dockAutoClose"]]);
     expect(searchSettings("退出登录", chinese).map((h) => h.page.id)).toEqual(["hosts"]);
     expect(searchSettings("审批模式", chinese).map((h) => h.page.id)).toEqual(["safety"]);
     expect(searchSettings("Safeguard", english).map((h) => h.page.id)).toEqual(["safety"]);

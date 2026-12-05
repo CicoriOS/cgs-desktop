@@ -96,7 +96,7 @@ function ThemeControl({ label }: { label: string }) {
     value={`set.opt.${theme}`} onChange={(next) => setTheme(THEMES[next])} />;
 }
 
-/** The same preference as the dock menu (ADR 0070): on by default, stored by `Dock`. */
+/** Live preference stored by `Dock` (ADR 0070): on by default, configured under Subagents settings. */
 function DockAutoCloseControl({ label }: { label: string }) {
   const autoClose = useDockAutoClose();
   return (

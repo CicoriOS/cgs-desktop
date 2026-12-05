@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Bot, ChevronRight, ListTodo, Settings2 } from "lucide-react";
+import { Bot, ChevronRight, ListTodo } from "lucide-react";
 import { isFinished } from "../core/subagents";
 import { summarizeTodos } from "../core/todos";
 import type { RingState, SubagentInfo, SubagentStatus } from "../core/types";
@@ -122,27 +122,7 @@ export function dockNewSubagent(ui: DockUiState, started: boolean): DockUiState 
   return started ? showDockCard(ui, "subagents") : ui;
 }
 
-// ------------------------------------------------------------------ cards
-function DockMenu() {
-  const t = useT();
-  const autoClose = useDockAutoClose();
-  return (
-    <details className="dock-menu">
-      <summary className="dock-btn" data-dock="menu" title={t("dock.settings")} aria-label={t("dock.settings")}>
-        <Settings2 className="i" aria-hidden="true" />
-      </summary>
-      <div className="dock-menu-pop">
-        <label className="dock-menu-row">
-          <input type="checkbox" checked={autoClose} onChange={(e) => setDockAutoClose(e.currentTarget.checked)} />
-          <span>{t("dock.autoClose")}</span>
-        </label>
-        <small>{t("dock.autoCloseHint")}</small>
-      </div>
-    </details>
-  );
-}
-
-function CardActions({ card, collapsed, onToggle, onClose, menu }: { card: DockCard; collapsed: boolean; onToggle: () => void; onClose: () => void; menu: boolean }) {
+function CardActions({ card, collapsed, onToggle, onClose }: { card: DockCard; collapsed: boolean; onToggle: () => void; onClose: () => void }) {
   const t = useT();
   const label = t(collapsed ? "dock.expand" : "dock.collapse");
   return (
@@ -153,12 +133,11 @@ function CardActions({ card, collapsed, onToggle, onClose, menu }: { card: DockC
       <button type="button" className="dock-btn" data-dock={`close-${card}`} title={t("dock.close")} aria-label={t("dock.close")} onClick={onClose}>
         <CloseIcon />
       </button>
-      {menu && <DockMenu />}
     </span>
   );
 }
 
-function TodoCard({ ui, onToggle, onClose, menu }: { ui: DockCardUi; onToggle: () => void; onClose: () => void; menu: boolean }) {
+function TodoCard({ ui, onToggle, onClose }: { ui: DockCardUi; onToggle: () => void; onClose: () => void }) {
   const t = useT();
   const phases = useClientState((s) => s.todos);
   const { done, total, current } = summarizeTodos(phases);
@@ -170,7 +149,7 @@ function TodoCard({ ui, onToggle, onClose, menu }: { ui: DockCardUi; onToggle: (
         <span className="dock-title">{t("dock.todo")}</span>
         <span className="dock-count">{t("dock.todoCount", { done, total })}</span>
         {current && <span className="dock-sum" title={current}>{current.split("\n", 1)[0]}</span>}
-        <CardActions card="todo" collapsed={ui.collapsed} onToggle={onToggle} onClose={onClose} menu={menu} />
+        <CardActions card="todo" collapsed={ui.collapsed} onToggle={onToggle} onClose={onClose} />
       </div>
       {!ui.collapsed && (
         <div className="dock-body">
@@ -198,7 +177,7 @@ function SubagentRow({ info, onOpen }: { info: SubagentInfo; onOpen: (id: string
   );
 }
 
-function SubagentCard({ ui, onOpen, onToggle, onClose, menu }: { ui: DockCardUi; onOpen: (id: string) => void; onToggle: () => void; onClose: () => void; menu: boolean }) {
+function SubagentCard({ ui, onOpen, onToggle, onClose }: { ui: DockCardUi; onOpen: (id: string) => void; onToggle: () => void; onClose: () => void }) {
   const t = useT();
   const subagents = useClientState((s) => s.subagents);
   if (!subagents.length) return null;
@@ -210,7 +189,7 @@ function SubagentCard({ ui, onOpen, onToggle, onClose, menu }: { ui: DockCardUi;
         <Bot className="i dock-icon" aria-hidden="true" />
         <span className="dock-title">{t("dock.subagents")}</span>
         <span className="dock-count">{live.length ? t("dock.running", { n: live.length }) : t("dock.finished", { n: finished.length })}</span>
-        <CardActions card="subagents" collapsed={ui.collapsed} onToggle={onToggle} onClose={onClose} menu={menu} />
+        <CardActions card="subagents" collapsed={ui.collapsed} onToggle={onToggle} onClose={onClose} />
       </div>
       {!ui.collapsed && (
         <div className="dock-body sub-list">
@@ -329,15 +308,13 @@ export function Dock({ onOpenSubagent }: { onOpenSubagent: (id: string) => void 
               <b>{subagents.length}</b>
             </button>
           )}
-          {!todoVisible && !subagentsVisible && <DockMenu />}
         </div>
       )}
-      {todoVisible && <TodoCard ui={ui.todo} menu onToggle={() => update((current) => toggleDockCard(current, "todo"))} onClose={() => update((current) => hideDockCard(current, "todo", "manual"))} />}
+      {todoVisible && <TodoCard ui={ui.todo} onToggle={() => update((current) => toggleDockCard(current, "todo"))} onClose={() => update((current) => hideDockCard(current, "todo", "manual"))} />}
       {subagentsVisible && (
         <SubagentCard
           ui={ui.subagents}
           onOpen={onOpenSubagent}
-          menu={!todoVisible}
           onToggle={() => update((current) => toggleDockCard(current, "subagents"))}
           onClose={() => update((current) => hideDockCard(current, "subagents", "manual"))}
         />

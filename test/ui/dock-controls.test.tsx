@@ -5,6 +5,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { initialState } from "../../src/core/reducer";
 import type { Actions, Client, ClientState, SubagentInfo, TodoPhase } from "../../src/core/types";
 import { ClientProvider } from "../../src/ui/client-context";
+import { PAGES } from "../../src/desktop/settings/schema";
 import { DOCK_AUTO_CLOSE_KEY, Dock, setDockAutoClose } from "../../src/ui/Dock";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -143,24 +144,30 @@ test("dock visibility is kept per conversation, not shared between them", async 
   expect(document.querySelector('[data-dock="restore-todo"]')).not.toBeNull();
 });
 
-test("auto-close is on by default and the switch stores the choice", async () => {
+test("auto-close lives under Subagents settings, not in a dock popover, and controls round-end close", async () => {
   const values = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => values.set(key, value),
     removeItem: (key: string) => values.delete(key),
   });
-  const state = clientState({ todos: PHASES });
+  const agentsPage = PAGES.find((p) => p.id === "agents");
+  expect(agentsPage?.sections.some((s) => s.rows.some((r) => r.id === "set.row.dockAutoClose"))).toBe(true);
+  const generalPage = PAGES.find((p) => p.id === "general");
+  expect(generalPage?.sections.some((s) => s.rows.some((r) => r.id === "set.row.dockAutoClose"))).toBe(false);
+
+  const state = clientState({ todos: COMPLETE, subagents: FINISHED, run: { state: "work", streaming: true } });
   const { document, render } = mount(state);
   await render();
-  const checkbox = document.querySelector(".dock-menu input[type=checkbox]") as HTMLInputElement | null;
-  expect(checkbox?.checked).toBe(true);
+  expect(document.querySelector(".dock-menu")).toBeNull();
 
   await act(async () => setDockAutoClose(false));
   expect(values.get(DOCK_AUTO_CLOSE_KEY)).toBe("0");
-  expect((document.querySelector(".dock-menu input[type=checkbox]") as HTMLInputElement | null)?.checked).toBe(false);
+  state.run = { state: "idle", streaming: false };
+  await render();
+  expect(document.querySelector(".dock-card.todo")).not.toBeNull();
+  expect(document.querySelector(".dock-card.subs")).not.toBeNull();
 
   await act(async () => setDockAutoClose(true));
   expect(values.get(DOCK_AUTO_CLOSE_KEY)).toBe("1");
-  expect((document.querySelector(".dock-menu input[type=checkbox]") as HTMLInputElement | null)?.checked).toBe(true);
 });

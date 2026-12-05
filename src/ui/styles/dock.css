@@ -47,13 +47,6 @@
 .dock-btn .i { width: 15px; height: 15px; }
 .dock-chev { transition: transform .15s; }
 .dock-btn[aria-expanded="true"] .dock-chev { transform: rotate(90deg); }
-.dock-menu { position: relative; }
-.dock-menu > summary { list-style: none; cursor: pointer; }
-.dock-menu > summary::-webkit-details-marker { display: none; }
-.dock-menu-pop { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; width: min(290px, 72vw); padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 8px 24px rgba(0, 0, 0, .16); }
-.dock-menu-row { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; font-size: 13px; }
-.dock-menu-row input { margin: 3px 0 0; accent-color: var(--accent); }
-.dock-menu-pop small { display: block; margin: 5px 0 0 22px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .dock-body { max-height: min(30dvh, 260px); overflow-y: auto; padding: 0 8px 8px; }
 .dock-card:only-child .dock-body { max-height: min(38dvh, 320px); }
 /* When both lists are visible, leave room for both headings inside the dock's 56dvh cap. */
@@ -64,7 +57,6 @@
 .dock-badge:hover { background: var(--hover); color: var(--text); }
 .dock-badge .i { width: 14px; height: 14px; }
 .dock-badge b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
-.dock-badges .dock-menu { margin-inline-start: auto; }
 .sub-list { display: grid; gap: 5px; }
 .sub-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; min-height: 50px; padding: 7px 11px; text-align: start; border: 1px solid var(--line); border-radius: 8px; background: var(--surface2); }
 .sub-row:hover { background: var(--hover); }
