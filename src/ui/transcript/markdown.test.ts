@@ -25,8 +25,9 @@ test("a mermaid fence becomes its own block once closed; a streaming one stays c
   expect(markdownBlocks("```mermaid\nflowchart LR").map((b) => b.kind)).toEqual(["html"]);
 });
 
-test("links only allow http(s)", () => {
+test("links only allow http(s) and file", () => {
   expect(html("[x](javascript:alert(1)) [y](https://a.b/c)")).toBe('<p>[x](javascript:alert(1)) <a href="https://a.b/c" target="_blank" rel="noreferrer noopener">y</a></p>');
+  expect(html("见 [host.ts](file:///mnt/a/host.ts#L17)。")).toBe('<p>见 <a href="file:///mnt/a/host.ts#L17" target="_blank" rel="noreferrer noopener">host.ts</a>。</p>');
 });
 
 test("svg fences gain the preview hook only where the desktop preview exists", () => {

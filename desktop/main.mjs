@@ -322,16 +322,31 @@ function createWindow({ full = false, tabWindow = false, initialPayload } = {}) 
       }
     }).catch(() => {});
   });
-  // Links leave the app: the window only ever shows the client.
+  // Links leave the app: the window only ever shows the client. A `file:` link (the agent cites local paths) opens with
+  // the system's default handler for that file.
+  const openLink = (target) => {
+    if (/^https?:/i.test(target)) void shell.openExternal(target);
+    else if (/^file:/i.test(target)) {
+      let file;
+      try {
+        file = fileURLToPath(target);
+      } catch {
+        return; // A malformed or non-local file URL has nothing to open.
+      }
+      void shell.openPath(file).then((error) => {
+        if (error) console.warn(`[desktop] cannot open ${file}: ${error}`);
+      });
+    }
+  };
   const origin = new URL(url).origin;
   win.webContents.setWindowOpenHandler(({ url: target }) => {
-    if (/^https?:/.test(target)) void shell.openExternal(target);
+    openLink(target);
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, target) => {
     if (new URL(target).origin !== origin) {
       event.preventDefault();
-      if (/^https?:/.test(target)) void shell.openExternal(target);
+      openLink(target);
     }
   });
   // The demo has no startup to wait for.

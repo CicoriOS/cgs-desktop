@@ -19,7 +19,7 @@ const QUOTE = /^ {0,3}>[ \t]?/;
 const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const REF_DEF = /^\s{0,3}\[([^\]\n]+)\]:\s*(?:<(https?:\/\/[^\s<>]+)>|(https?:\/\/\S+))(?:\s+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^)\n]*)\)))?\s*$/;
-const SAFE_URL = /^https?:\/\//i;
+const SAFE_URL = /^(?:https?|file):\/\//i;
 // Bare GFM autolinks stop before whitespace, quotes, angle brackets and CJK/fullwidth punctuation.
 const BARE_URL = /(?<![A-Za-z0-9_])https?:\/\/[^\u0000\s<>"'\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\u2018-\u201f]+/g;
 const INLINE_MARKER = /\\[\\*_`$~]|\\\(|\$/;
