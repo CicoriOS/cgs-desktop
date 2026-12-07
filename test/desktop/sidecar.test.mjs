@@ -117,6 +117,23 @@ test("without a command the reason is exposed instead of a restart loop", async 
   await expect(sidecar.call("state")).rejects.toThrow("link_not_ready");
 });
 
+test.each([false, true])("forwards the native takeover decision %s to the requesting child", async (accepted) => {
+  const called = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  const decision = Promise.withResolvers();
+  const sidecar = fixtureSidecar("takeover", {
+    confirmTakeover: (daemon) => {
+      called.resolve(daemon);
+      return answer.promise;
+    },
+  });
+  sidecar.on("event", (name, data) => { if (name === "decision") decision.resolve(data); });
+  sidecar.start();
+  await expect(called.promise).resolves.toEqual({ pid: 42, build: "fake-older", startedAt: 1000 });
+  answer.resolve(accepted);
+  await expect(decision.promise).resolves.toEqual({ id: "first", accepted });
+});
+
 test("platform: CGS_SIDECAR overrides the command; broken JSON is reported", () => {
   expect(resolveSidecarCommand({ env: { CGS_SIDECAR: '["/bin/echo","a","b"]' } })).toMatchObject({ command: "/bin/echo", args: ["a", "b"], source: "env" });
   expect(resolveSidecarCommand({ env: { CGS_SIDECAR: "not json" } }).error).toBe("cgs_sidecar_invalid");

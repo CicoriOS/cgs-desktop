@@ -39,8 +39,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-      - if: runner.os == 'Linux'
-        run: sudo apt-get install -y --no-install-recommends squashfs-tools
       # The web client shares the connect wire library with cgscli (ADR 0036); the build resolves it from this checkout.
       - uses: actions/checkout@v4
         with:

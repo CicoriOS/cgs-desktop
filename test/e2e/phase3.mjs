@@ -297,7 +297,7 @@ app.whenReady().then(async () => {
       await waitPage(`document.querySelector('#send') && !document.querySelector('#send').disabled`, 10000, "send enabled");
       await click("#send");
       await waitFor(async () => (await bodyText()).includes("FAKE-REPLY-ONE"), 30000, "first reply");
-      await waitFor(async () => !(await page(`document.querySelector('[data-s="work"]') !== null`)), 20000, "first turn done");
+      await waitPage(`document.querySelector('.tab-view[data-active] #composer .ring[data-s="done"]') && document.querySelector('.tab-view[data-active] #send[data-mode="send"]')`, 20000, "first turn settled");
       await waitFor(() => listSessionFiles().length === 1, 15000, "first session file written");
       sessionPath = listSessionFiles()[0];
 
@@ -338,7 +338,7 @@ app.whenReady().then(async () => {
       await waitPage(`document.querySelector('.tab-view[data-active="true"] #send:not(:disabled)') !== null`, 10000, "incognito send enabled");
       await click(`.tab-view[data-active="true"] #send`);
       await waitFor(async () => (await page(`document.querySelector('.tab-view[data-active="true"]')?.innerText ?? ''`)).includes("FAKE-REPLY-ONE"), 30000, "incognito reply");
-      await waitFor(async () => !(await page(`document.querySelector('[data-s="work"]') !== null`)), 20000, "incognito idle");
+      await waitPage(`document.querySelector('.tab-view[data-active] #composer .ring[data-s="done"]') && document.querySelector('.tab-view[data-active] #send[data-mode="send"]')`, 20000, "incognito turn settled");
       assert(listSessionFiles().length === filesBefore, "incognito wrote a session file");
       const chromeLayout = await page(`(() => {
         const topbars = document.querySelectorAll('#topbar');

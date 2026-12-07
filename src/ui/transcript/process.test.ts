@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import type { ToolCall, Turn } from "../../core/types";
+import { getLocale, setLocale } from "../../i18n";
 import { callNames, viewTurn } from "./process";
 
 const call = (id: string, name: string): ToolCall => ({ id, name, args: {}, status: "ok" });
@@ -27,5 +28,13 @@ test("thinking and tool calls are process, the tool-free text is the reply", () 
   expect((v.steps[2] as { calls: ToolCall[] }).calls.map((c) => c.id)).toEqual(["a", "b", "c"]);
   expect(v.replies).toEqual([{ id: "m3", text: "完成", stopReason: undefined }]);
   expect(v.callCount).toBe(3);
-  expect(callNames(tools.a ? [tools.a, tools.b, tools.c] : [])).toBe("read ×2、bash");
+  const prev = getLocale();
+  setLocale("zh");
+  try {
+    expect(callNames(tools.a ? [tools.a, tools.b, tools.c] : [])).toBe("read ×2、bash");
+    setLocale("en");
+    expect(callNames(tools.a ? [tools.a, tools.b, tools.c] : [])).toBe("read ×2, bash");
+  } finally {
+    setLocale(prev);
+  }
 });

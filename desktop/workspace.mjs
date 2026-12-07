@@ -8,6 +8,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { toolchainEnv } from "./toolchain/manifest.mjs";
+import { safeSend, trackWebContents } from "./safe-send.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -627,9 +628,11 @@ function stopSenderWatches(sender) {
 function cleanupOnUnload(sender) {
   if (watchedSenders.has(sender)) return;
   watchedSenders.add(sender);
+  trackWebContents(sender);
   const drop = () => stopSenderWatches(sender);
   sender.on("destroyed", drop);
   sender.on("did-start-loading", drop);
+  sender.on("render-process-gone", drop);
 }
 
 /**
@@ -654,12 +657,7 @@ export function registerWorkspaceIpc(ipcMain) {
     try {
       stopWatch(key);
       const stop = watchWorkspace(cwd, () => {
-        if (sender.isDestroyed()) return stopWatch(key);
-        try {
-          sender.send("workspace:changed", id);
-        } catch {
-          stopWatch(key);
-        }
+        if (!safeSend(sender, "workspace:changed", id)) stopWatch(key);
       });
       watched.set(key, { stop, sender });
       cleanupOnUnload(sender);

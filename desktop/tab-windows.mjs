@@ -5,6 +5,7 @@
 // A merge has two phases so the destination attaches only after the source let go: `drop` reserves a token, the source
 // removes its tab (closing that stream), then `commit` delivers the payload to the destination. That keeps ADR 0047's
 // single controller from showing a red ControlLock during normal window-to-window moves.
+import { canSend, safeSend, trackWebContents } from "./safe-send.mjs";
 export const TAB_CHANNELS = {
   initial: "cgs:tabs:initial",
   report: "cgs:tabs:report",
@@ -68,6 +69,8 @@ export function sanitizeTabPayload(value) {
   const refs = Array.isArray(draft?.refs)
     ? draft.refs.slice(0, MAX_REFS).map((ref) => cleanString(ref, MAX_PATH)).filter((ref) => typeof ref === "string")
     : [];
+  // Pasted blocks must cross unchanged, including whitespace and content longer than MAX_TEXT.
+  const pastes = Array.isArray(draft?.pastes) ? draft.pastes.filter((paste) => typeof paste === "string" && paste.length > 0) : [];
   const scrollTop = Number.isFinite(value.scrollTop) && value.scrollTop >= 0 ? Math.min(Number(value.scrollTop), 50_000_000) : undefined;
   return {
     tabId,
@@ -75,10 +78,11 @@ export function sanitizeTabPayload(value) {
     ...(sessionPath ? { sessionPath } : {}),
     ...(incognito ? { incognito: true } : {}),
     ...(draft
-      ? { draft: { text: cleanString(draft.text, MAX_TEXT) ?? "", images, refs } }
+      ? { draft: { text: cleanString(draft.text, MAX_TEXT) ?? "", images, refs, pastes } }
       : {}),
     ...(scrollTop !== undefined ? { scrollTop } : {}),
     ...(typeof value.right === "boolean" ? { right: value.right } : {}),
+    ...(typeof value.autoFollow === "boolean" ? { autoFollow: value.autoFollow } : {}),
   };
 }
 
@@ -121,12 +125,13 @@ export function createTabWindows({ ipcMain, screen, createWindow }) {
   const previewTarget = new Map();
   let seq = 0;
 
-  const entryOf = (webContents) => (webContents && !webContents.isDestroyed() ? windows.get(webContents.id) : undefined);
-  const isAlive = (entry) => Boolean(entry && entry.win && !entry.win.isDestroyed());
+  const entryOf = (webContents) => (canSend(webContents) ? windows.get(webContents.id) : undefined);
+  const isAlive = (entry) => Boolean(entry && entry.win && !entry.win.isDestroyed() && canSend(entry.win.webContents));
 
   function register(win, { tabWindow = false } = {}) {
     const id = win.webContents.id;
     const entry = { win, tabWindow, tabs: [], activeId: "" };
+    trackWebContents(win.webContents);
     windows.set(id, entry);
     win.on("closed", () => {
       windows.delete(id);
@@ -190,7 +195,7 @@ export function createTabWindows({ ipcMain, screen, createWindow }) {
 
   function sendPreviewOff(targetId) {
     const entry = targetId === undefined ? undefined : windows.get(targetId);
-    if (isAlive(entry)) entry.win.webContents.send(TAB_CHANNELS.preview, null);
+    if (isAlive(entry)) safeSend(entry.win.webContents, TAB_CHANNELS.preview, null);
   }
 
   /** Delivers a reserved merge to its target window: the tab, then focus. */
@@ -198,7 +203,7 @@ export function createTabWindows({ ipcMain, screen, createWindow }) {
     const target = windows.get(merge.targetId);
     if (!isAlive(target)) return false;
     sendPreviewOff(merge.targetId);
-    target.win.webContents.send(TAB_CHANNELS.receive, { payload: merge.payload, ...(merge.screenX !== undefined ? { screenX: merge.screenX } : {}) });
+    if (!safeSend(target.win.webContents, TAB_CHANNELS.receive, { payload: merge.payload, ...(merge.screenX !== undefined ? { screenX: merge.screenX } : {}) })) return false;
     focusWindow(target);
     return true;
   }
@@ -211,7 +216,7 @@ export function createTabWindows({ ipcMain, screen, createWindow }) {
     if (nextId === undefined) previewTarget.delete(sourceId);
     else {
       previewTarget.set(sourceId, nextId);
-      target.win.webContents.send(TAB_CHANNELS.preview, { screenX: point.x });
+      safeSend(target.win.webContents, TAB_CHANNELS.preview, { screenX: point.x });
     }
   }
 
@@ -246,7 +251,7 @@ export function createTabWindows({ ipcMain, screen, createWindow }) {
       const found = findSession(sessionPath);
       if (!found) return false;
       focusWindow(found.entry);
-      found.entry.win.webContents.send(TAB_CHANNELS.activate, found.tab.tabId);
+      safeSend(found.entry.win.webContents, TAB_CHANNELS.activate, found.tab.tabId);
       return true;
     });
     ipcMain.on(TAB_CHANNELS.dragMove, (event, point) => preview(event.sender.id, point));

@@ -7,35 +7,140 @@ import { FormDialog } from "./FormDialog";
 
 type Answer = (a: DialogAnswer) => void;
 
-function ConfirmDialog({ d, answer }: { d: Extract<Dialog, { method: "confirm" }>; answer: Answer }) {
+function isWindowPresent(el?: HTMLElement | null): boolean {
+  if (typeof document === "undefined") return false;
+  if (document.visibilityState === "hidden") return false;
+  if (el?.closest?.("[inert]")) return false;
+  return typeof document.hasFocus === "function" ? document.hasFocus() : true;
+}
+
+function ConfirmDialog({
+  d,
+  active,
+  answer,
+  onActivity,
+}: {
+  d: Extract<Dialog, { method: "confirm" }>;
+  active: boolean;
+  answer: Answer;
+  onActivity: (active: boolean, timeoutMs?: number) => void;
+}) {
   const t = useT();
-  const initialMs = d.timeout && d.timeout > 0 ? d.timeout : 0;
-  const [remainingMs, setRemainingMs] = useState(initialMs);
+  const timeoutMs = d.timeout && d.timeout > 0 ? d.timeout : 0;
+  const hasTimeout = timeoutMs > 0;
+  const [remainingMs, setRemainingMs] = useState(timeoutMs);
+  const [present, setPresent] = useState(false);
+  const presentRef = useRef(false);
+  const activeRef = useRef(active);
+  const prevActiveRef = useRef(active);
+  const deadlineRef = useRef(Date.now() + timeoutMs);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const onActivityRef = useRef(onActivity);
+  onActivityRef.current = onActivity;
+  activeRef.current = active;
 
   useEffect(() => {
-    if (!d.timeout || d.timeout <= 0) {
+    presentRef.current = false;
+    setPresent(false);
+    prevActiveRef.current = activeRef.current;
+    if (!hasTimeout) {
       setRemainingMs(0);
       return;
     }
-    const deadline = Date.now() + d.timeout;
-    setRemainingMs(d.timeout);
+    deadlineRef.current = Date.now() + timeoutMs;
+    setRemainingMs(timeoutMs);
+  }, [d.id, hasTimeout, timeoutMs]);
+
+  useEffect(() => {
+    if (!hasTimeout) return;
+    const enterPresent = () => {
+      if (presentRef.current || !activeRef.current || !isWindowPresent(rootRef.current)) return;
+      presentRef.current = true;
+      setPresent(true);
+      onActivityRef.current(true);
+    };
+    const leavePresent = () => {
+      if (!presentRef.current) return;
+      presentRef.current = false;
+      setPresent(false);
+      deadlineRef.current = Date.now() + timeoutMs;
+      setRemainingMs(timeoutMs);
+      onActivityRef.current(false, timeoutMs);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") leavePresent();
+      else enterPresent();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("pointermove", enterPresent, { passive: true });
+      window.addEventListener("mousemove", enterPresent, { passive: true });
+      window.addEventListener("pointerdown", enterPresent, { passive: true });
+      window.addEventListener("keydown", enterPresent);
+      window.addEventListener("focus", enterPresent);
+      window.addEventListener("blur", leavePresent);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("pointermove", enterPresent);
+        window.removeEventListener("mousemove", enterPresent);
+        window.removeEventListener("pointerdown", enterPresent);
+        window.removeEventListener("keydown", enterPresent);
+        window.removeEventListener("focus", enterPresent);
+        window.removeEventListener("blur", leavePresent);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
+  }, [d.id, hasTimeout, timeoutMs]);
+
+  useEffect(() => {
+    const wasActive = prevActiveRef.current;
+    prevActiveRef.current = active;
+    if (!hasTimeout || wasActive === active) return;
+    if (active) {
+      if (!presentRef.current && isWindowPresent(rootRef.current)) {
+        presentRef.current = true;
+        setPresent(true);
+        onActivityRef.current(true);
+      }
+    } else if (presentRef.current) {
+      presentRef.current = false;
+      setPresent(false);
+      deadlineRef.current = Date.now() + timeoutMs;
+      setRemainingMs(timeoutMs);
+      onActivityRef.current(false, timeoutMs);
+    }
+  }, [active, hasTimeout, timeoutMs]);
+
+  useEffect(() => {
+    if (!hasTimeout || present) return;
+    const deadline = Date.now() + timeoutMs;
+    deadlineRef.current = deadline;
+    setRemainingMs(timeoutMs);
     const timer = setInterval(() => {
-      const left = Math.max(0, deadline - Date.now());
+      const left = Math.max(0, deadlineRef.current - Date.now());
       setRemainingMs(left);
       if (left <= 0) clearInterval(timer);
     }, 250);
     return () => clearInterval(timer);
-  }, [d.id, d.timeout]);
+  }, [d.id, hasTimeout, present, timeoutMs]);
 
-  const hasTimeout = Boolean(d.timeout && d.timeout > 0);
   const remainingSec = Math.ceil(remainingMs / 1000);
-  const timedOutLocally = hasTimeout && remainingMs <= 0;
+  const timedOutLocally = hasTimeout && !present && remainingMs <= 0;
 
   return (
-    <div className="dlg" role="alertdialog" onKeyDown={(e) => e.key === "Escape" && answer({ confirmed: false })}>
+    <div ref={rootRef} className="dlg" role="alertdialog" onKeyDown={(e) => e.key === "Escape" && answer({ confirmed: false })}>
       <div className="dlg-title">
         <span>{d.title}</span>
-        {hasTimeout && <span className="dlg-countdown">{t("dialog.timeoutDeny", { n: remainingSec })}</span>}
+        {hasTimeout && (
+          <span className={present ? "dlg-waiting" : "dlg-countdown"}>
+            {present ? t("dialog.waitingDecision") : t("dialog.timeoutDeny", { n: remainingSec })}
+          </span>
+        )}
       </div>
       {d.message && <div className="dlg-body"><p className="pre-line">{d.message}</p></div>}
       <div className="dlg-btns">
@@ -95,7 +200,7 @@ function TextDialog({ d, answer }: { d: Extract<Dialog, { method: "input" | "edi
 }
 
 /** The oldest unanswered question from omp, above the message box. The conversation and the box stay usable meanwhile. */
-export function DialogHost() {
+export function DialogHost({ active = true }: { active?: boolean } = {}) {
   const actions = useActions();
   const dialog = useClientState((s) => s.dialogs[0]);
   if (!dialog) return null;
@@ -103,7 +208,14 @@ export function DialogHost() {
   return (
     <div className="dlg-wrap" key={dialog.id}>
       {dialog.method === "form" && <FormDialog html={dialog.html} onSubmit={(data) => answer({ data })} onCancel={() => answer({ cancelled: true })} />}
-      {dialog.method === "confirm" && <ConfirmDialog d={dialog} answer={answer} />}
+      {dialog.method === "confirm" && (
+        <ConfirmDialog
+          d={dialog}
+          active={active}
+          answer={answer}
+          onActivity={(isPresent, timeoutMs) => actions.reportDialogActivity(dialog.id, isPresent, timeoutMs)}
+        />
+      )}
       {dialog.method === "select" && <SelectDialog d={dialog} answer={answer} />}
       {(dialog.method === "input" || dialog.method === "editor") && <TextDialog d={dialog} answer={answer} />}
     </div>

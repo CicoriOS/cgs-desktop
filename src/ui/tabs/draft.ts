@@ -1,4 +1,4 @@
-// Per-Tab draft state (ADR 0066 §2.2): the text, pictures and @ references of an unsent message belong to the tab, not
+// Per-Tab draft state (ADR 0066 §2.2): the text and attachments of an unsent message belong to the tab, not
 // to the Composer instance and not to the app. The Composer keeps its own useState when no provider is above it (the
 // web client and the PWA), so its behaviour is unchanged there; on the desktop each tab wraps it in one of these.
 import { createContext, useContext, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
@@ -8,9 +8,10 @@ export interface TabDraft {
   text: string;
   images: ImageRef[];
   refs: string[];
+  pastes: string[];
 }
 
-export const EMPTY_TAB_DRAFT: TabDraft = { text: "", images: [], refs: [] };
+export const EMPTY_TAB_DRAFT: TabDraft = { text: "", images: [], refs: [], pastes: [] };
 
 /** A picture as it travels between windows: the same shape the client sends and stores. */
 function cleanImages(value: unknown): ImageRef[] {
@@ -32,6 +33,7 @@ export class DraftController {
       text: typeof initial?.text === "string" ? initial.text : "",
       images: cleanImages(initial?.images),
       refs: Array.isArray(initial?.refs) ? initial.refs.filter((ref): ref is string => typeof ref === "string") : [],
+      pastes: Array.isArray(initial?.pastes) ? initial.pastes.filter((paste) => typeof paste === "string" && paste.length > 0) : [],
     };
   }
 
@@ -41,7 +43,8 @@ export class DraftController {
 
   /** A detached copy for a window handoff; the live arrays stay with the tab. */
   snapshot(): TabDraft {
-    return { text: this.#draft.text, images: [...this.#draft.images], refs: [...this.#draft.refs] };
+    const { text, images, refs, pastes } = this.#draft;
+    return { text, images: [...images], refs: [...refs], pastes: [...pastes] };
   }
 
   set<K extends keyof TabDraft>(key: K, value: TabDraft[K]): void {
@@ -61,7 +64,7 @@ export const TabDraftContext = createContext<DraftController | undefined>(undefi
 const noopSubscribe = () => () => {};
 
 /**
- * The three fields of the Composer that must not be lost when its tab goes to the background or another window. Without a
+ * The fields of the Composer that must not be lost when its tab goes to the background or another window. Without a
  * `TabDraftContext` this is exactly `useState(initial)`.
  */
 export function useDraftField<K extends keyof TabDraft>(key: K, initial: TabDraft[K]): [TabDraft[K], Dispatch<SetStateAction<TabDraft[K]>>] {

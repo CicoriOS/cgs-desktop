@@ -1,7 +1,7 @@
 // CLI bootstrap (ADR 0052): shadow detection, the install plan, and the real install path against fake
 // bun/cgs shell scripts in a temporary PATH. Nothing here touches the machine's real bun install or ~/.cgs.
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -15,7 +15,6 @@ import {
   inspectInstall,
   markerPath,
   parseVersionOutput,
-  planCliSync,
 } from "../../desktop/cli-sync.mjs";
 import { versionFromTag } from "../../desktop/cli-release.mjs";
 
@@ -75,9 +74,13 @@ test("every executable cgs is found; the primary bun-global copy wins", () => {
   expect(second?.bunGlobal).toBe(false);
 });
 
-test("the plan does not replace an existing CLI whose version cannot be read", () => {
-  const found = { path: "/opt/bun/bin/cgs", bunGlobal: true };
-  expect(planCliSync({ found, bun: "/opt/bun/bin/bun" })).toEqual({ action: "error", code: "version_unreadable" });
+test("an unrelated CLI error does not trigger Bun installation", async () => {
+  const fake = fakeInstall({ version: "19.2.1-cgs.5.4", bun: false });
+  writeFileSync(fake.cgs, "#!/bin/sh\necho cgs/19.2.1-cgs.5.4\necho 'native module failed' >&2\nexit 1\n");
+  const release = fakeRelease();
+  const sync = createCliSync({ env: fake.env, home: fake.root, fetch: release.fetch, bunPin: release.pin });
+  expect(await sync.start()).toMatchObject({ phase: "error", code: "version_unreadable", log: expect.stringContaining("native module failed") });
+  expect(release.urls).toEqual([]);
 });
 
 test("offline installs are told apart from other failures", () => {
@@ -101,14 +104,19 @@ test("a daemon needs its lock and db, and then a listening socket", async () => 
 // --- fake executables ----------------------------------------------------------------------------------------------
 
 /** A fake bun install: `<root>/bin/{bun,cgs}` shell scripts, plus whatever `cgs` prints for --version. */
-function fakeInstall({ version, bun = true } = {}) {
+function fakeInstall({ version, bun = true, bunShim = false } = {}) {
   const root = tempDir();
   const bin = path.join(root, "bin");
   mkdirSync(bin, { recursive: true });
   const cgs = path.join(bin, "cgs");
   if (version) {
-    writeFileSync(cgs, `#!/bin/sh\necho cgs/${version}\n`);
-    chmodSync(cgs, 0o755);
+    if (bunShim) {
+      const script = path.join(root, "cgs.ts");
+      writeFileSync(script, `#!/usr/bin/env bun\necho cgs/${version}\n`, { mode: 0o755 });
+      symlinkSync(script, cgs);
+    } else {
+      writeFileSync(cgs, `#!/bin/sh\necho cgs/${version}\n`, { mode: 0o755 });
+    }
   }
   if (bun) {
     writeFileSync(
@@ -132,6 +140,29 @@ exit 1
 
 const app = { getVersion: () => "0.3.0", getPath: (key) => (key === "exe" ? "/opt/cgs-desktop" : tempDir()) };
 
+test("AppImage reuses a CLI and Bun visible only through Bash initialization", async () => {
+  const fake = fakeInstall({ version: "19.2.1-cgs.5.4" });
+  const home = tempDir();
+  writeFileSync(path.join(home, ".bashrc"), `export PATH=${JSON.stringify(fake.bin)}:$PATH\n`);
+  const sync = createCliSync({
+    app, home, platform: "linux", resourcesPath: home,
+    env: { HOME: home, APPIMAGE: "/opt/CGS.AppImage", PATH: "/usr/bin:/bin" },
+    chooseBun: () => { throw new Error("must not prompt when Bash finds Bun"); },
+  });
+  expect(await sync.start()).toMatchObject({ phase: "ready", cgs: fake.cgs });
+});
+
+test("AppImage does not download Bun when installation is declined", async () => {
+  const home = tempDir();
+  const sync = createCliSync({
+    app, home, platform: "linux", resourcesPath: home,
+    env: { HOME: home, APPIMAGE: "/opt/CGS.AppImage", PATH: home },
+    chooseBun: async () => undefined,
+    fetch: () => { throw new Error("must not download without consent"); },
+  });
+  expect(await sync.start()).toMatchObject({ phase: "error", code: "bun_missing" });
+});
+
 test("a missing CLI is installed with bun and the marker is written", async () => {
   const fake = fakeInstall({ version: undefined });
   const sync = createCliSync({ app, env: fake.env, home: fake.root });
@@ -144,12 +175,29 @@ test("a missing CLI is installed with bun and the marker is written", async () =
   expect(marker).toMatchObject({ desktop: "/opt/cgs-desktop", version: "0.3.0" });
 });
 
-test.each(["19.2.1-cgs.5.3", "20.0.0-cgs.6.1"])("existing CLI %s is used without invoking Bun", async (version) => {
-  const fake = fakeInstall({ version });
+test.each(["19.2.1-cgs.5.3", "20.0.0-cgs.6.1"])("working CLI %s is used even without Bun", async (version) => {
+  const fake = fakeInstall({ version, bun: false });
+  fake.env.PATH = fake.bin;
   const sync = createCliSync({ app, env: fake.env, home: fake.root });
   const state = await sync.start();
   expect(state).toMatchObject({ phase: "ready", version, cgs: fake.cgs });
   expect(existsSync(path.join(fake.root, "bun.log"))).toBe(false);
+});
+
+test("the AppImage Bun runs the CLI even after the mount is gone", async () => {
+  const fake = fakeInstall({ version: "19.2.1-cgs.5.4", bun: false, bunShim: true });
+  fake.env.APPIMAGE = path.join(fake.root, "desktop.AppImage");
+  fake.env.APPDIR = path.join(fake.root, "mount");
+  const resourcesPath = path.join(fake.env.APPDIR, "resources");
+  const tools = path.join(resourcesPath, "tools");
+  mkdirSync(tools, { recursive: true });
+  writeFileSync(path.join(tools, "bun"), '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o755 });
+  fake.env.PATH = tools;
+  const sync = createCliSync({ app, env: fake.env, home: fake.root, resourcesPath });
+  expect(await sync.start()).toMatchObject({ phase: "ready", cgs: fake.cgs, version: "19.2.1-cgs.5.4" });
+  rmSync(fake.env.APPDIR, { recursive: true });
+  const restarted = createCliSync({ app, env: sync.sidecarEnvironment(), home: fake.root, resourcesPath });
+  expect(await restarted.start()).toMatchObject({ phase: "ready", cgs: fake.cgs });
 });
 
 test("where bun cannot be installed, no bun and no CLI is bun_missing with the instructions detail", async () => {
@@ -248,6 +296,14 @@ test("no bun on PATH: the pinned bun is downloaded and runs the installed CLI sh
   expect(readFileSync(path.join(fake.root, "bun.log"), "utf8").trim()).toBe("add -g @cicori/cgs");
 });
 
+test("when no Bun is packaged, bootstrap repairs the missing runtime of an existing Bun CLI", async () => {
+  const fake = fakeInstall({ version: "19.2.1-cgs.5.4", bun: false, bunShim: true });
+  const release = fakeRelease({ script: '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.4.4; exit 0; fi\nexec /bin/sh "$@"\n' });
+  const sync = createCliSync({ app, env: fake.env, home: fake.root, bunPin: release.pin, fetch: release.fetch, arch: "arm64" });
+  expect(await sync.start()).toMatchObject({ phase: "ready", cgs: fake.cgs, version: "19.2.1-cgs.5.4" });
+  expect(release.urls).toHaveLength(1);
+});
+
 test("a bun the user already has is used as it is: nothing is downloaded", async () => {
   const fake = fakeInstall({ version: undefined });
   const sync = createCliSync({
@@ -300,21 +356,22 @@ test("a downloaded bun that does not run is removed, so a retry downloads again"
 
 // --- restarting the daemon -----------------------------------------------------------------------------------------
 
-test("a missing CLI is not installed if the user declines restarting an orphaned daemon", async () => {
+test("installing a missing CLI never contacts or stops an orphaned daemon", async () => {
   const fake = fakeInstall();
   const daemon = path.join(fake.root, ".cgs", "run", "daemon");
   mkdirSync(daemon, { recursive: true });
   writeFileSync(path.join(daemon, "daemon.lock"), "");
   writeFileSync(path.join(daemon, "daemon.db"), "");
-  const server = net.createServer();
+  const connection = vi.fn((socket) => socket.destroy());
+  const server = net.createServer(connection);
   await new Promise((resolve) => server.listen(path.join(daemon, "daemon.sock"), resolve));
   try {
     let asked = 0;
     const sync = createCliSync({ app, env: fake.env, home: fake.root, confirmRestart: async () => (asked += 1, false) });
     const state = await sync.start();
-    expect(asked).toBe(1);
-    expect(state.code).toBe("restart_cancelled");
-    expect(existsSync(path.join(fake.root, "bun.log"))).toBe(false);
+    expect(asked).toBe(0);
+    expect(connection).not.toHaveBeenCalled();
+    expect(state.phase).toBe("ready");
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -324,7 +381,7 @@ test("a missing CLI is not installed if the user declines restarting an orphaned
 
 test("an upgrade stops the host first, installs the pinned version and reports the new one", async () => {
   const fake = fakeInstall({ version: "19.2.1-cgs.5.3" });
-  const sync = createCliSync({ app, env: fake.env, home: fake.root });
+  const sync = createCliSync({ app, env: fake.env, home: fake.root, confirmRestart: async () => true });
   await sync.start();
   let installedBeforeStop;
   const state = await sync.upgrade({ version: "19.2.1-cgs.5.4", beforeInstall: async () => { installedBeforeStop = existsSync(path.join(fake.root, "bun.log")); } });

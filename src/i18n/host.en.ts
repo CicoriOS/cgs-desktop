@@ -47,6 +47,9 @@ export const hostEn: Record<keyof typeof hostZh, string> = {
   "host.err.version_unreadable": "The cgs version cannot be read",
   "host.err.install_unverified": "The installed CLI could not be verified",
   "host.err.restart_cancelled": "The local service restart was cancelled",
+  "host.err.daemon_guard_required": "This CGS CLI does not support safe local service takeover. Update CGS CLI.",
+  "host.err.daemon_takeover_cancelled": "Takeover cancelled. The running CGS CLI daemon was not stopped.",
+  "host.err.daemon_handoff_failed": "The original CGS CLI daemon could not be verified or stopped. No update was installed.",
   "host.err.sync_failed": "CLI sync failed",
   "host.sync.tools.title": "Downloading dependencies",
   "host.sync.tools.body": "The first start downloads the tools the agent works with, and needs a network connection. This can take a few minutes.",
@@ -59,4 +62,8 @@ export const hostEn: Record<keyof typeof hostZh, string> = {
   "host.err.download_failed": "A download failed or did not match its checksum",
   "host.err.extract_failed": "A download could not be unpacked",
   "host.err.toolchain_failed": "Preparing the tools failed",
+  "host.core.check": "Check & update CGS CLI",
+  "host.core.checking": "Checking for CGS CLI update…",
+  "host.core.upgrade": "Update CGS CLI to {version}",
+  "host.core.upgrading": "Updating CGS CLI…",
 };

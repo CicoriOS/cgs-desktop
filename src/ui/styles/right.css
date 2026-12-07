@@ -5,7 +5,7 @@
 .right-resize:hover, .right-resize:active { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 
 .right-tabs { flex: none; display: flex; align-items: center; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
-.right-tab { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 8px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.right-tab { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 32px; height: 30px; padding: 0 8px; border-radius: 8px; color: var(--muted); font-size: 13px; white-space: nowrap; }
 .right-tab:hover { background: var(--hover); }
 .right-tab.active { background: var(--active); color: var(--text); }
 .right-tab .i { width: 15px; height: 15px; }

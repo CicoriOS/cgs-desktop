@@ -5,13 +5,15 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useSyncExter
 import type { ClientOptions } from "../../core/client";
 import type { HostApi, RpcTransport } from "../../core/types";
 import type { SettingsApi } from "../../core/settings";
-import { getEffectiveLocaleTag, getLocale, subscribeEffectiveLocale, useT } from "../../i18n";
+import { getEffectiveLocaleTag, getLocale, subscribeEffectiveLocale, t as translate, useT } from "../../i18n";
 import { ArchivePanel } from "../../desktop/ArchivePanel";
 import { archiveErrorText, createArchiveApi } from "../../desktop/archive";
+import { resolveSafeguardLanguage, subscribeSafeguardLanguage } from "../../desktop/safeguard-language";
 import { TrashSessionDialog, type TrashSessionRequest } from "../../desktop/TrashDialog";
 import { ClientProvider, useClientState } from "../client-context";
 import { desktop } from "../desktop";
-import { cx } from "../format";
+import { cx, plainTitle } from "../format";
+import { tabRing } from "../ring";
 import { Sidebar, type SidebarTabs } from "../Sidebar";
 import { Toast } from "../Toast";
 import { isMobile } from "../viewport";
@@ -51,7 +53,28 @@ export function TabsApp({ connect, host, autoCompact, profileUrl, settingsApi }:
     mode: "desktop",
     bridge: plugins,
   }), []);
-  const runtime = useMemo(() => new AppRuntime({ connect, host, autoCompact, tabs: desktop?.tabs, tabWindow: desktop?.tabWindow, activity }), [connect, host, autoCompact, activity]);
+  const runtime = useMemo(() => new AppRuntime({
+    connect,
+    host,
+    autoCompact,
+    safeguardLanguage: { get: resolveSafeguardLanguage, subscribe: subscribeSafeguardLanguage },
+    tabs: desktop?.tabs,
+    tabWindow: desktop?.tabWindow,
+    activity,
+    onAttention: (event) => {
+      const fallbackTitle = plainTitle(event.title) || translate("sg.notify.title");
+      const title = ("title" in event.dialog && event.dialog.title) ? event.dialog.title : fallbackTitle;
+      const body = "message" in event.dialog && event.dialog.message ? event.dialog.message : fallbackTitle;
+      desktop?.shell?.notifyAttention?.({
+        tabId: event.tabId,
+        childId: event.childId,
+        sessionPath: event.sessionPath,
+        cwd: event.cwd,
+        title,
+        body,
+      });
+    },
+  }), [connect, host, autoCompact, activity]);
   useSyncExternalStore(runtime.subscribe, () => runtime.version);
   const [booted, setBooted] = useState(false);
   const [previewScreenX, setPreviewScreenX] = useState<number>();
@@ -115,11 +138,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
   const t = useT();
   const empty = useClientState((s) => s.turns.length === 0 && !s.loading);
   const noWorkspace = useClientState((s) => s.workspacesLoaded && s.workspaces.length === 0 && !s.activeCwd);
-  const activeCwd = useClientState((s) => s.activeCwd);
-  const sessionFile = useClientState((s) => s.sessionFile);
   const title = useClientState((s) => s.title);
-  const run = useClientState((s) => s.run);
-  const level = useClientState((s) => s.thinking.resolved);
   const active = runtime.active;
   const [side, setSide] = useState(() => !isMobile());
   const [uiByTab, setUiByTab] = useState<Record<string, ViewUi>>({});
@@ -241,15 +260,25 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
   }, [requestClose, runtime]);
 
   if (!active) return null;
+  const workspaces = runtime.workspaces;
+  const cwd = active.incognito ? "" : active.state.activeCwd || active.cwd;
+  const visibleCwd = workspaces.some((workspace) => workspace.cwd === cwd) ? cwd : "";
+  const liveSessions = new Map<string, ReturnType<typeof tabRing>>();
+  for (const tab of runtime.tabs) {
+    if (tab.incognito) continue;
+    const path = tab.state.sessionFile || tab.sessionPath;
+    if (path) liveSessions.set(path, tabRing(tab, tab === active));
+  }
+  const account = runtime.account;
   const tabs: SidebarTabs = {
-    workspaces: runtime.workspaces,
+    workspaces,
     children: runtime.children,
-    workspacesLoaded: runtime.workspacesLoaded,
-    activeCwd: activeCwd || active.cwd,
-    sessionFile,
-    title,
-    run,
-    level,
+    liveSessions,
+    activeCwd: visibleCwd,
+    sessionFile: visibleCwd ? active.state.sessionFile || active.sessionPath : undefined,
+    title: visibleCwd ? title : "",
+    account: account && "balance" in account ? account : undefined,
+    providerQuotas: account?.providerQuotas,
     onNavigate: () => isMobile() && setSide(false),
     onNewTab: (cwd) => {
       if (!runtime.newTab(cwd)) setWorkspaceDialog(true);
@@ -270,9 +299,10 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
       if (archiveApi) setTrashRequest({ sessionPath, cwd, title, active: false });
     },
   };
+  const overlayOpen = settings || archive || workspaceDialog || Boolean(confirmIncognito) || Boolean(busyArchive) || Boolean(trashRequest);
 
   return (
-    <div id="app" className={cx(empty && "empty", !side && !noWorkspace && "side-hidden")}>
+    <div id="app" className={cx((empty || active.incognito && !active.state.turns.length) && "empty", !side && !noWorkspace && "side-hidden")}>
       <div className="app-workspace" inert={settings}>
         <Sidebar onAddWorkspace={addWorkspace} onNavigate={() => isMobile() && setSide(false)} onOpenSettings={openSettings} tabs={tabs} />
         <div className="side-scrim" onClick={() => setSide(false)} />
@@ -280,12 +310,9 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
           <TabBar
             runtime={runtime}
             previewScreenX={previewScreenX}
-            inSession={!empty}
             firstRun={noWorkspace}
             onToggleSide={() => setSide((value) => !value)}
             onToggleRight={() => patchUi(active.id, { right: !uiOf(active).right })}
-            onToggleBtw={() => patchUi(active.id, { btw: !uiOf(active).btw })}
-            onToggleStats={() => patchUi(active.id, { stats: !uiOf(active).stats })}
             onNewTab={() => {
               if (!runtime.newTab()) setWorkspaceDialog(true);
             }}
@@ -309,10 +336,9 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
                     <ClientProvider client={tab.client}>
                       <ConversationView
                         active={isActive}
+                        dialogActive={isActive && !overlayOpen}
                         tab={tab}
                         ui={uiOf(tab)}
-                        onCloseBtw={() => patchUi(tab.id, { btw: false })}
-                        onCloseStats={() => patchUi(tab.id, { stats: false })}
                       />
                     </ClientProvider>
                   </TabDraftContext.Provider>
@@ -421,7 +447,23 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
       )}
       <Toast />
       <Suspense fallback={null}>
-        <DesktopEffects onOpenSession={(sessionPath, cwd) => void runtime.openSession(sessionPath, cwd)} />
+        <DesktopEffects
+          onOpenSession={(sessionPath, cwd) => void runtime.openSession(sessionPath, cwd)}
+          onOpenTarget={(target) => {
+            if (target.tabId && runtime.tabs.some((tab) => tab.id === target.tabId)) {
+              runtime.activate(target.tabId);
+              return true;
+            }
+            if (target.id) {
+              const byChild = runtime.tabs.find((tab) => tab.state.childId === target.id);
+              if (byChild) {
+                runtime.activate(byChild.id);
+                return true;
+              }
+            }
+            return false;
+          }}
+        />
       </Suspense>
     </div>
   );

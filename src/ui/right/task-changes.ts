@@ -1,7 +1,7 @@
 import type { ToolCall, Turn } from "../../core/types";
 import { toolCardKind } from "../transcript/tools/cardKinds";
 import { addedLines, type DiffLine, diffStats } from "../transcript/tools/diff";
-import { str } from "../transcript/tools/details";
+import { list, rec, str } from "../transcript/tools/details";
 import { editFiles } from "../transcript/tools/ToolCard";
 
 export interface TaskChange {
@@ -44,4 +44,38 @@ export function taskChanges(turns: readonly Turn[], tools: Record<string, ToolCa
     }
   }
   return [...byPath.values()];
+}
+/** Counts distinct touched files without parsing or concatenating diff lines on every streamed frame. */
+export function taskChangeCount(turns: readonly Turn[], tools: Record<string, ToolCall>): number {
+  const paths = new Set<string>();
+  for (const turn of turns) {
+    for (const message of turn.assistant) {
+      for (const item of message.items) {
+        const call = item.kind === "tool" ? tools[item.callId] : undefined;
+        if (!call?.result || call.result.isError) continue;
+        const kind = toolCardKind(call.name);
+        if (kind === "edit") {
+          const details = rec(call.result.details);
+          const per = list(details.perFileResults);
+          if (per.length) {
+            for (const entry of per) {
+              const r = rec(entry);
+              const path = str(r.path);
+              if (path && str(r.diff)) paths.add(path);
+            }
+          } else if (str(details.diff)) {
+            const path = str(details.path) ?? str(call.args.path);
+            if (path) paths.add(path);
+          } else if (!call.result && str(call.args.old_string) !== undefined && str(call.args.new_string) !== undefined) {
+            const path = str(call.args.path);
+            if (path) paths.add(path);
+          }
+        } else if (kind === "write" && str(call.args.content) !== undefined) {
+          const path = str(call.args.path) ?? str(call.args.file_path);
+          if (path) paths.add(path);
+        }
+      }
+    }
+  }
+  return paths.size;
 }

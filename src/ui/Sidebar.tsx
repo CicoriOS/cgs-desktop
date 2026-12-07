@@ -1,13 +1,13 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ChildStatus, ClientState, ThinkingLevel, Workspace } from "../core/types";
+import type { ChildStatus, ClientState, Workspace } from "../core/types";
 import { AccountFooter } from "./AccountFooter";
 import { desktop } from "./desktop";
 import { WORKSPACE_DROP } from "./drop";
 import { useActions, useClientState, useReadOnly } from "./client-context";
 import { baseName, cx, plainTitle, relativeTime } from "./format";
 import { ArchiveIcon, ChevronIcon, EditIcon, FolderIcon, FolderPlusIcon, DeviceIcon, IncognitoIcon, PinIcon } from "./icons";
-import { Ring } from "./ring";
+import { Ring, type tabRing } from "./ring";
 import { useT } from "../i18n";
 
 // The desktop app has its own footer with the signed-in user; the browser build never downloads it.
@@ -30,15 +30,13 @@ function useNow(everyMs: number): number {
  * Desktop tab mode (ADR 0066 §3): the sidebar reads the window's shared runtime picture and its clicks open or focus
  * tabs instead of replacing the conversation on screen. Absent in the PWA, which keeps its single-conversation sidebar.
  */
-export interface SidebarTabs {
+export interface SidebarTabs extends Pick<ClientState, "account" | "providerQuotas"> {
   workspaces: readonly Workspace[];
   children: readonly ChildStatus[];
-  workspacesLoaded: boolean;
+  liveSessions: ReadonlyMap<string, ReturnType<typeof tabRing>>;
   activeCwd: string;
   sessionFile?: string;
   title: string;
-  run: ClientState["run"];
-  level: ThinkingLevel;
   /** Clicks leave the sidebar (mobile drawer closes). */
   onNavigate(): void;
   onNewTab(cwd?: string): void;
@@ -95,22 +93,18 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
   const readOnly = useReadOnly();
   const connection = useClientState((s) => s.connection);
   const status = readOnly ? "readonly" : connection;
-  const singleWorkspaces = useClientState((s) => s.workspaces);
-  const singleChildren = useClientState((s) => s.children);
-  const singleTitle = useClientState((s) => s.title);
-  const singleActiveCwd = useClientState((s) => s.activeCwd);
-  const singleSessionFile = useClientState((s) => s.sessionFile);
-  const singleRun = useClientState((s) => s.run);
-  const singleLevel = useClientState((s) => s.thinking.resolved);
+  const workspaces = useClientState((s) => tabs?.workspaces ?? s.workspaces);
+  const children = useClientState((s) => tabs?.children ?? s.children);
+  const title = useClientState((s) => tabs?.title ?? s.title);
+  const activeCwd = useClientState((s) => tabs?.activeCwd ?? s.activeCwd);
+  const sessionFile = useClientState((s) => tabs ? tabs.sessionFile : s.sessionFile);
+  const singleRun = useClientState((s) => tabs ? undefined : s.run);
+  const singleLevel = useClientState((s) => tabs ? undefined : s.thinking.resolved);
+  const account = useClientState((s) => tabs ? tabs.account : desktop ? s.account : undefined);
+  const providerQuotas = useClientState((s) => tabs ? tabs.providerQuotas : desktop ? s.providerQuotas : undefined);
   const device = useClientState((s) => s.device);
-  const workspaces = tabs?.workspaces ?? singleWorkspaces;
-  const children = tabs?.children ?? singleChildren;
-  const title = tabs?.title ?? singleTitle;
-  const activeCwd = tabs?.activeCwd ?? singleActiveCwd;
-  const sessionFile = tabs?.sessionFile ?? singleSessionFile;
-  const run = tabs?.run ?? singleRun;
-  const level = tabs?.level ?? singleLevel;
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [expanded, setExpanded] = useState(() => new Map<string, boolean>());
+  const [workspaceOrder, setWorkspaceOrder] = useState(() => new Map<string, number>());
   const [menu, setMenu] = useState<{ cwd: string; pinned: boolean; x: number; y: number }>();
   const [sessionMenu, setSessionMenu] = useState<{ x: number; y: number; sessionPath: string; cwd: string; title: string }>();
   /** The workspace the user last clicked: "New chat" starts there. Opening any conversation makes its own workspace the target again. */
@@ -118,24 +112,40 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
   useEffect(() => setPicked(undefined), [activeCwd]);
   const now = useNow(REFRESH_AGE_MS);
   const hasWorkspace = !!activeCwd || workspaces.length > 0;
-  const byPath = useMemo(() => new Map(children.filter((c) => c.sessionPath).map((c) => [c.sessionPath!, c])), [children]);
-  const tree = useMemo(() => {
-    // omp only writes a new session file once it has something to save. Show live sessions even before then.
-    const pending = children.flatMap((c) => c.sessionPath && c.title ? [{ cwd: c.cwd, path: c.sessionPath, id: c.id, title: c.title, updatedAt: c.updatedAt }] : []);
-    if (activeCwd && sessionFile && title) pending.push({ cwd: activeCwd, path: sessionFile, id: sessionFile, title, updatedAt: now });
-    const byCwd = new Map(workspaces.map((w) => [w.cwd, [...w.sessions]]));
-    const pins = new Map(workspaces.flatMap((w) => (w.pinnedAt === undefined ? [] : [[w.cwd, w.pinnedAt] as const])));
-    if (activeCwd && !byCwd.has(activeCwd)) byCwd.set(activeCwd, []);
-    for (const { cwd, ...row } of pending) {
-      // A workspace taken off the list does not come back through a conversation that is still winding down.
-      if (!byCwd.has(cwd)) continue;
-      const rows = byCwd.get(cwd) ?? [];
-      if (!rows.some((r) => r.path === row.path)) rows.unshift(row);
-      byCwd.set(cwd, rows);
+  const byPath = useMemo(() => {
+    const index = new Map<string, ChildStatus>();
+    for (const child of children) {
+      if (child.sessionPath && !child.incognito) index.set(child.sessionPath, child);
     }
-    // The device orders them already; a workspace that only appeared through the open conversation joins unpinned, at the end of the list.
-    return [...byCwd].map(([cwd, sessions]) => ({ cwd, sessions, pinnedAt: pins.get(cwd) })).sort((a, b) => (b.pinnedAt !== undefined ? 1 : 0) - (a.pinnedAt !== undefined ? 1 : 0) || (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
-  }, [workspaces, children, activeCwd, sessionFile, title, now]);
+    return index;
+  }, [children]);
+
+  // Keep the first-seen order for the window's lifetime; new workspaces append, and pinning only changes the display order.
+  let order = workspaceOrder;
+  for (const { cwd } of workspaces) {
+    if (order.has(cwd)) continue;
+    if (order === workspaceOrder) order = new Map(workspaceOrder);
+    order.set(cwd, order.size);
+  }
+  if (order !== workspaceOrder) setWorkspaceOrder(order);
+  const tree = useMemo(() => [...workspaces].sort((a, b) =>
+    Number(b.pinnedAt !== undefined) - Number(a.pinnedAt !== undefined)
+      || (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0)
+      || order.get(a.cwd)! - order.get(b.cwd)!
+  ), [workspaces, order]);
+
+  // Only listed workspaces and sessions create rows. Live state may open a folder once, but a user collapse overrides it.
+  let openFolders = expanded;
+  for (const { cwd, sessions } of tree) {
+    if (openFolders.has(cwd)) continue;
+    if (cwd !== activeCwd && !sessions.some(({ path }) => {
+      const live = tabs?.liveSessions.get(path) ?? byPath.get(path);
+      return live && (live.ring !== "idle" || live.unseen);
+    })) continue;
+    if (openFolders === expanded) openFolders = new Map(expanded);
+    openFolders.set(cwd, true);
+  }
+  if (openFolders !== expanded) setExpanded(openFolders);
 
   const target = tree.some((w) => w.cwd === picked) ? picked : undefined;
   const navigate = tabs?.onNavigate ?? onNavigate;
@@ -191,10 +201,7 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
         {tree.map((w) => {
           const current = w.cwd === activeCwd;
           const aimed = (target ?? activeCwd) === w.cwd;
-          const open = expanded[w.cwd] ?? (current || w.sessions.some((s) => {
-            const c = byPath.get(s.path);
-            return c && (c.ring !== "idle" || c.unseen);
-          }));
+          const open = openFolders.get(w.cwd) === true;
           return (
             <div key={w.cwd} className={cx("ws", open && "open", current && "current", aimed && "aimed")}>
               <div
@@ -207,7 +214,6 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
                     tabs.onNewTab(w.cwd);
                     return;
                   }
-                  setExpanded((x) => ({ ...x, [w.cwd]: !open }));
                   // A workspace with no conversation has nothing else to click: it starts one, so it never needs to be dropped in again.
                   if (!w.sessions.length) return navigate(), newChat(w.cwd);
                   setPicked(w.cwd);
@@ -221,7 +227,7 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
                   aria-expanded={open}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setExpanded((x) => ({ ...x, [w.cwd]: !open }));
+                    setExpanded((x) => new Map(x).set(w.cwd, !open));
                   }}
                 >
                   <ChevronIcon />
@@ -236,8 +242,12 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
                     w.sessions.map((s) => {
                       const active = s.path === sessionFile;
                       const child = byPath.get(s.path);
-                      const ring = active ? (run.streaming ? (run.state === "think" ? "think" : "work") : "idle") : child?.ring ?? "idle";
-                      const unseen = !active && child?.unseen;
+                      const local = tabs?.liveSessions.get(s.path);
+                      const singleActive = active && !tabs;
+                      const ring = local?.ring ?? (singleActive ? (singleRun?.streaming ? singleRun.state : "idle") : child?.ring ?? "idle");
+                      const level = local?.level ?? (singleActive ? singleLevel : child?.level) ?? "high";
+                      const spin = local?.spin ?? (singleActive && Boolean(singleRun?.pulse));
+                      const unseen = !active && (local?.unseen ?? child?.unseen);
                       return (
                         <button
                           type="button"
@@ -252,7 +262,7 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
                           } : undefined}
                         >
                           <span className="t">{plainTitle(active && title ? title : s.title)}</span>
-                          {ring !== "idle" && <Ring small state={ring} level={active ? level : child?.level ?? "high"} />}
+                          {ring !== "idle" && <Ring small state={ring} level={level} spin={spin} />}
                           {unseen && <span className="unseen" role="img" title={t("side.unseen")} aria-label={t("side.unseen")} />}
                           {/* Another client controls it; our own control needs no mark (ADR 0047). */}
                           {child?.controller && !child.controller.mine && <span className="ctrl" role="img" title={t("control.sideBadge", { name: child.controller.name })} aria-label={t("control.sideBadge", { name: child.controller.name })} />}
@@ -319,7 +329,7 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
       )}
       {desktop && DesktopAccountFooter ? (
         <Suspense fallback={null}>
-          <DesktopAccountFooter now={now} onOpenSettings={onOpenSettings} />
+          <DesktopAccountFooter now={now} onOpenSettings={onOpenSettings} account={account} providerQuotas={providerQuotas} />
         </Suspense>
       ) : (
         <AccountFooter now={now} />

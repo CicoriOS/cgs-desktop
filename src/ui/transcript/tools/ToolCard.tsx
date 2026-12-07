@@ -226,27 +226,20 @@ function Elapsed({ since }: { since?: number }) {
 }
 
 export function ToolCard({ call }: { call: ToolCall }) {
-  const { streaming, level } = useRunScope();
+  const { streaming } = useRunScope();
   const failed = call.status === "fail";
   const [open, setOpen] = useState(false);
-  const [autoOpened, setAutoOpened] = useState(false);
-  useEffect(() => {
-    // A failed call and one whose output has started streaming open their card once.
-    if ((failed || (call.stream && call.status === "running")) && !autoOpened) {
-      setAutoOpened(true);
-      setOpen(true);
-    }
-  }, [failed, call.stream, call.status, autoOpened]);
 
   const kind = call.name === "read" && rec(call.result?.details).kind === "url" ? "web" : toolCardKind(call.name);
   const Body = BODY[kind];
   const stat = statChip(call);
   const path = str(call.args.path) ?? str(call.args.file_path);
   const summary = path && (kind === "edit" || kind === "write" || kind === "read") ? baseName(path) : argSummary(call);
+  const dotState = call.status === "fail" ? "fail" : call.status === "ok" ? "ok" : streaming ? "running" : "idle";
   return (
     <details className={`tool${failed ? " err" : ""}`} data-card-kind={kind} open={open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
       <summary title={path ?? undefined}>
-        <Ring small state={toolRingState(call, streaming)} level={level} />
+        <span className="tool-dot" data-s={dotState} aria-hidden="true" />
         <span className="name">{kind === "mcp" ? mcpLabel(call) : call.name}</span>
         <span className="sum">{summary}</span>
         {call.status === "running" && <Elapsed since={call.startedAt} />}

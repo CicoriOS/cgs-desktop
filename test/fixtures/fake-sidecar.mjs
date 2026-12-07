@@ -21,6 +21,9 @@ if (mode === "old") {
   // Nothing at all: the supervisor's handshake timeout or its restart logic has to deal with it.
 } else {
   write({ type: "hello", protocol: 1, cli: "fake-1.0.0" });
+  if (mode === "takeover") {
+    write({ type: "daemon-takeover", id: "first", daemon: { pid: 42, build: "fake-older", startedAt: 1000 } });
+  }
   let buffer = "";
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (chunk) => {
@@ -48,6 +51,9 @@ function handle(message) {
       process.exit(0);
     case "crash":
       process.exit(3);
+    case "daemon-takeover-response":
+      if (mode === "takeover") write({ type: "event", name: "decision", data: { id: message.id, accepted: message.accepted } });
+      return;
     case "req": {
       note(`req ${message.path} id=${message.id}`);
       const known = {

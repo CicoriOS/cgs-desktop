@@ -9,10 +9,14 @@ import { parsePhases } from "./todos";
 import type { Actions, BtwRecord, ChildStatus, ClientState, DeviceAccountSnapshot, DialogAnswer, HistoryWindow, HomeChoice, HostApi, ImageRef, ModelPicker, ModelRef, RawLog, RingState, RpcTransport, SessionClient, SubagentTranscript, ThinkingLevel, ToolCall, Turn } from "./types";
 import { getLocale, subscribeLocale, t } from "../i18n";
 
-const RAW_CAP = 3000;
+const RAW_CAP = 500;
+const RAW_MAX_CHARS = 2 * 1024 * 1024;
+const RAW_ENTRY_MAX_CHARS = 16 * 1024;
 const RPC_TIMEOUT_MS = 60_000;
-/** A fast model thinks for a fraction of a second: once the blue thinking ring shows, the next state waits this long. */
+const TOAST_MS = 4500;
+/** Hold short thinking bursts on return to work only; tools and final outcomes take effect immediately. */
 const THINK_HOLD_MS = 1500;
+const TOOL_PULSE_MS = { ok: 1000, fail: 1400 };
 const CHILD_POLL_MS = 2000;
 /** How often coalesced tool previews reach the state; 10 fps is smooth for a tail and cheap to render. */
 const TOOL_UPDATE_FLUSH_MS = 100;
@@ -32,11 +36,18 @@ export interface ClientOptions {
   cache?: HistoryCache;
   draftFirst?: boolean;
   incognito?: boolean;
+  /** Desktop-only Safeguard prompt language channel (ADR 0084); web/PWA omits this. */
+  safeguardLanguage?: {
+    get(): string | null;
+    subscribe(cb: () => void): () => void;
+  };
   /** Optional host policy; browser clients do not evaluate automatic compaction. */
   autoCompact?: {
     enabled(): boolean;
     decide(model: ModelRef, used: number, window: number): Promise<AutoCompactDecision | undefined>;
   };
+  /** Whether to retain raw RPC JSON strings in memory for RpcDrawer debugging (desktop disables this). */
+  rawLog?: boolean;
 }
 
 interface Pending {
@@ -67,6 +78,8 @@ type HistoryLoad = { kind: "whole" } | { kind: "page"; before?: string; boundary
 
 const NEWEST_WINDOW: HistoryWindow = { folded: false, status: "idle" };
 const hasUserMessage = (turn: Turn): boolean => turn.user.text !== "" || !!turn.user.images?.length;
+const settledRing = (turn: Turn | undefined): RingState =>
+  turn?.state === "done" ? "done" : turn?.state === "failed" ? "fail" : turn?.state === "interrupted" ? "stop" : "idle";
 
 /** The tool calls the given turns refer to. */
 function toolsOf(turns: Turn[], tools: Record<string, ToolCall>): Record<string, ToolCall> {
@@ -109,8 +122,11 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     for (const cb of listeners) cb();
   };
 
+  const keepRaw = opts.rawLog !== false;
   const rawFrames: { dir: "in" | "out"; text: string }[] = [];
+  let rawChars = 0;
   const rawListeners = new Set<() => void>();
+  const frameListeners = new Set<(frame: EventFrame) => void>();
   const raw: RawLog = {
     frames: () => rawFrames,
     subscribe: (cb) => {
@@ -139,10 +155,44 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     set((s) => ({ ...s, dialogs: s.dialogs.filter((d) => !d.id.startsWith(LOCAL_DIALOG_PREFIX)) }));
     for (const resolve of pending) resolve(false);
   }
-  const rawPush = (dir: "in" | "out", text: string) => {
-    rawFrames.push({ dir, text });
-    if (rawFrames.length > RAW_CAP) rawFrames.splice(0, rawFrames.length - RAW_CAP);
-    for (const cb of rawListeners) cb();
+  const detachSlice = (text: string, limit: number): string => {
+    const slice = text.slice(0, limit);
+    if (typeof TextEncoder === "function" && typeof TextDecoder === "function") {
+      return new TextDecoder().decode(new TextEncoder().encode(slice));
+    }
+    return slice.split("").join("");
+  };
+  const compactRawText = (text: string, parsed?: unknown): string => {
+    if (text.length <= RAW_ENTRY_MAX_CHARS) return text;
+    if (parsed && typeof parsed === "object") {
+      const rec = parsed as { type?: unknown; command?: unknown; success?: unknown };
+      return JSON.stringify({
+        ...(typeof rec.type === "string" ? { type: rec.type } : {}),
+        ...(typeof rec.command === "string" ? { command: rec.command } : {}),
+        ...(typeof rec.success === "boolean" ? { success: rec.success } : {}),
+        truncatedChars: text.length,
+      });
+    }
+    return `${detachSlice(text, 512)}… [truncated ${text.length} chars]`;
+  };
+  const clearRawStorage = () => {
+    if (!rawFrames.length) return;
+    rawFrames.length = 0;
+    rawChars = 0;
+    for (const cb of [...rawListeners]) cb();
+  };
+  const rawPush = (dir: "in" | "out", text: string, parsed?: unknown) => {
+    if (!keepRaw) return;
+    const stored = compactRawText(text, parsed);
+    rawFrames.push({ dir, text: stored });
+    rawChars += stored.length;
+    let removed = 0;
+    while (rawFrames.length - removed > RAW_CAP || (rawFrames.length - removed > 1 && rawChars > RAW_MAX_CHARS)) {
+      rawChars -= rawFrames[removed]!.text.length;
+      removed += 1;
+    }
+    if (removed > 0) rawFrames.splice(0, removed);
+    for (const cb of [...rawListeners]) cb();
   };
 
   // ------------------------------------------------------------------ rpc
@@ -201,7 +251,20 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     return p.promise;
   }
 
-  const toast = (text: string) => set((s) => ({ ...s, toast: { text, seq: (s.toast?.seq ?? 0) + 1 } }));
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  const dismissToast = (seq?: number) => {
+    if (seq !== undefined && state.toast?.seq !== seq) return;
+    clearTimeout(toastTimer);
+    toastTimer = undefined;
+    set((s) => (s.toast ? { ...s, toast: undefined } : s));
+  };
+  const toast = (text: string) => {
+    if (!text) return;
+    const nextSeq = (state.toast?.seq ?? 0) + 1;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => dismissToast(nextSeq), TOAST_MS);
+    set((s) => ({ ...s, toast: { text, seq: nextSeq } }));
+  };
   const restoreDraft = (text: string, images?: ImageRef[], refs?: string[]) => set((s) => ({ ...s, draftRestore: { text, ...(images?.length ? { images } : {}), ...(refs?.length ? { refs } : {}), seq: (s.draftRestore?.seq ?? 0) + 1 } }));
 
   /** Runs a mutating action: failures become a toast instead of a rejection. */
@@ -230,24 +293,85 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     await actions.newSession(added.cwd);
   }
 
-  // ------------------------------------------------------------------ ring (ADR 0030)
-  let hold: { until: number; want?: RingState; timer?: ReturnType<typeof setTimeout> } | undefined;
-  const showRing = (ring: RingState) => set((s) => (s.run.state === ring ? s : { ...s, run: { ...s.run, state: ring } }));
+  // ------------------------------------------------------------------ ring (ADR 0087)
+  let phase: NonNullable<ReturnType<typeof ringFor>> = "work";
+  const runningTools = new Set<string>();
+  let thinkUntil = 0;
+  let pulse: { state: "ok" | "fail"; until: number } | undefined;
+  let ringTimer: ReturnType<typeof setTimeout> | undefined;
+  let ringWakeAt = 0;
 
-  function requestRing(ring: RingState): void {
-    if (hold && ring !== "think" && now() < hold.until) {
-      hold.want = ring;
-      const h = hold;
-      h.timer ??= setTimeout(() => {
-        h.timer = undefined;
-        if (hold === h) hold = undefined;
-        showRing(h.want ?? "idle");
-      }, h.until - now());
-      return;
+  function resetRing(): void {
+    clearTimeout(ringTimer);
+    ringTimer = undefined;
+    ringWakeAt = 0;
+    thinkUntil = 0;
+    pulse = undefined;
+    phase = "work";
+    runningTools.clear();
+  }
+
+  function updateRing(s: ClientState, at: number): ClientState {
+    if (!s.run.streaming || runEnded) return s;
+    if (pulse && at >= pulse.until) pulse = undefined;
+    const base = phase === "think" ? "think" : phase === "tool" || runningTools.size > 0 ? "tool" : "work";
+    const held = base === "work" && at < thinkUntil;
+    const ring = pulse?.state ?? (held ? "think" : base);
+    const wakeAt = pulse?.until ?? (held ? thinkUntil : 0);
+    if (wakeAt !== ringWakeAt) {
+      clearTimeout(ringTimer);
+      ringWakeAt = wakeAt;
+      ringTimer = wakeAt ? setTimeout(() => {
+        ringTimer = undefined;
+        ringWakeAt = 0;
+        set((current) => updateRing(current, Math.max(now(), wakeAt)));
+      }, wakeAt - at) : undefined;
     }
-    if (ring === "think" && state.run.state !== "think") hold = { until: now() + holdMs };
-    else if (!hold?.timer) hold = undefined;
-    showRing(ring);
+    const pulsing = pulse ? true : undefined;
+    return s.run.state === ring && s.run.pulse === pulsing
+      ? s
+      : { ...s, run: { state: ring, streaming: true, pulse: pulsing } };
+  }
+
+  function trackAssistantTools(s: ClientState, assistant: Turn["assistant"][number] | undefined): void {
+    for (const item of assistant?.items ?? []) {
+      if (item.kind === "tool" && s.tools[item.callId]?.status === "running") runningTools.add(item.callId);
+    }
+  }
+
+  function applyRunFrame(s: ClientState, f: EventFrame, at: number): ClientState {
+    const next = applyFrame(s, f, at);
+    if (!s.run.streaming || runEnded) return next;
+    if (f.type === "tool_execution_end") {
+      if (!f.toolCallId) return next;
+      runningTools.delete(f.toolCallId);
+      if (phase === "tool") phase = "work";
+      thinkUntil = 0;
+      const result = f.isError ? "fail" : "ok";
+      if (result === "fail" || pulse?.state !== "fail" || pulse.until <= at) {
+        pulse = { state: result, until: at + TOOL_PULSE_MS[result] };
+      }
+    } else if (f.type === "tool_execution_start" || f.type === "tool_execution_update" || f.type === "tool_stream_update") {
+      if (f.toolCallId && next.tools[f.toolCallId]?.status === "running") runningTools.add(f.toolCallId);
+      if (f.type === "tool_execution_start") thinkUntil = 0;
+    } else if (f.type === "message_start" || f.type === "message_update" || f.type === "message_end") {
+      const hint = ringFor(f);
+      const message = typeof f.message === "object" ? f.message : f.assistantMessageEvent?.partial;
+      if (message?.role === "toolResult" && message.toolCallId) {
+        runningTools.delete(message.toolCallId);
+        if (phase === "tool" && !runningTools.size) phase = "work";
+      } else if (message?.role === "assistant" && f.messageId && (hint === "tool" || f.type !== "message_update")) {
+        const messages = next.turns.at(-1)?.assistant;
+        const last = messages?.at(-1);
+        trackAssistantTools(next, last?.id === f.messageId ? last : messages?.find((m) => m.id === f.messageId));
+      }
+      if (hint) {
+        if (hint === "think" && phase !== "think") thinkUntil = at + holdMs;
+        if (hint === "tool") thinkUntil = 0;
+        phase = hint;
+      }
+    }
+    return updateRing(next, at);
   }
 
   // ------------------------------------------------------------------ run lifecycle
@@ -255,11 +379,10 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   let endInfo: { status?: string; message?: string } | undefined;
   let deliveringQueue = false;
 
-  function startRun(): void {
+  function resetRun(): void {
     runEnded = false;
     endInfo = undefined;
-    set((s) => ({ ...s, run: { ...s.run, streaming: true } }));
-    requestRing("work");
+    resetRing();
   }
 
   /**
@@ -290,25 +413,23 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   }
 
   function settle(): void {
-    if (!state.run.streaming && !state.turns.some((t) => t.pending || t.state === "running")) {
-      requestRing("idle");
-      return;
-    }
+    if (!state.run.streaming && !state.turns.some((t) => t.pending || t.state === "running")) return;
     const info = endInfo;
     const last = state.turns.at(-1);
     const completed = info?.status === "completed" && last?.state === "running" && hasUserMessage(last)
       && !last.user.text.trimStart().startsWith("/") ? last.id : undefined;
+    const outcome = info?.status === "error" ? "fail" : info?.status && info.status !== "completed" ? "stop" : "done";
+    resetRing();
     let restore: { text: string; images?: ImageRef[] } | undefined;
     set((s) => {
       const r = finishTurns(s.turns, info?.status, info?.message);
       restore = r.restore;
-      return { ...s, turns: r.turns, run: { ...s.run, streaming: false } };
+      return { ...s, turns: r.turns, run: { state: restore ? settledRing(r.turns.at(-1)) : outcome, streaming: false } };
     });
     if (restore) restoreDraft(restore.text, restore.images);
     if (info?.message && info.status !== "completed") toast(info.message);
     runEnded = true;
     endInfo = undefined;
-    requestRing("idle");
     remember();
     void refreshState();
     void refreshSessions();
@@ -324,12 +445,16 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     }
     runEnded = true;
     endInfo = { status: f.status, message: f.error?.message };
-    requestRing(f.status === "error" ? "fail" : "idle");
     if (f.sessionSettled) settle(); // an aborted prompt reports its settling here and sends no session_settled frame
+    else if (state.run.streaming) {
+      resetRing();
+      set((s) => ({ ...s, run: { streaming: true, state: f.status === "error" ? "fail" : f.status === "aborted" ? "stop" : "done" } }));
+    }
   }
 
   // ------------------------------------------------------------------ state from omp
   function applyState(st: StateData): void {
+    const streaming = !(st.isSettled ?? !st.isStreaming);
     set((s) => ({
       ...s,
       model: st.model ? { provider: st.model.provider, id: st.model.id, name: st.model.name ?? st.model.id, ...(Array.isArray(st.model.input) ? { input: st.model.input } : {}) } : s.model,
@@ -337,9 +462,8 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       sessionFile: st.sessionFile ?? s.sessionFile,
       sessionId: typeof st.sessionId === "string" && st.sessionId ? st.sessionId : s.sessionId,
       todos: st.todoPhases === undefined ? s.todos : parsePhases(st.todoPhases),
-      run: { ...s.run, streaming: !(st.isSettled ?? !st.isStreaming) },
+      run: streaming === s.run.streaming ? s.run : { streaming, state: streaming ? "work" : settledRing(s.turns.at(-1)) },
     }));
-    if (state.run.streaming && state.run.state === "idle") requestRing("work");
   }
 
   async function refreshState(): Promise<void> {
@@ -359,6 +483,10 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     void rpc({ type: "set_title_language", language }).catch(() => {});
   }
 
+  function syncSafeguardLanguage(): void {
+    if (!transportReady || !opts.safeguardLanguage) return;
+    void rpc({ type: "set_safeguard_language", language: opts.safeguardLanguage.get() }).catch(() => {});
+  }
   let listRequest = 0;
   async function refreshSessions(): Promise<void> {
     const request = ++listRequest;
@@ -427,21 +555,20 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   /** Starts a history load. `keepView` leaves the conversation on screen (a cached copy, or the last one before a reconnect) until the load replaces it. */
   function resetSession(keepView = false): void {
     cancelLocalDialogs();
-    clearTimeout(hold?.timer);
-    hold = undefined;
-    runEnded = false;
-    endInfo = undefined;
+    resetRun();
     deliveringQueue = false;
     compactFallbackMode = undefined;
     autoCompaction = undefined;
     dropToolUpdates();
     if (!keepView) resume = undefined;
+    if (!keepView) clearRawStorage();
     set((s) => ({
       ...s,
       ...(keepView ? {} : { turns: [], tools: {}, subagents: [], title: "" }),
       // An older page on its way when the link dropped will not arrive.
       history: keepView ? { ...s.history, status: "idle" } : NEWEST_WINDOW,
-      queue: [], todos: [], dialogs: [], btw: [], loading: true, compacting: false, autoCompactReason: undefined, run: { state: "idle", streaming: false },
+      queue: [], todos: [], dialogs: [], btw: [], loading: true, compacting: false, autoCompactReason: undefined,
+      run: { state: keepView ? settledRing(s.turns.at(-1)) : "idle", streaming: false },
       progress: { warnings: 0, statuses: {}, widgets: [] },
     }));
   }
@@ -471,7 +598,10 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     if (!copy || closed || state.sessionFile !== path || !state.loading || state.turns.length) return;
     // Turn ids are per page load: a saved one could collide with a new one and remount (or merge) rows.
     const turns = copy.turns.map((t) => ({ ...t, id: newTurnId() }));
-    set((s) => ({ ...s, turns, tools: copy.tools, subagents: subagentsFromTools(copy.tools), title: copy.title || s.title }));
+    set((s) => ({
+      ...s, turns, tools: copy.tools, subagents: subagentsFromTools(copy.tools), title: copy.title || s.title,
+      run: s.run.streaming ? s.run : { state: settledRing(turns.at(-1)), streaming: false },
+    }));
   }
 
   /** Opening a saved session: the previous one is let go at once (its frames must not paint over the next), and its copy shows while the child starts. */
@@ -515,7 +645,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
           const title = load.kind !== "tail" && !window.before ? turns[0]?.user.text.slice(0, 60) || s.title : s.title;
           let next: ClientState = {
             ...s, turns, tools, history: window, subagents: subagentsFromTools(tools), title,
-            run: { streaming, state: ring ?? (streaming ? "work" : "idle") },
+            run: { streaming, state: streaming ? "work" : settledRing(last) },
             thinking: { ...s.thinking, resolved: level ?? s.thinking.resolved },
             dialogs: [],
           };
@@ -524,6 +654,15 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
           // What running tools streamed before this page attached: without it a reload shows an empty card.
           for (const update of toolUpdates ?? []) next = applyFrame(next, update, nowMs);
           for (const dialog of dialogs ?? []) next = applyFrame(next, dialog, nowMs);
+          if (streaming) {
+            phase = (partial && ringFor(partial)) ?? (ring === "think" || ring === "tool" ? ring : "work");
+            if (phase === "think") thinkUntil = nowMs + holdMs;
+            for (const assistant of next.turns.at(-1)?.assistant ?? []) trackAssistantTools(next, assistant);
+            for (const update of toolUpdates ?? []) {
+              if (update.toolCallId && next.tools[update.toolCallId]?.status === "running") runningTools.add(update.toolCallId);
+            }
+            next = updateRing(next, nowMs);
+          }
           return { ...next, connection: "ready", loading: false };
         });
         resume = resumeAt;
@@ -679,6 +818,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       awaitingInitialSnapshot = firstAttachment;
       firstAttachment = false;
       syncTitleLanguage();
+      syncSafeguardLanguage();
       if (!awaitingInitialSnapshot) void hydrate();
     });
     unsubscribeTransport = () => { offFrame(); offStatus(); };
@@ -767,7 +907,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     const frames = [...toolUpdates.values()];
     toolUpdates = new Map();
     const at = now();
-    set((s) => frames.reduce((acc, f) => applyFrame(acc, f, at), s));
+    set((s) => frames.reduce((acc, f) => applyRunFrame(acc, f, at), s));
   }
 
   function dropToolUpdates(): void {
@@ -777,13 +917,14 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   }
 
   function onFrame(text: string): void {
-    rawPush("in", text);
     let f: EventFrame | Response;
     try {
       f = JSON.parse(text);
     } catch {
+      rawPush("in", text);
       return;
     }
+    rawPush("in", text, f);
     if (f.type === "response") {
       const r = f as Response;
       const p = pending.get(r.id);
@@ -794,6 +935,13 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       return;
     }
     const ev = f as EventFrame & Record<string, unknown>;
+    for (const cb of [...frameListeners]) {
+      try {
+        cb(ev);
+      } catch {
+        /* frame observers must not disrupt client state updates */
+      }
+    }
     if (ev.type === "cgs_control") {
       // Control is independent of the history load: the host sends it right after the stream opens, and a page that
       // dropped it while hydrating would keep writing into a conversation it no longer controls (ADR 0047).
@@ -821,14 +969,13 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     if (ev.type === "tool_execution_end" || ev.type === "agent_end" || ev.type === "prompt_result" || ev.type === "session_settled" || ev.type === "bridge_exit") flushToolUpdates();
     switch (ev.type) {
       case "bridge_exit":
-        clearTimeout(hold?.timer);
-        hold = undefined;
-        set((s) => ({ ...s, run: { state: "idle", streaming: false } }));
+        resetRing();
+        set((s) => ({ ...s, run: { state: settledRing(s.turns.at(-1)), streaming: false } }));
         toast(t("toast.exited", { code: String(ev.exitCode) }));
         return;
       case "agent_start":
-        set((s) => applyFrame(s, ev, now()));
-        startRun();
+        resetRun();
+        set((s) => ({ ...applyFrame(s, ev, now()), run: { state: "work", streaming: true } }));
         return;
       case "thinking_level_changed":
         set((s) => ({ ...s, thinking: { resolved: (ev.resolved as ThinkingLevel) ?? s.thinking.resolved, configured: (ev.configured as ThinkingLevel | "auto") ?? s.thinking.configured } }));
@@ -873,13 +1020,11 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         else set((s) => applyFrame(s, ev, now())); // dialogs and cancel; other presentation requests are not drawn
         return;
     }
-    set((s) => applyFrame(s, ev, now()));
-    const ring = ringFor(ev);
-    if (ring && state.run.streaming && !runEnded) requestRing(ring);
+    set((s) => applyRunFrame(s, ev, now()));
   }
 
   const unsubscribeLocale = subscribeLocale(syncTitleLanguage);
-
+  const unsubscribeSafeguardLanguage = opts.safeguardLanguage?.subscribe(syncSafeguardLanguage);
   // ------------------------------------------------------------------ compaction
   /** The mode to run when the one in flight fails (quick compaction falls back to a local summary); cleared once it is used or the run ends. */
   let compactFallbackMode: CompactMode | undefined;
@@ -958,6 +1103,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   }
 
   // ------------------------------------------------------------------ actions
+  let statsInFlight: Promise<StatsView> | undefined;
   const actions: Actions = {
     async send(text, images) {
       const textTrimmed = text.trim();
@@ -980,10 +1126,8 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         return;
       }
       const turn: Turn = { id: newTurnId(), user: { text: textTrimmed, ...(images?.length ? { images } : {}) }, assistant: [], state: "running", startedAt: now(), pending: true };
-      runEnded = false;
-      endInfo = undefined;
-      set((s) => ({ ...s, turns: [...s.turns, turn], title: s.title || textTrimmed.slice(0, 60) || "…", run: { ...s.run, streaming: true } }));
-      requestRing("work");
+      resetRun();
+      set((s) => ({ ...s, turns: [...s.turns, turn], title: s.title || textTrimmed.slice(0, 60) || "…", run: { state: "work", streaming: true } }));
       try {
         const r = await rpc<{ agentInvoked?: boolean }>({ type: "prompt", message: textTrimmed, ...toImageContent(images) });
         if (epoch !== current) return;
@@ -993,13 +1137,16 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         }
         if (r?.agentInvoked === false) {
           // handled locally (a slash command): no model turn follows, the message stays
-          set((s) => ({ ...s, turns: s.turns.map((x) => (x.id === turn.id ? { ...x, pending: false, state: "done" } : x)), run: { ...s.run, streaming: false } }));
-          requestRing("idle");
+          resetRing();
+          set((s) => ({ ...s, turns: s.turns.map((x) => (x.id === turn.id ? { ...x, pending: false, state: "done" } : x)), run: { state: "done", streaming: false } }));
         }
       } catch (e) {
         if (epoch !== current) return;
-        set((s) => ({ ...s, turns: s.turns.filter((x) => x.id !== turn.id), run: { ...s.run, streaming: false } }));
-        requestRing("idle");
+        resetRing();
+        set((s) => {
+          const turns = s.turns.filter((x) => x.id !== turn.id);
+          return { ...s, turns, run: { state: settledRing(turns.at(-1)), streaming: false } };
+        });
         restoreDraft(textTrimmed, images);
         toast(errorMessage(e));
       }
@@ -1038,6 +1185,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       }),
     restoreDraft,
     notify: toast,
+    dismissToast,
     answerDialog: (id: string, answer: DialogAnswer) => {
       const settle = localAnswers.get(id);
       if (settle) {
@@ -1052,6 +1200,16 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       }
       sendFrame(JSON.stringify({ type: "extension_ui_response", id, ...answer }));
       set((s) => ({ ...s, dialogs: s.dialogs.filter((d) => d.id !== id) }));
+    },
+    reportDialogActivity: (id: string, active: boolean, timeoutMs = 15_000) => {
+      if (!transportReady || !canWrite()) return;
+      if (!state.dialogs.some((d) => d.id === id)) return;
+      sendFrame(JSON.stringify({
+        type: "extension_ui_activity",
+        id,
+        active,
+        ...(active ? {} : { timeoutMs }),
+      }));
     },
     compact: (mode) =>
       guard(async () => {
@@ -1145,30 +1303,33 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       const r = await rpc<{ messages?: RawMessage[]; nextByte?: number; reset?: boolean }>({ type: "get_subagent_messages", subagentId: id, ...(fromByte ? { fromByte } : {}) });
       return { messages: r.messages ?? [], nextByte: r.nextByte ?? fromByte ?? 0, reset: r.reset === true };
     },
-    loadStats: async () => {
-      const [totals, entries, subs] = await Promise.all([
-        rpc<SessionTotals>({ type: "get_session_stats" }),
-        rpc<{ entries: SessionEntry[]; leafId?: string | null }>({ type: "get_entries" }),
-        rpc<{ subagents?: SubagentSnapshot[] }>({ type: "get_subagents" }).catch(() => ({ subagents: [] as SubagentSnapshot[] })),
-      ]);
-      const subagents = subs.subagents ?? [];
-      const main = activeBranch(entries.entries, entries.leafId).flatMap((e) => (e.message ? [e.message as UsageMessage] : []));
-      // Only live ones are read from their transcripts: finished runs are already in the task tool result above.
-      const theirs = await Promise.all(
-        subagents.filter((s) => s.status === "running" || s.status === "pending").map((s) =>
-          rpc<{ messages?: UsageMessage[] }>({ type: "get_subagent_messages", subagentId: s.id }).then(
-            (r) => r.messages ?? [],
-            () => [] as UsageMessage[],
+    loadStats: () => {
+      if (statsInFlight) return statsInFlight;
+      statsInFlight = (async () => {
+        const [totals, entries, subs] = await Promise.all([
+          rpc<SessionTotals>({ type: "get_session_stats" }),
+          rpc<{ entries: SessionEntry[]; leafId?: string | null }>({ type: "get_entries" }),
+          rpc<{ subagents?: SubagentSnapshot[] }>({ type: "get_subagents" }).catch(() => ({ subagents: [] as SubagentSnapshot[] })),
+        ]);
+        const subagents = subs.subagents ?? [];
+        const main = activeBranch(entries.entries, entries.leafId).flatMap((e) => (e.message ? [e.message as UsageMessage] : []));
+        // Only live ones are read from their transcripts: finished runs are already in the task tool result above.
+        const theirs = await Promise.all(
+          subagents.filter((s) => s.status === "running" || s.status === "pending").map((s) =>
+            rpc<{ messages?: UsageMessage[] }>({ type: "get_subagent_messages", subagentId: s.id }).then(
+              (r) => r.messages ?? [],
+              () => [] as UsageMessage[],
+            ),
           ),
-        ),
-      );
-      return buildStats(totals, [main, ...theirs], subagents);
+        );
+        return buildStats(totals, [main, ...theirs], subagents);
+      })().finally(() => {
+        statsInFlight = undefined;
+      });
+      return statsInFlight;
     },
     sendRaw: (json) => void sendFrame(json),
-    clearRaw: () => {
-      rawFrames.length = 0;
-      for (const cb of rawListeners) cb();
-    },
+    clearRaw: clearRawStorage,
     refreshSessions,
     refreshAccount,
     takeControl: () =>
@@ -1179,21 +1340,21 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         await host.takeControl(child);
       }),
     completePath: (typed) => host.complete(typed),
-    listDir: (dir) => workspace().list(state.activeCwd, dir),
-    readFile: (path) => workspace().read(state.activeCwd, path),
-    gitStatus: () => workspace().gitStatus(state.activeCwd),
-    gitDiff: (path, target) => workspace().gitDiff(state.activeCwd, path, target),
-    gitStage: (paths) => workspace().gitStage(state.activeCwd, paths),
-    gitUnstage: (paths) => workspace().gitUnstage(state.activeCwd, paths),
-    gitDiscard: (paths) => workspace().gitDiscard(state.activeCwd, paths),
-    gitCommit: (message) => workspace().gitCommit(state.activeCwd, message),
-    gitFetch: () => workspace().gitFetch(state.activeCwd),
-    gitPull: () => workspace().gitPull(state.activeCwd),
-    gitPush: () => workspace().gitPush(state.activeCwd),
-    gitBranches: () => workspace().gitBranches(state.activeCwd),
-    gitCheckout: (branch, create) => workspace().gitCheckout(state.activeCwd, branch, create),
-    gitLog: (limit) => workspace().gitLog(state.activeCwd, limit),
-    gitCommitFiles: (hash) => workspace().gitCommitFiles(state.activeCwd, hash),
+    listDir: async (dir) => workspace().list(state.activeCwd, dir),
+    readFile: async (path) => workspace().read(state.activeCwd, path),
+    gitStatus: async () => workspace().gitStatus(state.activeCwd),
+    gitDiff: async (path, target) => workspace().gitDiff(state.activeCwd, path, target),
+    gitStage: async (paths) => workspace().gitStage(state.activeCwd, paths),
+    gitUnstage: async (paths) => workspace().gitUnstage(state.activeCwd, paths),
+    gitDiscard: async (paths) => workspace().gitDiscard(state.activeCwd, paths),
+    gitCommit: async (message) => workspace().gitCommit(state.activeCwd, message),
+    gitFetch: async () => workspace().gitFetch(state.activeCwd),
+    gitPull: async () => workspace().gitPull(state.activeCwd),
+    gitPush: async () => workspace().gitPush(state.activeCwd),
+    gitBranches: async () => workspace().gitBranches(state.activeCwd),
+    gitCheckout: async (branch, create) => workspace().gitCheckout(state.activeCwd, branch, create),
+    gitLog: async (limit) => workspace().gitLog(state.activeCwd, limit),
+    gitCommitFiles: async (hash) => workspace().gitCommitFiles(state.activeCwd, hash),
     watchWorkspace: (listener) => host.workspace?.watch(state.activeCwd, listener) ?? (() => {}),
   };
 
@@ -1237,10 +1398,15 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     },
     actions,
     raw,
+    subscribeFrames: (cb) => {
+      frameListeners.add(cb);
+      return () => frameListeners.delete(cb);
+    },
     suspend: () => {
       if (closed || opts.incognito) return;
       ++navigation;
       detach();
+      clearRawStorage();
       newSessionStartedAt = undefined;
       set((s) => ({ ...s, connection: "closed", loading: false }));
     },
@@ -1254,10 +1420,15 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       clearInterval(poll);
       clearInterval(accountPoll);
       stopAccountWatch?.();
-      clearTimeout(hold?.timer);
+      resetRing();
+      clearTimeout(toastTimer);
+      toastTimer = undefined;
       dropToolUpdates();
       unsubscribeLocale();
+      unsubscribeSafeguardLanguage?.();
       detach();
+      clearRawStorage();
+      frameListeners.clear();
     },
   };
 }

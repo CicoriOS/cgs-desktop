@@ -3,10 +3,10 @@ import type { TodoPhase } from "../core/types";
 import { useT } from "../i18n";
 
 /** Read-only: omp owns task status. The marks show progress, not editable checkboxes. */
-export function TodoList({ phases }: { phases: readonly TodoPhase[] }) {
+export function TodoList({ phases, compact = false }: { phases: readonly TodoPhase[]; compact?: boolean }) {
   const t = useT();
   return (
-    <div className="todo-list">
+    <div className={compact ? "todo-list todo-compact" : "todo-list"}>
       {phases.map((phase, i) => (
         <div className="todo-phase" key={i}>
           {phase.name && <div className="todo-phase-name">{phase.name}</div>}

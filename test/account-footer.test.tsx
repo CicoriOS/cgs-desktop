@@ -3,7 +3,9 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
 import { createClient } from "../src/core/client";
-import type { AccountSnapshot, DeviceAccountSnapshot } from "../src/core/types";
+import type { AccountSnapshot, Actions, Client, ClientState, DeviceAccountSnapshot } from "../src/core/types";
+import { initialState } from "../src/core/reducer";
+import type { SidebarTabs } from "../src/ui/Sidebar";
 import DesktopAccountFooter from "../src/desktop/AccountFooter";
 import { AccountFooter } from "../src/ui/AccountFooter";
 import { ClientProvider } from "../src/ui/client-context";
@@ -53,7 +55,7 @@ test("the browser footer shows the wallet balance straight away and no signed-in
 });
 
 test("the desktop footer keeps the signed-in user under the usage", async () => {
-  const document = await footer(DesktopAccountFooter, snapshot);
+  const document = await footer((props) => <DesktopAccountFooter {...props} account={snapshot} />, snapshot);
   expect(document.querySelector("#usage")?.textContent).toContain("¥19.90");
   expect(document.querySelector("#side-user .user-name")?.textContent).toBe("alice");
   expect(document.querySelector("#side-user .avatar")).not.toBeNull();
@@ -77,4 +79,53 @@ test("the browser footer shows device quotas without inventing a CGS wallet", as
   expect(document.querySelector(".provider-quota .usage-bar")?.getAttribute("data-tone")).toBe("high");
   expect(document.body.textContent).not.toContain("Custom API");
   expect(document.querySelector("#usage")).toBeNull();
+});
+
+test("the desktop sidebar keeps its shared wallet and quotas when switching to a blank client", async () => {
+  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  Object.assign(window, { cgsDesktop: { host: {} } });
+  vi.stubGlobal("window", window);
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.resetModules();
+  const [{ ClientProvider }, { Sidebar }] = await Promise.all([
+    import("../src/ui/client-context"), import("../src/ui/Sidebar"),
+  ]);
+  const client = (state: ClientState): Client => ({
+    getState: () => state, subscribe: () => () => {}, actions: {} as Actions,
+    raw: { frames: () => [], subscribe: () => () => {} },
+    close: () => {},
+  });
+  const signedIn = client({ ...initialState(), account: { ...snapshot, displayName: "Per-tab account" } });
+  const blank = client(initialState());
+  const tabs: SidebarTabs = {
+    workspaces: [], children: [], liveSessions: new Map(), activeCwd: "", title: "",
+    account: snapshot,
+    providerQuotas: [
+      { providerId: "openai-codex", displayName: "Codex", stale: false, fetchedAt: 0, windows: [{ id: "5h", label: "5h", usedPercent: 85, remainingPercent: 15 }] },
+    ],
+    onNavigate: vi.fn(), onNewTab: vi.fn(), onOpenSession: vi.fn(), onAddWorkspace: vi.fn(),
+    onIncognito: vi.fn(), onOpenArchive: vi.fn(), onPinWorkspace: vi.fn(), onRemoveWorkspace: vi.fn(),
+  };
+  const root = createRoot(document.getElementById("root") as unknown as HTMLElement);
+  const render = (active: Client) => act(async () => {
+    root.render(<ClientProvider client={active}><Sidebar tabs={tabs} onAddWorkspace={tabs.onAddWorkspace} onNavigate={tabs.onNavigate} onOpenSettings={() => {}} /></ClientProvider>);
+  });
+  try {
+    await render(signedIn);
+    // Resolve the footer's actual lazy import before asserting continuity.
+    await act(async () => { await import("../src/desktop/AccountFooter"); });
+    const wallet = document.querySelector("#usage");
+    const quota = document.querySelector(".provider-quota");
+    expect(wallet?.textContent).toContain("¥19.90");
+    expect(quota?.textContent).toContain("15%");
+    expect(document.querySelector("#side-user .user-name")?.textContent).toBe("alice");
+    await render(blank);
+    expect(document.querySelector("#usage")).toBe(wallet);
+    expect(document.querySelector(".provider-quota")).toBe(quota);
+    expect(document.querySelector("#side-user .user-name")?.textContent).toBe("alice");
+    expect(document.querySelector("#side-user .skeleton")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
 });

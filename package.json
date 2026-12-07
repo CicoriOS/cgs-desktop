@@ -16,7 +16,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "build:desktop": "vite build --mode desktop --base=./",
-    "dist:linux": "bun run build:desktop && electron-builder --linux AppImage --x64 --publish never && node installer/linux/build.mjs",
+    "dist:linux": "bun run build:desktop && electron-builder --linux AppImage --x64 --publish never",
+    "dist:linux:whale": "bun scripts/build-whale-appimage.mjs",
     "dist:win": "node scripts/fetch-win-bundle.mjs && bun run build:desktop && electron-builder --win --x64 --publish never",
     "smoke:desktop": "xvfb-run -a electron test/desktop/smoke/main.mjs --no-sandbox",
     "smoke:desktop-plugins": "xvfb-run -a electron test/desktop/plugins-smoke.mjs --no-sandbox",
@@ -44,6 +45,7 @@
     "cn-fontsource-975-maru-sc-regular": "^1.0.1",
     "electron-updater": "^6.8.11",
     "highlight.js": "^11.12.0",
+    "katex": "^0.19.1",
     "lucide-react": "^1.82.0",
     "mermaid": "^12.3.0"
   },
@@ -92,7 +94,8 @@
     ],
     "asar": true,
     "asarUnpack": [
-      "desktop/plugins/**/*"
+      "desktop/plugins/**/*",
+      "desktop/runtime/**/*"
     ],
     "publish": [
       {

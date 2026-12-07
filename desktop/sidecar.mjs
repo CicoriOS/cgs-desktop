@@ -40,6 +40,7 @@ export class Sidecar extends EventEmitter {
   #restartMaxMs;
   #handshakeTimeoutMs;
   #now;
+  #confirmTakeover;
 
   #child;
   #generation = 0;
@@ -56,6 +57,7 @@ export class Sidecar extends EventEmitter {
   #shutdown;
   #restartTimer;
   #handshakeTimer;
+  #takeoverAbort;
 
   #lines = [];
   #logStream;
@@ -74,6 +76,7 @@ export class Sidecar extends EventEmitter {
     restartMaxMs = 10_000,
     handshakeTimeoutMs = 15_000,
     now = Date.now,
+    confirmTakeover,
   } = {}) {
     super();
     this.#command = command;
@@ -87,6 +90,7 @@ export class Sidecar extends EventEmitter {
     this.#restartMaxMs = restartMaxMs;
     this.#handshakeTimeoutMs = handshakeTimeoutMs;
     this.#now = now;
+    this.#confirmTakeover = confirmTakeover;
     if (!command) {
       // Nothing to run: the page gets the reason instead of a restart loop (cgs not found, protocol override broken).
       const reason = failure ?? { error: "cgs_not_found" };
@@ -151,24 +155,30 @@ export class Sidecar extends EventEmitter {
     clearTimeout(this.#restartTimer);
     this.#restartTimer = undefined;
     this.#clearHandshake();
+    this.#takeoverAbort?.abort();
+    this.#takeoverAbort = undefined;
     const child = this.#child;
-    if (!child) {
-      this.#status = "down";
-      this.#detail = {};
-      return;
-    }
-    const closed = new Promise((resolve) => child.once("close", resolve));
     try {
-      child.stdin?.write('{"type":"shutdown"}\n');
-      child.stdin?.end();
-    } catch {
-      /* the pipe is already gone */
+      if (!child) {
+        this.#status = "down";
+        this.#detail = {};
+        return;
+      }
+      const closed = new Promise((resolve) => child.once("close", resolve));
+      try {
+        child.stdin?.write('{"type":"shutdown"}\n');
+        child.stdin?.end();
+      } catch {
+        /* the pipe is already gone */
+      }
+      if (await settles(closed, SHUTDOWN_GRACE_MS)) return;
+      killChild(child, "SIGTERM");
+      if (await settles(closed, SHUTDOWN_KILL_MS)) return;
+      killChild(child, "SIGKILL");
+      await settles(closed, SHUTDOWN_KILL_MS);
+    } finally {
+      this.#closeLogStream();
     }
-    if (await settles(closed, SHUTDOWN_GRACE_MS)) return;
-    killChild(child, "SIGTERM");
-    if (await settles(closed, SHUTDOWN_KILL_MS)) return;
-    killChild(child, "SIGKILL");
-    await settles(closed, SHUTDOWN_KILL_MS);
   }
 
   #spawnChild() {
@@ -261,9 +271,33 @@ export class Sidecar extends EventEmitter {
       case "event":
         if (typeof message.name === "string") this.emit("event", message.name, message.data);
         return;
+      case "daemon-takeover":
+        void this.#answerTakeover(message);
+        return;
       default:
         if (MUX_TYPES.has(message.type)) this.emit("message", message);
         else this.#record(`unknown sidecar message: ${message.type}`);
+    }
+  }
+
+  async #answerTakeover({ id, daemon }) {
+    const child = this.#child;
+    const generation = this.#generation;
+    if (!child || this.#stopping) return;
+    if (typeof id !== "string" || !Number.isSafeInteger(daemon?.pid) || typeof daemon.build !== "string" || !Number.isFinite(daemon.startedAt)) return;
+    this.#takeoverAbort?.abort();
+    const abort = new AbortController();
+    this.#takeoverAbort = abort;
+    let accepted = false;
+    try {
+      accepted = (await this.#confirmTakeover?.(daemon, { signal: abort.signal })) === true;
+    } catch (error) {
+      if (!abort.signal.aborted) this.#record(`daemon takeover confirmation failed: ${String(error)}`);
+    } finally {
+      if (this.#takeoverAbort === abort) this.#takeoverAbort = undefined;
+    }
+    if (!abort.signal.aborted && !this.#stopping && generation === this.#generation && child === this.#child) {
+      this.send({ type: "daemon-takeover-response", id, accepted });
     }
   }
 
@@ -271,6 +305,11 @@ export class Sidecar extends EventEmitter {
     this.#handshakeSeen = true;
     this.#clearHandshake();
     const cli = typeof message.cli === "string" ? message.cli : "";
+    if (message.error === "daemon_guard_required") {
+      this.#fatal = { error: message.error };
+      this.#setStatus("down", this.#fatal);
+      return;
+    }
     if (message.protocol !== this.#protocol) {
       // No fallback to an older or newer protocol (ADR 0041, local-channel.md §2): the page asks the user to update.
       this.#fatal = { error: "protocol_mismatch", protocol: typeof message.protocol === "number" ? message.protocol : 0, cli };
@@ -287,6 +326,8 @@ export class Sidecar extends EventEmitter {
     if (generation !== this.#generation || child !== this.#child) return;
     this.#child = undefined;
     this.#clearHandshake();
+    this.#takeoverAbort?.abort();
+    this.#takeoverAbort = undefined;
     this.#rejectPending("link_down");
     if (this.#stopping) {
       this.#status = "down";
@@ -361,6 +402,16 @@ export class Sidecar extends EventEmitter {
     } catch {
       this.#logBroken = true;
       return undefined;
+    }
+  }
+  #closeLogStream() {
+    const stream = this.#logStream;
+    this.#logStream = undefined;
+    if (!stream) return;
+    try {
+      stream.end();
+    } catch {
+      /* ignore log stream close errors */
     }
   }
 }

@@ -3,9 +3,10 @@
 import type { CompactMode } from "./compact";
 import type { RawMessage } from "./messages";
 import type { SettingsApi } from "./settings";
+import type { EventFrame } from "./reducer";
 import type { StatsView } from "./stats";
 
-export type RingState = "idle" | "think" | "work" | "ok" | "fail" | "stop";
+export type RingState = "idle" | "work" | "think" | "tool" | "ok" | "fail" | "stop" | "done";
 
 /** omp's thinking levels as `get_available_thinking_levels` returns them. */
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -261,8 +262,8 @@ export interface ClientState {
   turns: Turn[];
   /** toolCallId -> call. Turn items refer to it by id. */
   tools: Record<string, ToolCall>;
-  /** `state` is what the ring shows (it already includes the thinking hold); `streaming` is omp's own flag. */
-  run: { state: RingState; streaming: boolean };
+  /** Shared display state, including the thinking hold and tool pulses; `streaming` is omp's run flag. */
+  run: { state: RingState; streaming: boolean; pulse?: true };
   /** Compaction, retries, extension statuses and widgets: what the agent reports about itself while it works. */
   progress: RunProgress;
   /** Messages sent while the agent was busy and not yet delivered (`queue_update`). */
@@ -324,11 +325,14 @@ export interface Actions {
   removeQueued(index: number, restore?: boolean): Promise<void>;
   /** Shows a short notice (toast). */
   notify(text: string): void;
+  /** Clears the current toast from state so switching/reopening tabs never replays it. */
+  dismissToast(seq?: number): void;
   /** Puts text, pictures and file references (absolute paths) into the composer editor. */
   restoreDraft(text: string, images?: ImageRef[], refs?: string[]): void;
   /** Answers (or cancels) the dialog with this id; omp stops waiting for it. */
   answerDialog(id: string, answer: DialogAnswer): void;
-  /** Runs `/compact <mode>`: omp compacts the session context and reports the result as a notice. Refused while the agent runs. */
+  /** Signals whether the user is actively present in this dialog's tab (`extension_ui_activity`, ADR 0084). */
+  reportDialogActivity(id: string, active: boolean, timeoutMs?: number): void;
   compact(mode: CompactMode): Promise<void>;
   newSession(cwd?: string): Promise<void>;
   openSession(path: string, cwd: string): Promise<void>;
@@ -409,7 +413,7 @@ export interface ChildStatus {
   sessionPath?: string;
   title?: string;
   updatedAt: number;
-  ring: "idle" | "work" | "think";
+  ring: "idle" | "work" | "think" | "tool";
   level: ThinkingLevel;
   unseen: boolean;
   /** Who may write to this conversation now (ADR 0047). Absent when nobody does. */
@@ -649,6 +653,7 @@ export interface Client {
   subscribe(cb: () => void): () => void;
   actions: Actions;
   raw: RawLog;
+  subscribeFrames?(cb: (frame: EventFrame) => void): () => void;
   close(): void;
 }
 

@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
-import { useActions, useReadOnly } from "./client-context";
+import { useActions, useClientState, useReadOnly } from "./client-context";
 import { CompactSplit } from "./CompactButton";
 import { formatCost, formatPercent, formatTokens } from "./format";
-import { CloseIcon } from "./icons";
 import { cacheHitRate, type ContextGauge, fill, type StatsView, type Tokens } from "../core/stats";
 import { useT } from "../i18n";
 
@@ -40,39 +39,60 @@ function Counts({ u }: { u: Tokens }) {
 }
 
 /** Usage of the current session: tokens and cost per model, cache hit rate, how full each agent's context window is. */
-export function StatsPanel({ onClose }: { onClose: () => void }) {
+export function StatsPanel({ active = true }: { active?: boolean }) {
   const t = useT();
   const actions = useActions();
   const readOnly = useReadOnly();
+  const streaming = useClientState((s) => s.run.streaming);
+  const compacting = useClientState((s) => s.compacting);
+  const turnsCount = useClientState((s) => s.turns.length);
+  const runningSubagents = useClientState((s) => s.subagents.some((sub) => sub.status === "running" || sub.status === "pending"));
+  const busy = streaming || compacting || runningSubagents;
   const [view, setView] = useState<StatsView>();
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    if (!active) return;
     let live = true;
-    const load = () =>
-      actions.loadStats().then(
-        (v) => live && (setView(v), setFailed(false)),
-        () => live && setFailed(true),
-      );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const isVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!live || !busy || !isVisible()) return;
+      timer = setTimeout(() => {
+        void load();
+      }, REFRESH_MS);
+    };
+    const load = async () => {
+      try {
+        const v = await actions.loadStats();
+        if (!live) return;
+        setView(v);
+        setFailed(false);
+      } catch {
+        if (live) setFailed(true);
+      } finally {
+        schedule();
+      }
+    };
+    const onVisibility = () => {
+      if (!live) return;
+      if (isVisible()) void load();
+      else clearTimeout(timer);
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
     void load();
-    const timer = setInterval(load, REFRESH_MS);
     return () => {
       live = false;
-      clearInterval(timer);
+      clearTimeout(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [actions]);
+  }, [actions, active, busy, turnsCount]);
 
   return (
-    <div id="stats-panel">
-      <div className="btw-head">
-        <b>{t("stats.title")}</b>
-        <span className="grow" />
-        <button type="button" className="icon small" title={t("common.close")} onClick={onClose}>
-          <CloseIcon />
-        </button>
-      </div>
+    <div className="stats-pane">
       <div className="st-body">
-        {!view && <div className="muted">{failed ? t("stats.failed") : t("common.loading")}</div>}
+        {!view && <div className="right-note">{failed ? t("stats.failed") : t("right.loading")}</div>}
         {view && (
           <>
             <section>

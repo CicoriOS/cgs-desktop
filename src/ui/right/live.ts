@@ -4,12 +4,12 @@ import { useActions, useClientState } from "../client-context";
 const SETTLE_MS = 150;
 
 /** A number that goes up after the active workspace changed and went quiet: add it to what a view loads on, and it reloads live. */
-export function useWorkspaceTick(): number {
+export function useWorkspaceTick(enabled = true): number {
   const actions = useActions();
   const cwd = useClientState((s) => s.activeCwd);
   const [tick, setTick] = useState(0);
   useEffect(() => {
-    if (!cwd) return;
+    if (!enabled || !cwd) return;
     let timer: number | undefined;
     const stop = actions.watchWorkspace(() => {
       window.clearTimeout(timer);
@@ -19,6 +19,6 @@ export function useWorkspaceTick(): number {
       stop();
       window.clearTimeout(timer);
     };
-  }, [actions, cwd]);
+  }, [actions, cwd, enabled]);
   return tick;
 }

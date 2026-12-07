@@ -46,15 +46,14 @@ html[data-drop-target="workspace"] #sidebar .drop-hint {
 .close-prompt-actions button:hover { background: var(--hover); }
 .close-prompt-actions .close-prompt-background { border-color: var(--accent); color: var(--accent); }
 
-/* A native app's chrome is not text: labels, menus and cards cannot be selected or copied. Only conversation content,
-   file and diff bodies, the RPC log, form fields and the sign-in link are text on purpose. */
+/* Selection is for conversation and /btw content, file and diff bodies, the RPC log, form fields and the sign-in link. */
 html[data-shell="desktop"] body { -webkit-user-select: none; user-select: none; }
 html[data-shell="desktop"] :is(
   input, textarea, [contenteditable]:not([contenteditable="false"]),
-  .transcript, .sub-body, .file-body, .chg-diff, #rpc-log
+  .transcript, .sub-body, .file-body, .chg-diff, #rpc-log, .btw-item
 ) { -webkit-user-select: text; user-select: text; }
 /* Controls inside a text region stay chrome: dragging across a button must not select its label. */
-html[data-shell="desktop"] :is(.transcript, .sub-body, .file-body, .chg-diff, #rpc-log) :is(button, summary, .actions) { -webkit-user-select: none; user-select: none; }
+html[data-shell="desktop"] :is(.transcript, .sub-body, .file-body, .chg-diff, #rpc-log, .btw-item) :is(button, summary, .actions) { -webkit-user-select: none; user-select: none; }
 
 /* Right-click menu of a workspace row. */
 #ws-menu { position: fixed; z-index: 80; min-width: 216px; padding: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 30px rgba(0, 0, 0, .16); }

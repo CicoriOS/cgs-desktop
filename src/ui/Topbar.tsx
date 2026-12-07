@@ -3,7 +3,7 @@ import { useActions, useClientState, useReadOnly } from "./client-context";
 import { FEATURES } from "./features";
 import { desktop } from "./desktop";
 import { plainTitle } from "./format";
-import { ChatBubbleIcon, GaugeIcon, SidebarLeftIcon, SidebarRightIcon } from "./icons";
+import { SidebarLeftIcon, SidebarRightIcon } from "./icons";
 import { setLocale, useLocale, useT } from "../i18n";
 import { WindowControls } from "./WindowControls";
 
@@ -44,9 +44,10 @@ function Title() {
   );
 }
 
-export function Topbar({ onToggleSide, onToggleRight, onToggleBtw, onToggleStats, inSession, firstRun }: { onToggleSide: () => void; onToggleRight: () => void; onToggleBtw: () => void; onToggleStats: () => void; inSession: boolean; /** No workspace yet: no button here has anything to act on. */ firstRun: boolean }) {
+export function Topbar({ onToggleSide, onToggleRight, inSession, firstRun }: { onToggleSide: () => void; onToggleRight: () => void; inSession: boolean; /** No workspace yet: no button here has anything to act on. */ firstRun: boolean }) {
   const t = useT();
   const locale = useLocale();
+  const showRightToggle = !firstRun && (FEATURES.rightPanel || inSession);
   return (
     <header id="topbar">
       {!firstRun && (
@@ -56,20 +57,10 @@ export function Topbar({ onToggleSide, onToggleRight, onToggleBtw, onToggleStats
       )}
       <Title />
       <span className="grow" />
-      {inSession && (
-        <>
-          <button type="button" className="icon" title={t("stats.open")} onClick={onToggleStats}>
-            <GaugeIcon />
-          </button>
-          <button type="button" className="icon" title={t("btw.open")} onClick={onToggleBtw}>
-            <ChatBubbleIcon />
-          </button>
-        </>
-      )}
       {!desktop && <button type="button" className="lang" title={t("lang.switch")} onClick={() => setLocale(locale === "zh" ? "en" : "zh")}>
         {locale === "zh" ? "EN" : "中"}
       </button>}
-      {FEATURES.rightPanel && !firstRun && (
+      {showRightToggle && (
         <button type="button" className="icon" title={t("side.toggleRight")} onClick={onToggleRight}>
           <SidebarRightIcon />
         </button>

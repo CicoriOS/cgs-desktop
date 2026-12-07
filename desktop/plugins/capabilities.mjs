@@ -3,6 +3,7 @@ import { constants as FILE } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runProcess } from "../run-process.mjs";
+import { safeSend } from "../safe-send.mjs";
 import { pluginError } from "./errors.mjs";
 import { inside } from "./files.mjs";
 import { importSession } from "./session-import.mjs";
@@ -186,11 +187,15 @@ export function createPluginCapabilities({ surfaces, requestHost, resolveBun, ru
         if (!win || win.isDestroyed()) throw new Error("No desktop workspace window");
         if (method === "session.fill") {
           if (typeof args[0] !== "string" || args[0].length > 100_000) throw new Error("Invalid draft text");
-          win.webContents.send("cgs:desktop-plugins:session-command", { kind: "fill", text: args[0] });
+          if (!safeSend(win.webContents, "cgs:desktop-plugins:session-command", { kind: "fill", text: args[0] })) {
+            throw new Error("No desktop workspace window");
+          }
         } else if (method === "session.select") {
           const target = args[0];
           if (!target || typeof target.childId !== "string" || !target.childId || target.childId.length > 128) throw new Error("Expected a local child ID");
-          win.webContents.send("cgs:desktop-plugins:session-command", { kind: "select", target: { childId: target.childId } });
+          if (!safeSend(win.webContents, "cgs:desktop-plugins:session-command", { kind: "select", target: { childId: target.childId } })) {
+            throw new Error("No desktop workspace window");
+          }
         }
         if (method !== "session.fill") {
           if (win.isMinimized()) win.restore();

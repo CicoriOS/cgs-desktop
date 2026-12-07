@@ -92,6 +92,25 @@ test("the snapshot carries sanitized current-tab state only", async () => {
   expect(encoded).not.toContain("notes.txt");
 });
 
+test("desktop ring additions preserve the plugin activity protocol", async () => {
+  const { reporter, snapshots } = harness();
+  const { socket, client } = await connected();
+  reporter.attach("t1", client, false);
+  reporter.select("t1");
+
+  socket.push({ type: "agent_start" });
+  socket.push({ type: "tool_execution_start", toolCallId: "c1", toolName: "bash" });
+  await tick();
+  expect(client.getState().run.state).toBe("tool");
+  expect(snapshots.at(-1)).toMatchObject({ ring: "work", runningCount: 1 });
+
+  socket.push({ type: "tool_execution_end", toolCallId: "c1", toolName: "bash" });
+  socket.push({ type: "session_settled" });
+  await tick();
+  expect(client.getState().run.state).toBe("done");
+  expect(snapshots.at(-1)).toMatchObject({ ring: "idle", runningCount: 0 });
+});
+
 test("an incognito tab reports no child id, model or fallback", async () => {
   const { reporter, snapshots, signals } = harness();
   const { socket, client } = await connected();

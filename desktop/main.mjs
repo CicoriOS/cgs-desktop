@@ -5,18 +5,19 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, screen, session, shell, Tray } from "electron";
+import packageMetadata from "../package.json" with { type: "json" };
 import { APP_URL, handleAppRequests, registerAppScheme } from "./app-protocol.mjs";
 import { registerArchiveIpc } from "./archive.mjs";
 import { SHELL_SYNC, createCliSync, registerCliSyncIpc, restartConfirmer } from "./cli-sync.mjs";
 import { CORE_CHANNELS, createCoreUpdate, registerCoreUpdateIpc } from "./core-update.mjs";
-import { requestHost, shutdownLocalHost, startLocalHost } from "./host-ipc.mjs";
+import { prepareLocalHost, requestHost, shutdownLocalHost, startLocalHost } from "./host-ipc.mjs";
 import { createImagePreview } from "./image-preview.mjs";
 import { resolveBun } from "./platform.mjs";
 import { startDesktopPlugins } from "./plugins/desktop.mjs";
 import { pluginScheme } from "./plugins/surfaces.mjs";
 import { createTabWindows } from "./tab-windows.mjs";
-import { bundledToolsDir } from "./toolchain/paths.mjs";
 import { startResident } from "./resident.mjs";
+import { safeSend, trackWebContents } from "./safe-send.mjs";
 import { createUpdater, registerUpdaterIpc } from "./updater.mjs";
 import { registerWorkspaceIpc } from "./workspace.mjs";
 
@@ -31,6 +32,13 @@ const distRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "
 const url = devUrl ?? APP_URL;
 /** `?demo` is in-memory: no sidecar, so the demo dev shell never touches the real daemon. */
 const demo = new URL(url).searchParams.has("demo");
+const guardModule = app.isPackaged
+  ? path.join(`${app.getAppPath()}.unpacked`, "desktop", "runtime", "guarded-worker.mjs")
+  : fileURLToPath(new URL("./runtime/guarded-worker.mjs", import.meta.url));
+
+if (app.isPackaged && packageMetadata.cgsBaseUrl && !process.env.CGS_BASE_URL?.trim()) {
+  process.env.CGS_BASE_URL = packageMetadata.cgsBaseUrl;
+}
 
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
@@ -38,6 +46,8 @@ let plugins;
 if (app.isPackaged) registerAppScheme(protocol, demo ? [] : [pluginScheme]);
 else if (!demo) protocol.registerSchemesAsPrivileged([pluginScheme]);
 const mainWindows = new Set();
+const unresponsiveWindows = new Set();
+const rendererCrashes = new WeakMap();
 app.on("will-quit", (event) => {
   if (!plugins) return;
   const stopping = plugins.shutdown();
@@ -47,19 +57,33 @@ app.on("will-quit", (event) => {
 });
 
 const broadcast = (channel, ...args) => {
-  for (const win of mainWindows) if (!win.webContents.isDestroyed()) win.webContents.send(channel, ...args);
+  for (const win of mainWindows) safeSend(win.webContents, channel, ...args);
 };
 
 // CLI sync runs first (ADR 0046 §3): the sidecar starts only with the CLI copy it validated. The page subscribes to the
 // sync state through `window.cgsDesktop.shell`, so a failure has its own page instead of a dead link.
 // `net.fetch` follows the system proxy, which the bun download needs where GitHub is only reachable through one. `resolveProxy` hands
 // the same (WinINet) proxy to the child processes that cannot read it themselves: aria2c, bun, pip and rustup (ADR 0049 §2).
+const confirmRestart = restartConfirmer({ app, dialog });
+const BUN_PROMPT = {
+  en: { message: "Bun was not found", detail: "Choose an existing bun executable, or allow CGS Desktop to download and install Bun.", buttons: ["Choose Bun…", "Download Bun", "Cancel"] },
+  zh: { message: "找不到 Bun", detail: "请选择已有的 bun 可执行文件，或允许 CGS Desktop 下载并安装 Bun。", buttons: ["选择 Bun…", "下载 Bun", "取消"] },
+};
 const sync = demo
   ? undefined
   : createCliSync({
       app,
       env: process.env,
-      confirmRestart: restartConfirmer({ app, dialog }),
+      confirmRestart,
+      chooseBun: async () => {
+        const text = BUN_PROMPT[app.getLocale().startsWith("zh") ? "zh" : "en"];
+        const { response } = await dialog.showMessageBox({ type: "question", ...text, defaultId: 0, cancelId: 2 });
+        if (response === 1) return { download: true };
+        if (response !== 0) return;
+        const { filePaths } = await dialog.showOpenDialog({ title: text.buttons[0], properties: ["openFile", "showHiddenFiles"] });
+        return { file: filePaths[0] };
+      },
+      guardModule,
       fetch: (...args) => net.fetch(...args),
       resolveProxy: (target) => session.defaultSession.resolveProxy(target),
     });
@@ -78,7 +102,9 @@ function startHostFromSync(state) {
   hostStarted = true;
   startLocalHost({
     cgs: state.cgs,
-    env: process.env,
+    env: sync.sidecarEnvironment(),
+    guardModule,
+    confirmTakeover: (daemon, opts) => confirmRestart({ takeover: true, daemon, ...opts }),
     onStatus: (status) => plugins?.hostStatus(status),
     onEvent: (name, data) => plugins?.hostEvent(name, data),
   });
@@ -92,9 +118,21 @@ if (sync) {
   });
 }
 
-// Tray, close-to-background, quit confirmation and background notifications (ADR 0046 §5).
-const resident = startResident({ app, Tray, Menu, Notification, dialog, ipcMain, nativeImage, requestHost, env: process.env, createWindow });
-
+// Tray, close-to-background, quit confirmation and background notifications (ADR 0046 §5, ADR 0084 §3).
+const resident = startResident({
+  app,
+  Tray,
+  Menu,
+  Notification,
+  dialog,
+  ipcMain,
+  nativeImage,
+  requestHost,
+  env: process.env,
+  createWindow,
+  windowFromSender: (sender) => BrowserWindow.fromWebContents(sender),
+  isWindowUnresponsive: (win) => unresponsiveWindows.has(win),
+});
 // Desktop updates (ADR 0046 §6): check-only in development, electron-updater when packaged.
 const updater = createUpdater({ app, requestHost, dialog, shutdownHost: async () => { await shutdownLocalHost(); resident.allowQuit(); }, env: process.env });
 registerUpdaterIpc(ipcMain, updater);
@@ -234,12 +272,56 @@ function createWindow({ full = false, tabWindow = false, initialPayload } = {}) 
     },
   });
   mainWindows.add(win);
+  trackWebContents(win.webContents);
   tabWindows.register(win, { tabWindow });
   plugins?.attach(win);
   if (initialPayload) tabWindows.setInitial(win, initialPayload);
   // A torn-off window starts at FULL size and never takes the compact first-run gate (ADR 0066 §5.1).
   if (!demo && !tabWindow) beforeCompact.set(win, FULL);
-  for (const event of ["maximize", "unmaximize"]) win.on(event, () => win.webContents.send("window:maximized", win.isMaximized()));
+  for (const event of ["maximize", "unmaximize"]) win.on(event, () => safeSend(win.webContents, "window:maximized", win.isMaximized()));
+  win.on("unresponsive", () => {
+    console.warn("[desktop] window unresponsive");
+    unresponsiveWindows.add(win);
+  });
+  win.on("responsive", () => {
+    unresponsiveWindows.delete(win);
+  });
+  win.webContents.on("did-start-loading", () => {
+    unresponsiveWindows.delete(win);
+  });
+  win.webContents.on("render-process-gone", (_event, details) => {
+    unresponsiveWindows.delete(win);
+    if (details?.reason === "clean-exit" || win.isDestroyed()) return;
+    console.error("[desktop] renderer gone:", details);
+    const now = Date.now();
+    const recent = (rendererCrashes.get(win) ?? []).filter((at) => now - at < 30_000);
+    recent.push(now);
+    rendererCrashes.set(win, recent);
+    if (recent.length < 2) {
+      setImmediate(() => {
+        if (!win.isDestroyed()) void win.loadURL(url);
+      });
+      return;
+    }
+    const zh = /^zh(?:[-_]|$)/i.test(app.getPreferredSystemLanguages()[0] ?? app.getLocale());
+    void dialog.showMessageBox(win, {
+      type: "error",
+      title: zh ? "窗口已停止运行" : "Window stopped unexpectedly",
+      message: zh ? `渲染进程意外退出（${details?.reason ?? "unknown"}）。` : `The renderer process exited unexpectedly (${details?.reason ?? "unknown"}).`,
+      buttons: zh ? ["重新加载", "关闭窗口"] : ["Reload", "Close window"],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    }).then(({ response }) => {
+      if (win.isDestroyed()) return;
+      if (response === 0) {
+        rendererCrashes.set(win, []);
+        void win.loadURL(url);
+      } else {
+        win.destroy();
+      }
+    }).catch(() => {});
+  });
   // Links leave the app: the window only ever shows the client.
   const origin = new URL(url).origin;
   win.webContents.setWindowOpenHandler(({ url: target }) => {
@@ -257,6 +339,7 @@ function createWindow({ full = false, tabWindow = false, initialPayload } = {}) 
   // A real close takes the preview with it once no app window is left; another tab window closing leaves it alone.
   win.on("closed", () => {
     mainWindows.delete(win);
+    unresponsiveWindows.delete(win);
     if (!mainWindows.size) imagePreview.destroy();
   });
   void win.loadURL(url);
@@ -265,6 +348,7 @@ function createWindow({ full = false, tabWindow = false, initialPayload } = {}) 
 
 app.whenReady().then(() => {
   if (app.isPackaged) handleAppRequests({ protocol, root: distRoot });
+  if (!demo) prepareLocalHost();
   if (!demo) {
     // The Bun broker reads real files, not Electron's virtual ASAR filesystem.
     plugins = startDesktopPlugins({
@@ -273,7 +357,7 @@ app.whenReady().then(() => {
         ? path.join(`${app.getAppPath()}.unpacked`, "desktop", "plugins")
         : fileURLToPath(new URL("./plugins/", import.meta.url)),
       stateDir: path.join(os.homedir(), ".cgs", "desktop"),
-      resolveBun: () => resolveBun() ?? (process.platform === "win32" && app.isPackaged ? path.join(bundledToolsDir(), "bun.exe") : undefined),
+      resolveBun: () => resolveBun({ env: sync ? sync.sidecarEnvironment() : process.env }),
       fetch: (...args) => net.fetch(...args),
     });
   }

@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { useActions, useClientState } from "./client-context";
-import { CloseIcon } from "./icons";
 import { useT } from "../i18n";
+import { Markdown } from "./transcript/Markdown";
 
-/** omp's `/btw` side question: answered beside the conversation, never added to it. */
-export function BtwPanel({ onClose }: { onClose: () => void }) {
+/** omp's `/btw` side question: answered beside the conversation inside the right panel, never added to it. */
+export function BtwPanel() {
   const t = useT();
   const actions = useActions();
   const records = useClientState((s) => s.btw);
@@ -12,14 +12,10 @@ export function BtwPanel({ onClose }: { onClose: () => void }) {
   useEffect(() => void actions.loadBtw(), [actions]);
   const running = records.some((r) => r.status === "running");
   return (
-    <div id="btw-panel">
+    <div className="btw-pane">
       <div className="btw-head">
-        <b>btw</b>
+        <b>{t("btw.title")}</b>
         <span className="muted">{t("btw.note")}</span>
-        <span className="grow" />
-        <button type="button" className="icon small" title={t("common.close")} onClick={onClose}>
-          <CloseIcon />
-        </button>
       </div>
       <form
         id="btw-form"
@@ -42,7 +38,7 @@ export function BtwPanel({ onClose }: { onClose: () => void }) {
         {records.map((r) => (
           <div key={r.id} className="btw-item">
             <div className="q">{r.question}</div>
-            <div className="a">{r.answer || (r.status === "running" ? "…" : "")}</div>
+            <div className="a">{r.answer ? <Markdown text={r.answer} /> : r.status === "running" ? "…" : ""}</div>
             {r.status && r.status !== "complete" && <div className="st">{r.status}</div>}
           </div>
         ))}

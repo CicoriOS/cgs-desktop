@@ -1,16 +1,21 @@
-import { useEffect, useState } from "react";
-import { useClientState } from "./client-context";
-
-const SHOW_MS = 4500;
+import { useActions, useClientState } from "./client-context";
+import { useT } from "../i18n";
 
 export function Toast() {
+  const t = useT();
+  const actions = useActions();
   const toast = useClientState((s) => s.toast);
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    if (!toast) return;
-    setVisible(true);
-    const t = setTimeout(() => setVisible(false), SHOW_MS);
-    return () => clearTimeout(t);
-  }, [toast]);
-  return visible && toast ? <div id="toast" role="status">{toast.text}</div> : null;
+  if (!toast) return null;
+  return (
+    <button
+      type="button"
+      id="toast"
+      role="status"
+      title={t("toast.dismiss")}
+      aria-label={`${toast.text} · ${t("toast.dismiss")}`}
+      onClick={() => actions.dismissToast(toast.seq)}
+    >
+      {toast.text}
+    </button>
+  );
 }

@@ -39,10 +39,12 @@ test("queue_update lists steering before follow-ups", () => {
   expect(s.queue).toEqual([{ text: "a", mode: "steer" }, { text: "b", mode: "followUp" }]);
 });
 
-test("ringFor asks for thinking only while thinking streams", () => {
+test("ringFor distinguishes streamed thought, tool calls, and text", () => {
   expect(ringFor({ type: "message_update", assistantMessageEvent: { type: "thinking_delta" } })).toBe("think");
   expect(ringFor({ type: "message_update", assistantMessageEvent: { type: "thinking_end" } })).toBe("work");
   expect(ringFor({ type: "message_update", assistantMessageEvent: { type: "text_delta" } })).toBe("work");
+  expect(ringFor({ type: "message_update", assistantMessageEvent: { type: "toolcall_delta" } })).toBe("tool");
+  expect(ringFor({ type: "tool_execution_start" })).toBe("tool");
   expect(ringFor({ type: "turn_end" })).toBeUndefined();
 });
 

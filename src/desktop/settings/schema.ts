@@ -128,7 +128,7 @@ export const PAGES: Page[] = [
     id: "safety",
     group: "agent",
     icon: ShieldCheck,
-    keywords: ["set.row.approval", "set.row.approval.d", "set.opt.safeguard", "set.opt.autoEdits", "set.opt.ask", "set.opt.yolo"],
+    keywords: ["set.row.approval", "set.row.approval.d", "set.row.safeguardLang", "set.row.safeguardLang.d", "set.opt.safeguard", "set.opt.autoEdits", "set.opt.ask", "set.opt.yolo"],
     sections: [
       {
         title: "set.sec.approvals",

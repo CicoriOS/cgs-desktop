@@ -277,10 +277,22 @@ async function run() {
   });
 
   await check("Todo tool result and subagent progress reach the dock", async () => {
-    await waitFor(() => page("!!document.querySelector('.dock-card.todo')"), 10_000, "todo dock card");
-    await waitFor(() => page("!!document.querySelector('.sub-row')"), 10_000, "subagent dock row");
+    await waitFor(() => page(`!!document.querySelector('[data-dock="todo"]') && !!document.querySelector('[data-dock="subagents"]')`), 10_000, "todo and subagent dock capsules");
+    const positionBefore = await page(`({
+      scrollHeight: document.querySelector(".scroller").scrollHeight,
+      composerTop: document.querySelector("#composer").getBoundingClientRect().top,
+    })`);
+    const todoSummary = await page(`document.querySelector('[data-dock="todo"]').innerText`);
+    assert(/1\/2/.test(todoSummary), `todo count is missing from ${JSON.stringify(todoSummary)}`);
+    assert(await page("!document.querySelector('.dock-drawer')"), "dock drawer opened before an explicit click");
+    await page(`document.querySelector('[data-dock="subagents"]').click()`);
+    await waitFor(() => page("!!document.querySelector('.sub-row')"), 5_000, "subagent drawer row");
+    const positionAfter = await page(`({
+      scrollHeight: document.querySelector(".scroller").scrollHeight,
+      composerTop: document.querySelector("#composer").getBoundingClientRect().top,
+    })`);
+    assert(positionAfter.scrollHeight === positionBefore.scrollHeight && positionAfter.composerTop === positionBefore.composerTop, "dock drawer moved the transcript or composer");
     const dock = await page("document.querySelector('#dock').innerText");
-    assert(/1\/2/.test(dock), `todo count is missing from ${JSON.stringify(dock)}`);
     assert(dock.includes("Doc sweep"), "the subagent description is missing from the dock");
     const running = await page("document.querySelector('.sub-row').dataset.status");
     assert(running === "running", `the subagent is not live: ${running}`);
@@ -300,7 +312,7 @@ async function run() {
     await shot("04a-subagent-subtab");
     await page("document.querySelector('.sub-tab-x').click()");
     await waitFor(() => page("!document.querySelector('#sub-tabs')"), 5_000, "sub-tab bar closed");
-    await waitFor(() => page("document.querySelector('.sub-row')?.dataset.status === 'completed'"), 8_000, "subagent completion frame");
+    await waitFor(() => page(`!document.querySelector('[data-dock="subagents"], [data-drawer="subagents"]')`), 8_000, "completed subagent capsule and drawer auto-close");
     await shot("04b-subagent-completed");
   });
 

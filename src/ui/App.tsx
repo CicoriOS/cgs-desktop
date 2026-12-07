@@ -69,13 +69,11 @@ export function App({ profileUrl, settingsApi }: { profileUrl?: string; settings
           <Topbar
             onToggleSide={() => setSide((v) => !v)}
             onToggleRight={() => setUi((v) => ({ ...v, right: !v.right }))}
-            onToggleBtw={() => setUi((v) => ({ ...v, btw: !v.btw }))}
-            onToggleStats={() => setUi((v) => ({ ...v, stats: !v.stats }))}
             inSession={!empty}
             firstRun={noWorkspace}
           />
           <div id="body">
-            <ConversationView ui={ui} onCloseBtw={() => setUi((v) => ({ ...v, btw: false }))} onCloseStats={() => setUi((v) => ({ ...v, stats: false }))} />
+            <ConversationView ui={ui} />
           </div>
         </div>
         {workspaceDialog && !noWorkspace && <WorkspaceDialog onClose={() => setWorkspaceDialog(false)} />}

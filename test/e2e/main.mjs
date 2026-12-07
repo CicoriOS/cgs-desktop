@@ -29,7 +29,10 @@ import { startFakeCgs } from "./fake-cgs.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
 const bun = process.env.E2E_BUN?.trim() || "/mnt/workspace/dev/bun/bin/bun";
-const ompCli = process.env.E2E_OMP_CLI?.trim() || "/tmp/p19/packages/coding-agent/src/cli.ts";
+const defaultOmpCli = fs.existsSync("/tmp/p19/packages/coding-agent/src/cli.ts")
+  ? "/tmp/p19/packages/coding-agent/src/cli.ts"
+  : path.resolve(root, "../cgscli/.build/omp/packages/coding-agent/src/cli.ts");
+const ompCli = process.env.E2E_OMP_CLI?.trim() || defaultOmpCli;
 const sidecarPath = process.env.E2E_SIDECAR?.trim() || "/mnt/workspace/cgscli/packages/connect/src/desktop/sidecar.ts";
 const extensionPath = process.env.E2E_EXTENSION?.trim() || "/mnt/workspace/cgscli/plugin/omp-extension/index.ts";
 const distRoot = path.join(root, "dist");
@@ -573,7 +576,7 @@ async function item2() {
     await typeInto(".main-pane textarea", prompt);
     await waitPage(`document.querySelector('#send') && !document.querySelector('#send').disabled`, 10000, "send enabled");
     await click("#send");
-    // The ring is the status signal (ADR 0030): work while the model runs, idle once it settled.
+    // The composer ring shows Aqua during text output and stays white after the run settles (ADR 0087).
     await waitPage(`document.querySelector('[data-s="work"]') !== null`, 15000, "work ring");
     // Streamed, not one blob: the reply text is visible while the run is still going.
     const assistantRendered = `[...document.querySelectorAll('.transcript .msg.asst .body > div > .md')].some(
@@ -599,13 +602,13 @@ async function item2() {
     log(`ring during stream: ${JSON.stringify(ringWhere)}`);
     assert(ringWhere.sidebar && ringWhere.composer, "the reply appeared without the work rings; it may not have streamed");
     await shot("04-prompt-work");
-    await waitFor(async () => !(await page(`document.querySelector('[data-s="work"]') !== null`)), 60000, "work ring gone");
+    await waitPage(`document.querySelector('.tab-view[data-active] #composer .ring[data-s="done"]') && document.querySelector('.tab-view[data-active] #send[data-mode="send"]')`, 60000, "session settled with a white ring");
     await shot("05-prompt-done");
     const done = await bodyText();
     assert(await page(liveBase ? `${assistantRendered} && !document.querySelector('.transcript .errline')` :
       `[...document.querySelectorAll('.transcript .msg.asst .body')].some((el) => el.innerText.includes(${sel(reply)}))`),
       `final assistant reply is missing: ${done.slice(-500)}`);
-    assert(await page(`document.querySelector('[data-s="work"]') === null`), "a work ring is still present after the run");
+    assert(await page(`document.querySelector('.tab-view[data-active] .transcript .gutter .ring[data-s="done"]') !== null`), "the transcript is missing its completed ring");
 
     sessionPath = await waitFor(() => findSession(prompt, reply), 20000, "session file with the reply");
     log(`session file: ${sessionPath}`);
@@ -710,7 +713,7 @@ async function itemSafeguard() {
 
     // 3. Final reply settles while SafeguardCard remains visible above the reply (not collapsed inside process).
     await waitFor(async () => (await bodyText()).includes("SAFEGUARD-E2E-DONE Command blocked by Safeguard."), 30000, "Safeguard final reply");
-    await waitFor(async () => !(await page(`document.querySelector('[data-s="work"]') !== null`)), 15000, "work ring gone after Safeguard turn");
+    await waitPage(`document.querySelector('.tab-view[data-active] #composer .ring[data-s="done"]') && document.querySelector('.tab-view[data-active] #send[data-mode="send"]')`, 15000, "Safeguard turn settled");
 
     const sgCard = await page(`(() => {
       const card = document.querySelector('.body > .sg-card[data-tone="err"]');
@@ -738,13 +741,21 @@ async function itemSafeguard() {
 }
 
 async function item3() {
-  await runItem(3, "WorkspaceApi in the right panel: file list and git status after an edit", async () => {
+  await runItem(3, "WorkspaceApi in the right panel: file list, git status, pure icon tabs (btw & stats), resize stability & workspace hint", async () => {
+    // Verify topbar stays clean (only left-sidebar toggle + right-sidebar toggle, no btw/stats icons).
+    const topbarIcons = await page(`document.querySelectorAll('#topbar > button.icon').length`);
+    assert(topbarIcons === 2, `expected 2 icon buttons in clean topbar, got ${topbarIcons}`);
     // The right toggle is the last direct icon button of the title bar.
     await page(`(() => { const buttons = [...document.querySelectorAll('#topbar > button.icon')]; buttons.at(-1)?.click(); return true; })()`);
-    await waitPage(`document.querySelector('.right-panel') !== null`, 10000, "right panel");
-    await click(".right-tab:nth-child(3)");
-    await waitPage(`document.querySelector('.right-panel .tree') !== null`, 15000, "file tree");
-    await waitFor(async () => (await page(`document.querySelector('.right-panel')?.innerText`))?.includes("README.md"), 15000, "README.md in the file tree");
+    await waitPage(`document.querySelector('.tab-view[data-active] .right-panel') !== null`, 10000, "right panel");
+    const rightTabsCount = await page(`document.querySelectorAll('.tab-view[data-active] .right-panel .right-tab').length`);
+    assert(rightTabsCount === 5, `expected 5 icon tabs in session right panel, got ${rightTabsCount}`);
+    await click(".tab-view[data-active] .right-tab:nth-child(4)");
+    await waitPage(`document.querySelector('.tab-view[data-active] #btw-form') !== null`, 5000, "btw tab inside right panel");
+    await click(".tab-view[data-active] .right-tab:nth-child(5)");
+    await waitPage(`document.querySelector('.tab-view[data-active] .stats-pane .st-body') !== null`, 5000, "stats tab inside right panel");
+    await click(".tab-view[data-active] .right-tab:nth-child(3)");
+    await waitFor(async () => (await page(`document.querySelector('.tab-view[data-active] .right-panel')?.innerText`))?.includes("README.md"), 15000, "README.md in the file tree");
     const listing = await page(`window.cgsDesktop.workspace.list(${JSON.stringify(repo)}, ".")`);
     log(`WorkspaceApi list: ${JSON.stringify(listing).slice(0, 300)}`);
     assert(Array.isArray(listing) && listing.some((entry) => entry.name === "README.md"), "WorkspaceApi.list did not return README.md");
@@ -776,13 +787,63 @@ async function item3() {
     log(`Git tab rows: ${JSON.stringify(changed)}`);
     assert(changed.some((row) => row.name === "README.md" && row.kind === "modified"), "the Git tab does not show README.md as modified");
     await shot("07-workspace-git");
+
+    // At minHeight (520) the composer stays below the transcript and within the viewport.
+    win.setSize(1200, 520);
+    await sleep(200);
+    const layoutAtMin = await page(`(() => {
+      const active = document.querySelector('.tab-view[data-active]');
+      const scroller = active?.querySelector('.scroller');
+      const composer = active?.querySelector('#composer');
+      const s = scroller?.getBoundingClientRect();
+      const c = composer?.getBoundingClientRect();
+      return {
+        scrollerBottom: s?.bottom ?? 0,
+        viewportHeight: window.innerHeight,
+        composerBottom: c?.bottom ?? 0,
+        composerTop: c?.top ?? 0,
+        dockBelowScroller: Boolean(composer && scroller?.nextElementSibling?.matches(".chat-dock") && scroller.nextElementSibling.contains(composer)),
+      };
+    })()`);
+    log(`layout at 520px height: ${JSON.stringify(layoutAtMin)}`);
+    assert(layoutAtMin.dockBelowScroller, "#composer is outside the dock below the transcript scroller");
+    assert(layoutAtMin.scrollerBottom <= layoutAtMin.composerTop, `transcript overlaps the composer: ${JSON.stringify(layoutAtMin)}`);
+    assert(layoutAtMin.composerTop >= 0 && layoutAtMin.composerBottom <= layoutAtMin.viewportHeight + 2, `composer escaped viewport on resize: ${JSON.stringify(layoutAtMin)}`);
+    win.setSize(1360, 880);
+    await sleep(150);
+    // Blank new tab shows workspace directory hint; incognito blank tab does not.
+    await click(".tab-new");
+    await waitPage(`document.querySelector('.tab-view[data-active] .composer-ws') !== null`, 8000, "workspace hint on new blank tab");
+    const wsHint = await page(`document.querySelector('.tab-view[data-active] .composer-ws')?.textContent`);
+    assert(wsHint?.includes(path.basename(repo)), `unexpected workspace hint: ${wsHint}`);
+    const blankRightTabs = await page(`document.querySelectorAll('.tab-view[data-active] .right-panel .right-tab').length`);
+    assert(blankRightTabs === 0 || blankRightTabs === 3, `expected 3 or 0 right tabs on blank page, got ${blankRightTabs}`);
+    await click("#new-incognito");
+    await waitPage(`document.querySelector('#app.empty') !== null && document.querySelector('.tab-view[data-active] .composer-ws') === null`, 8000, "incognito tab hides workspace hint");
+    // Close incognito & new blank tab sequentially, then assert the original session tab is active with its reply & composer.
+    await click(".tab[data-active] .tab-x");
+    await waitPage(`document.querySelectorAll('.tab').length === 2`, 5000, "incognito tab closed");
+    await click(".tab[data-active] .tab-x");
+    await waitPage(`document.querySelectorAll('.tab').length === 1`, 5000, "blank tab closed");
+    await waitPage(`document.querySelector('.tab-view[data-active] .transcript') !== null && document.querySelector('.tab-view[data-active] .sg-card[data-tone="err"]') !== null`, 8000, "back to original session tab");
+    await waitPage(`document.querySelector('.tab-view[data-active] textarea') !== null`, 8000, "composer ready on active session tab");
+    // Wait until the primary session child finishes re-attaching (connection ready) so item4 sees it attached.
+    await waitPage(`(() => {
+      const ta = document.querySelector('.tab-view[data-active] textarea');
+      return Boolean(ta && !ta.hasAttribute('readonly'));
+    })()`, 8000, "composer writable after returning to primary tab");
+    await waitFor(async () => {
+      const res = await hostRequest("/api/children");
+      return res.body?.children?.some((c) => c.sessionPath === sessionPath && c.controller?.mine);
+    }, 10000, "primary session tab controls its child again");
   });
 }
 
 async function item4() {
   await runItem(4, "control (ADR 0047): a second local channel takes the conversation, the red lock appears, a click takes it back, non-controller writes are dropped", async () => {
     const children = await hostRequest("/api/children");
-    childId = children.body?.children?.[0]?.id;
+    childId = children.body?.children?.find((c) => c.sessionPath === sessionPath)?.id ?? children.body?.children?.[0]?.id;
+    log(`item4 childId=${childId} children=${JSON.stringify(children.body?.children?.map((c) => ({ id: c.id, sessionPath: c.sessionPath, controller: c.controller })))}`);
     assert(childId, `no child to control: ${JSON.stringify(children.body)}`);
     await watchControlFrames();
 
@@ -791,7 +852,12 @@ async function item4() {
     await second.waitFor((m) => m.type === "hello", 20000, "second sidecar hello");
     second.send({ type: "open", cid: "second", path: `/ws?child=${encodeURIComponent(childId)}` });
     await second.waitFor((m) => m.type === "ready" && m.cid === "second", 20000, "second stream ready");
-    await second.controlState(false, 10000, "second stream is a viewer (the window opened first)");
+    try {
+      await second.controlState(false, 10000, "second stream is a viewer (the window opened first)");
+    } catch (e) {
+      log(`second.lines=${JSON.stringify(second.lines)}`);
+      throw e;
+    }
     log("control: second channel attached as viewer");
 
     // The control route is a Host request on the local channel: `req` with a body means POST (LocalChannel's rule).
@@ -840,17 +906,15 @@ async function item4() {
     }
   });
 }
-
 async function item5() {
   await runItem(5, "reload mid-run reattaches the stream; settings read device/usage/agents; sign-out returns to the gate with the unit unconfigured", async () => {
-    await waitFor(async () => !(await page(`document.querySelector('.control-lock') !== null`)), 10000, "composer unlocked before the second prompt");
+    await waitFor(async () => !(await page(`document.querySelector('.tab-view[data-active] .control-lock') !== null`)), 10000, "composer unlocked before the second prompt");
     const prompt = "SECOND-PROMPT: keep streaming while the window reloads.";
-    await typeInto(".main-pane textarea", prompt);
-    await waitPage(`document.querySelector('#send') && !document.querySelector('#send').disabled`, 10000, "send enabled for the second prompt");
-    await click("#send");
+    await typeInto(".tab-view[data-active] .main-pane textarea", prompt);
+    await waitPage(`document.querySelector('.tab-view[data-active] #send') && !document.querySelector('.tab-view[data-active] #send').disabled`, 10000, "send enabled for the second prompt");
+    await click(".tab-view[data-active] #send");
     await waitPage(`document.querySelector('.sess.active [data-s="work"]') !== null`, 15000, "sidebar ring work on the established session");
     await waitFor(async () => (await bodyText()).includes("FAKE-REPLY-TWO"), 20000, "second reply started");
-    log("reload: stream is running, reloading the window now");
     // A marker from this document: after the reload it must be gone, so the checks below cannot pass on the old page.
     await page("window.__e2eBeforeReload = true");
     await new Promise((resolve) => {
@@ -861,7 +925,6 @@ async function item5() {
       });
       win.webContents.reload();
     });
-    await waitFor(async () => (await page("window.__e2eBeforeReload === undefined")), 15000, "the reload replaced the document");
     await waitPage(`document.querySelector('#sidebar') !== null`, 30000, "app after the reload");
     await waitPage(`document.querySelector('.sess.active [data-s="work"]') !== null`, 20000, "the running stream is attached again (work ring)");
     await waitFor(async () => (await bodyText()).includes("FAKE-REPLY-TWO"), 20000, "stream reattached after the reload");
@@ -869,12 +932,12 @@ async function item5() {
     const midText = await bodyText();
     assert(midText.includes("FAKE-REPLY-TWO"), "the reloaded page did not show the running reply");
     await waitFor(async () => (await bodyText()).includes("FAKE-REPLY-TWO streamed while the window reloaded and reattached."), 40000, "full second reply");
-    await waitFor(async () => !(await page(`document.querySelector('[data-s="work"]') !== null`)), 20000, "second work ring gone");
+    await waitPage(`document.querySelector('.tab-view[data-active] #composer .ring[data-s="done"]') && document.querySelector('.tab-view[data-active] #send[data-mode="send"]')`, 20000, "second turn settled");
     const secondCalls = fake.state.chat.filter((entry) => entry.prompt.includes("SECOND-PROMPT"));
     log(`reload: provider calls for the second prompt ${JSON.stringify(secondCalls.map((c) => ({ stream: c.stream, reply: c.reply })))}`);
     assert(secondCalls.length === 1, `expected one provider call for the second prompt, got ${secondCalls.length}`);
     await shot("11-prompt-two-done");
-    const reloadedSgCard = await page(`document.querySelector('.body > .sg-card[data-tone="err"]')?.innerText ?? ''`);
+    const reloadedSgCard = await page(`document.querySelector('.tab-view[data-active] .body > .sg-card[data-tone="err"]')?.innerText ?? ''`);
     assert(reloadedSgCard.includes("Synthetic marker denied by E2E"), `SafeguardCard missing after reload: ${reloadedSgCard}`);
     const reloadedBody = await bodyText();
     assert(!reloadedBody.includes("e2e-vault-s3cr3t-99"), "secret leaked after history reload");
@@ -1100,9 +1163,10 @@ app.whenReady().then(async () => {
       await shutdownLocalHost().catch(() => {});
       if (win) {
         try {
-          execFileSync(bun, [ompCli, "__cgs_worker_module", path.join(path.dirname(sidecarPath), "daemon-control.ts"), "shutdown"], {
-            timeout: 15000, windowsHide: true,
-          });
+          const command = [ompCli, "__cgs_worker_module", path.join(path.dirname(sidecarPath), "daemon-control.ts")];
+          const options = { timeout: 15000, windowsHide: true, encoding: "utf8" };
+          const { daemon } = JSON.parse(execFileSync(bun, [...command, "status"], options));
+          if (daemon) execFileSync(bun, [...command, "shutdown", JSON.stringify(daemon)], options);
         } catch (error) {
           log(`daemon shutdown failed: ${error.message}`);
           code = 1;

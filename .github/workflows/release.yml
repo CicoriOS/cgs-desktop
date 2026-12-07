@@ -1,4 +1,4 @@
-# A pushed tag v<version> builds the Windows installer and both Linux AppImages on their native runners, then publishes
+# A pushed tag v<version> builds the Windows installer and the Linux AppImage on their native runners, then publishes
 # them with the electron-updater metadata (latest.yml, latest-linux.yml, blockmap) as the GitHub release that packaged
 # apps update from (docs: desktop/release.md). Unsigned; the build steps are the ones Package Desktop runs.
 name: Release
@@ -44,8 +44,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-      - if: runner.os == 'Linux'
-        run: sudo apt-get install -y --no-install-recommends squashfs-tools
       - uses: actions/checkout@v4
         with:
           repository: CicoriOS/cgscli

@@ -1,9 +1,9 @@
 import { ChevronDown, File as FileIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ImageRef } from "../../core/types";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Client, ImageRef } from "../../core/types";
 import { useT } from "../../i18n";
 import { FRAME_BUDGET_CHARS, imageFiles, MAX_IMAGES, MIN_IMAGE_CHARS, prepareImage } from "../attachments";
-import { useActions, useClientState, useReadOnly } from "../client-context";
+import { useActions, useClient, useClientState, useReadOnly } from "../client-context";
 import { desktop } from "../desktop";
 import { WORKSPACE_DROP } from "../drop";
 import { FEATURES } from "../features";
@@ -15,8 +15,48 @@ import { useDraftField } from "../tabs/draft";
 import { Ring } from "../ring";
 import { ControlLock } from "./ControlLock";
 import { ModelPopover } from "./ModelPopover";
+import { composePasteMessage, foldedPaste, pastePreview } from "./paste";
 
 const MAX_HEIGHT_PX = 220;
+
+const consumedRestores = new WeakMap<Client, number>();
+
+function PasteCard({ text, index, expanded, blocked, onToggle, onRemove, onRestore }: {
+  text: string;
+  index: number;
+  expanded: boolean;
+  blocked: boolean;
+  onToggle(): void;
+  onRemove(): void;
+  onRestore(): void;
+}) {
+  const t = useT();
+  const { preview, moreLines } = useMemo(() => pastePreview(text), [text]);
+  return (
+    <div className="att-paste">
+      <button type="button" className="att-paste-toggle" aria-label={t("attach.pasteLabel", { n: index + 1 })} aria-expanded={expanded} onClick={onToggle}>
+        <span className="att-paste-head">
+          <span className="att-paste-badge">#{index + 1}</span>
+          <span className="att-paste-stats">
+            {moreLines > 0 && <span>{t("attach.pasteMore", { n: moreLines })}</span>}
+            <span>{t("attach.pasteChars", { n: text.length })}</span>
+          </span>
+          <ChevronDown className="i" aria-hidden="true" />
+        </span>
+        {!expanded && <code className="att-paste-preview">{preview}</code>}
+      </button>
+      <button type="button" className="att-paste-remove" disabled={blocked} title={t("attach.pasteRemove")} aria-label={t("attach.pasteRemove")} onClick={onRemove}>
+        <CloseIcon />
+      </button>
+      {expanded && (
+        <div className="att-paste-body">
+          <pre><code>{text}</code></pre>
+          <button type="button" disabled={blocked} onClick={onRestore}>{t("attach.pasteRestore")}</button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * The message box. While the agent runs, Enter sends the text as a steering message (delivered before the model's next call).
@@ -25,12 +65,14 @@ const MAX_HEIGHT_PX = 220;
  */
 export function Composer() {
   const t = useT();
+  const client = useClient();
   const actions = useActions();
   const readOnly = useReadOnly();
   const ready = useClientState((s) => s.connection === "ready");
   const streaming = useClientState((s) => s.run.streaming);
   const queue = useClientState((s) => s.queue);
   const ringState = useClientState((s) => s.run.state);
+  const ringPulse = useClientState((s) => s.run.pulse);
   const level = useClientState((s) => s.thinking.resolved);
   const model = useClientState((s) => s.model);
   const modelTooltip = model ? `${model.name} · ${model.provider}` : t("composer.model");
@@ -45,6 +87,8 @@ export function Composer() {
   const [images, setImages] = useDraftField("images", []);
   /** Files dragged in (desktop): absolute paths, sent as @ mentions in front of the text. */
   const [refs, setRefs] = useDraftField("refs", []);
+  const [pastes, setPastes] = useDraftField("pastes", []);
+  const [expandedPaste, setExpandedPaste] = useState<number>();
   const [dragging, setDragging] = useState(false);
   const [popover, setPopover] = useState(false);
   const [queueExpanded, setQueueExpanded] = useState(false);
@@ -61,19 +105,18 @@ export function Composer() {
     el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT_PX)}px`;
   }, [text]);
 
-  const lastRestore = useRef(restore?.seq);
   useEffect(() => {
     if (!restore) {
-      lastRestore.current = undefined; // a new session counts `seq` from 1 again
+      consumedRestores.delete(client); // a new session counts `seq` from 1 again
       return;
     }
-    if (restore.seq === lastRestore.current) return;
-    lastRestore.current = restore.seq;
+    if (consumedRestores.get(client) === restore.seq) return;
+    consumedRestores.set(client, restore.seq);
     if (restore.text) setText((cur) => (cur.trim() ? `${cur}\n${restore.text}` : restore.text));
     if (restore.refs?.length) setRefs((cur) => [...cur, ...restore.refs!.filter((p) => !cur.includes(p))]);
     if (restore.images?.length) setImages((cur) => [...cur, ...restore.images!].slice(0, MAX_IMAGES));
     area.current?.focus();
-  }, [restore]);
+  }, [client, restore]);
 
   /**
    * Decodes and adds pictures. All attachments travel in one frame, so each new picture gets an equal share of what the frame
@@ -129,21 +172,38 @@ export function Composer() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const draft = text.trim();
-  const hasInput = !!draft || images.length > 0 || refs.length > 0;
+  const hasInput = !!draft || images.length > 0 || refs.length > 0 || pastes.length > 0;
   const previews = previewItemsFromRefs(images, (i) => t("preview.image", { n: i + 1 }));
   const mode = streaming ? (hasInput ? "steer" : queue.length ? "deliver" : "stop") : "send";
   const blocked = readOnly || (!!control && !control.you);
   const canInject = streaming && ready && !blocked;
   const firstQueued = queue[0];
 
+  const removePaste = (index: number) => {
+    setPastes((cur) => cur.filter((_, i) => i !== index));
+    setExpandedPaste((cur) => cur === index ? undefined : cur !== undefined && cur > index ? cur - 1 : cur);
+  };
+
+  const restorePaste = (index: number) => {
+    const el = area.current;
+    const paste = pastes[index];
+    if (blocked || !el || paste === undefined) return;
+    el.setRangeText(paste, el.selectionStart, el.selectionEnd, "end");
+    setText(el.value);
+    removePaste(index);
+    el.focus();
+  };
+
   const submit = (inject = false) => {
     if (blocked || (inject && !canInject)) return;
     if (hasInput) {
       const sent = images;
-      const message = `${mentionText(cwd ?? "", refs)}${draft}`.trim();
+      const message = composePasteMessage(mentionText(cwd ?? "", refs), draft, pastes);
       setText("");
       setImages([]);
       setRefs([]);
+      setPastes([]);
+      setExpandedPaste(undefined);
       void (inject ? actions.injectNow(message, sent) : actions.send(message, sent));
     } else if (streaming && queue.length) void actions.deliverQueueNow();
   };
@@ -160,7 +220,7 @@ export function Composer() {
 
   return (
     <div id="composer-wrap" className={dragging ? "dragging" : undefined}>
-      {(images.length > 0 || refs.length > 0 || dragging) && (
+      {(images.length > 0 || refs.length > 0 || pastes.length > 0 || dragging) && (
         <div className="att-tray">
           {refs.map((path) => (
             <div key={path} className="att-ref" title={path}>
@@ -180,6 +240,18 @@ export function Composer() {
                 <CloseIcon />
               </button>
             </div>
+          ))}
+          {pastes.map((paste, i) => (
+            <PasteCard
+              key={i}
+              text={paste}
+              index={i}
+              expanded={expandedPaste === i}
+              blocked={blocked}
+              onToggle={() => setExpandedPaste((cur) => cur === i ? undefined : i)}
+              onRemove={() => removePaste(i)}
+              onRestore={() => restorePaste(i)}
+            />
           ))}
           {dragging && <div className="att-drop">{t(desktop ? "attach.dropDesktop" : "attach.drop")}</div>}
         </div>
@@ -289,9 +361,17 @@ export function Composer() {
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => {
             const files = imageFiles(e.clipboardData);
-            if (!files.length) return;
+            if (files.length) {
+              e.preventDefault();
+              void attach(files);
+              return;
+            }
+            if (blocked) return;
+            const el = e.currentTarget;
+            const paste = foldedPaste(e.clipboardData.getData("text/plain"), el.value, el.selectionStart);
+            if (paste === undefined) return;
             e.preventDefault();
-            void attach(files);
+            setPastes((cur) => [...cur, paste]);
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -301,7 +381,7 @@ export function Composer() {
           }}
         />
         <button ref={ringBtn} type="button" className="icon" aria-haspopup="dialog" title={modelTooltip} onClick={(e) => (e.stopPropagation(), setPopover((v) => !v))}>
-          <Ring state={ringState} level={level} />
+          <Ring state={ringState} level={level} spin={ringPulse} />
         </button>
         <button type="submit" id="send" data-mode={mode} title={BUTTON.title} aria-label={BUTTON.title} disabled={blocked || (mode === "send" && !hasInput)}>
           {BUTTON.icon}

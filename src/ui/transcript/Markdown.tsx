@@ -1,13 +1,33 @@
 import { memo, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
+import "katex/dist/katex.min.css";
 import { FEATURES } from "../features";
 import { mimeFromDataUrl, openImagePreview } from "../image-preview";
-import { markdownBlocks } from "./markdown-blocks";
+import { markdownBlocks, userMessageHtml } from "./markdown-blocks";
 
 type Mermaid = typeof import("mermaid").default;
 
 let loaded: Promise<Mermaid> | undefined;
 let seq = 0;
+const MAX_MERMAID_CACHE = 128;
 const cache = new Map<string, { svg: string } | { error: string }>();
+
+function cacheGet(key: string) {
+  const hit = cache.get(key);
+  if (hit !== undefined) {
+    cache.delete(key);
+    cache.set(key, hit);
+  }
+  return hit;
+}
+
+function cacheSet(key: string, value: { svg: string } | { error: string }) {
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > MAX_MERMAID_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
 
 /** Mermaid is large: it is imported the first time a diagram appears. */
 function loadMermaid(): Promise<Mermaid> {
@@ -19,10 +39,11 @@ function loadMermaid(): Promise<Mermaid> {
 }
 
 function Diagram({ src }: { src: string }) {
-  const [result, setResult] = useState(() => cache.get(src));
+  const [result, setResult] = useState(() => cacheGet(src));
   useEffect(() => {
-    if (cache.has(src)) {
-      setResult(cache.get(src));
+    const cached = cacheGet(src);
+    if (cached !== undefined) {
+      setResult(cached);
       return;
     }
     let live = true;
@@ -35,7 +56,7 @@ function Diagram({ src }: { src: string }) {
         return { error: String(e instanceof Error ? e.message : e).split("\n")[0]! };
       })
       .then((r) => {
-        cache.set(src, r);
+        cacheSet(src, r);
         if (live) setResult(r);
       });
     return () => {
@@ -75,4 +96,9 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
       {blocks.map((b, i) => (b.kind === "html" ? <div key={i} className="md" onClick={openImage} dangerouslySetInnerHTML={{ __html: b.html }} /> : <Diagram key={`${i}:${b.src}`} src={b.src} />))}
     </>
   );
+});
+
+export const UserMessageMarkdown = memo(function UserMessageMarkdown({ text }: { text: string }) {
+  const html = useMemo(() => userMessageHtml(text), [text]);
+  return html === undefined ? <>{text}</> : <div className="md user-md" dangerouslySetInnerHTML={{ __html: html }} />;
 });

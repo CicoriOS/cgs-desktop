@@ -99,8 +99,18 @@ export interface DesktopCore {
 /** Where a notification click wants the page to go: the conversation that finished or needs attention. */
 export interface ShellChildTarget {
   id: string;
+  tabId?: string;
   sessionPath?: string;
   cwd?: string;
+}
+
+export interface ShellAttentionPayload {
+  tabId?: string;
+  childId?: string;
+  sessionPath?: string;
+  cwd?: string;
+  title: string;
+  body: string;
 }
 
 /** `window.cgsDesktop.shell` (cgsconnect/local-channel.md §8): CLI sync, the close prompt and notification clicks. */
@@ -110,6 +120,8 @@ export interface DesktopShell {
   /** Re-runs the CLI sync; a successful run starts the sidecar. */
   retry(): void;
   onOpenChild(cb: (target: ShellChildTarget) => void): () => void;
+  /** Asks the main process to raise a native notification that focuses the sender window and activates `tabId`. */
+  notifyAttention?(payload: ShellAttentionPayload): void;
   /** The close button needs an answer (see `answerClose`). */
   onClosePrompt(cb: () => void): () => void;
   answerClose(answer: { action: "background" | "quit" | "cancel"; remember?: boolean }): void;
@@ -160,6 +172,7 @@ export interface TabDraftPayload {
   text: string;
   images: { mimeType: string; data: string }[];
   refs: string[];
+  pastes: string[];
 }
 
 /** Everything a torn-off or merged tab needs to come back exactly as it was: identity, draft and the view anchors. */
@@ -171,6 +184,7 @@ export interface TabWindowPayload {
   draft?: TabDraftPayload;
   scrollTop?: number;
   right?: boolean;
+  autoFollow?: boolean;
 }
 
 /** A tab as the main process needs it for cross-window dedupe; no content, only identity. */

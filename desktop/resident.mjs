@@ -8,6 +8,7 @@
 import { spawn as defaultSpawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { canSend, safeSend, trackWebContents } from "./safe-send.mjs";
 
 export const CLOSE_BEHAVIORS = ["ask", "background", "quit"];
 export const DEFAULT_SETTINGS = { closeBehavior: "ask", autoCheck: true };
@@ -209,6 +210,8 @@ export function startResident({
   fs: fsOverride,
   platform = process.platform,
   createWindow,
+  windowFromSender,
+  isWindowUnresponsive,
 } = {}) {
   const settingsFile = desktopSettingsFile(app);
   const io = { ...REAL_IO, ...fsOverride };
@@ -223,31 +226,67 @@ export function startResident({
   let pollTimer;
   let baseline;
   let polling = false;
+  let detachWindow;
 
-  const send = (channel, ...args) => {
-    if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
-  };
+  const isAlive = (target) => Boolean(target && !target.isDestroyed() && !target.webContents?.isCrashed?.());
+  const send = (channel, ...args) => (isAlive(win) ? safeSend(win.webContents, channel, ...args) : false);
+
+  function deliverTarget(targetWin, target) {
+    if (!isAlive(targetWin)) return;
+    const contents = targetWin.webContents;
+    if (contents?.isLoadingMainFrame?.() && typeof contents.once === "function") {
+      contents.once("did-finish-load", () => {
+        if (isAlive(targetWin)) safeSend(targetWin.webContents, "cgs:shell:open-child", target);
+      });
+      return;
+    }
+    safeSend(contents, "cgs:shell:open-child", target);
+  }
 
   const trayAvailable = () => trayState === "available";
 
   function attachWindow(window) {
+    detachWindow?.();
     win = window;
+    promptOpen = false;
+    trackWebContents(window.webContents);
+    const clearPrompt = () => {
+      if (win === window) promptOpen = false;
+    };
+    const onClosed = () => {
+      if (win === window) promptOpen = false;
+      syncPolling();
+    };
     window.on("close", onClose);
+    window.on("closed", onClosed);
     for (const event of ["show", "hide", "focus", "blur", "minimize", "restore"]) window.on(event, syncPolling);
+    if (typeof window.webContents?.on === "function") {
+      window.webContents.on("render-process-gone", clearPrompt);
+      window.webContents.on("did-start-loading", clearPrompt);
+    }
+    detachWindow = () => {
+      window.removeListener?.("close", onClose);
+      window.removeListener?.("closed", onClosed);
+      for (const event of ["show", "hide", "focus", "blur", "minimize", "restore"]) window.removeListener?.(event, syncPolling);
+      window.webContents?.removeListener?.("render-process-gone", clearPrompt);
+      window.webContents?.removeListener?.("did-start-loading", clearPrompt);
+    };
     syncPolling();
   }
-
-  function showWindow() {
-    if (!win || win.isDestroyed()) {
+  function focusWindow(target = win) {
+    if (!target || target.isDestroyed()) {
       const created = createWindow?.();
       if (created) attachWindow(created);
       return;
     }
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
+    if (target.isMinimized()) target.restore();
+    target.show();
+    target.focus();
   }
 
+  function showWindow() {
+    focusWindow(win);
+  }
   /** Running work from the host's child list; anything the host cannot answer counts as none. */
   async function runningCount() {
     try {
@@ -293,7 +332,7 @@ export function startResident({
 
   /** Polls `/api/children` only while nobody can see the window; the first answer seeds the baseline. */
   function syncPolling() {
-    const hidden = Boolean(win && !win.isDestroyed() && (!win.isVisible() || !win.isFocused()));
+    const hidden = Boolean(isAlive(win) && (!win.isVisible() || !win.isFocused()));
     if (hidden && !polling) {
       polling = true;
       baseline = undefined;
@@ -332,9 +371,32 @@ export function startResident({
     const notification = new Notification({ title, body: child.title || texts.fallbackName, silent: false });
     notification.on("click", () => {
       showWindow();
-      send("cgs:shell:open-child", { id: child.id, sessionPath: child.sessionPath, cwd: child.cwd });
+      deliverTarget(win, { id: child.id, sessionPath: child.sessionPath, cwd: child.cwd });
     });
-    notification.show();
+  }
+
+  function notifyAttention(sender, payload) {
+    if (!Notification?.isSupported?.() || !payload || typeof payload !== "object") return;
+    const title = typeof payload.title === "string" && payload.title.trim() ? payload.title.slice(0, 160) : texts.attentionTitle;
+    const body = typeof payload.body === "string" && payload.body.trim() ? payload.body.slice(0, 240) : texts.fallbackName;
+    const senderWin = sender && windowFromSender?.(sender);
+    const notification = new Notification({ title, body, silent: false });
+    notification.on("click", () => {
+      let targetWin = isAlive(senderWin) ? senderWin : isAlive(win) ? win : undefined;
+      if (!targetWin) {
+        focusWindow(undefined);
+        targetWin = isAlive(win) ? win : undefined;
+      } else {
+        focusWindow(targetWin);
+      }
+      const target = {
+        id: typeof payload.childId === "string" ? payload.childId : "",
+        ...(typeof payload.tabId === "string" ? { tabId: payload.tabId } : {}),
+        ...(typeof payload.sessionPath === "string" ? { sessionPath: payload.sessionPath } : {}),
+        ...(typeof payload.cwd === "string" ? { cwd: payload.cwd } : {}),
+      };
+      deliverTarget(targetWin, target);
+    });
   }
 
   function answerClose(answer) {
@@ -363,12 +425,23 @@ export function startResident({
       win?.minimize();
       return;
     }
+    if (!canSend(win?.webContents) || isWindowUnresponsive?.(win)) {
+      promptOpen = false;
+      if (trayAvailable()) win?.hide();
+      else app.quit();
+      return;
+    }
     if (promptOpen) return;
     promptOpen = true;
-    send("cgs:shell:close-prompt");
+    if (!send("cgs:shell:close-prompt")) {
+      promptOpen = false;
+      if (trayAvailable()) win?.hide();
+      else app.quit();
+      return;
+    }
     // The renderer may be gone (crash/reload); the app must not stay unclosable forever.
     setTimeout(() => {
-      if (promptOpen && (!win || win.isDestroyed())) promptOpen = false;
+      if (promptOpen && (!win || win.isDestroyed() || !canSend(win.webContents) || isWindowUnresponsive?.(win))) promptOpen = false;
     }, 5000).unref?.();
   }
 
@@ -413,6 +486,7 @@ export function startResident({
     async start() {
       await app.whenReady();
       ipcMain.on("cgs:shell:close-answer", (_event, answer) => answerClose(answer));
+      ipcMain.on("cgs:shell:notify-attention", (event, payload) => notifyAttention(event?.sender, payload));
       Menu.setApplicationMenu(menu());
       await createTray();
     },

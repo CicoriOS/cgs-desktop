@@ -220,7 +220,7 @@ test("outside Windows the sync has no toolchain and its states carry no componen
   expect(state.components).toBeUndefined();
 });
 
-test("Windows startup verifies a cached Git download and unpacks it before reporting the tool ready", async () => {
+test("Windows startup repairs a partial Git extraction from its verified cache even if other components fail", async () => {
   const { home, env, manifest } = fakeToolchain();
   const archive = Buffer.from("PortableGit fixture");
   manifest.git.sha256 = sha(archive);
@@ -251,7 +251,10 @@ test("Windows startup verifies a cached Git download and unpacks it before repor
       child.stderr = new PassThrough();
       child.kill = () => {};
       queueMicrotask(() => {
-        if (command === cachedGit && args.includes(`-o${git}`)) {
+        if (command === env.CGS_BIN && args[0] === "--version") {
+          child.stdout.write("cgs/19.2.1-cgs.5.4\n");
+          child.emit("close", 0);
+        } else if (command === cachedGit && args.includes(`-o${git}`)) {
           mkdirSync(path.join(git, "cmd"), { recursive: true });
           writeFileSync(path.join(git, "cmd", "git.exe"), "");
           child.emit("close", 0);
@@ -264,6 +267,7 @@ test("Windows startup verifies a cached Git download and unpacks it before repor
   });
   const state = await sync.start();
   expect(state.components?.find(({ id }) => id === "git")?.state).toBe("done");
+  expect(existsSync(path.join(git, "cmd", "git.exe"))).toBe(true);
   expect(readFileSync(path.join(root, ".done", "git"), "utf8").trim()).toBe(manifest.git.sha256);
   expect(existsSync(partial)).toBe(false);
 });

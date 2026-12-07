@@ -8,7 +8,7 @@
 .msg.asst { display: flex; gap: 10px; align-items: flex-start; }
 .msg.asst .gutter { width: 20px; flex: none; padding-top: 3px; display: flex; justify-content: center; }
 .msg.asst .body { flex: 1; min-width: 0; }
-.errline { color: var(--danger); font-size: 13px; margin-top: 6px; }
+.errline { color: var(--danger); font-size: 13px; margin-top: 8px; padding: 8px 12px; border: 1px solid var(--err-line); border-radius: 10px; background: var(--del-bg); }
 
 /* copy / fork under a reply; shown while the pointer is near the message */
 .actions { height: 28px; display: flex; align-items: center; gap: 2px; opacity: 0; transition: opacity .15s; }
@@ -34,6 +34,11 @@
 .md code { font-family: var(--mono); font-size: 13px; background: var(--code); padding: 1px 5px; border-radius: 5px; }
 .md pre { margin: 8px 0 12px; padding: 12px 14px; background: var(--code); border-radius: 12px; overflow-x: auto; }
 .md pre code { background: none; padding: 0; font-size: 12.8px; }
+.user-md pre { white-space: pre; word-break: normal; }
+.user-md pre:last-child { margin-bottom: 0; }
+.md .katex-display { overflow-x: auto; overflow-y: hidden; padding-block: .2em; }
+.md .katex-display > .katex { width: max-content; min-width: 100%; }
+.md .katex { overflow-wrap: normal; }
 .tbl { overflow-x: auto; margin: 0 0 12px; }
 .tbl table { border-collapse: collapse; font-size: 13.5px; }
 .tbl th, .tbl td { border: 1px solid var(--line); padding: 6px 12px; text-align: left; vertical-align: top; }
@@ -81,11 +86,11 @@
 .thought > summary::-webkit-details-marker, .proc > summary::-webkit-details-marker, .chain > summary::-webkit-details-marker { display: none; }
 .thought > summary::after, .proc > summary::after, .chain > summary::after { content: "›"; transition: transform .15s; }
 .thought[open] > summary::after, .proc[open] > summary::after, .chain[open] > summary::after { transform: rotate(90deg); }
-.proc.err > summary, .chain.err > summary { color: var(--danger); }
+.proc.err > summary { display: inline-flex; padding: 5px 10px; border: 1px solid var(--err-line); border-radius: 10px; background: var(--del-bg); color: var(--danger); font-weight: 500; }
+.chain.err > summary { color: var(--danger); }
 .thought > summary { padding-left: 22px; }
 .thought > .tt { padding: 2px 0 8px 22px; font-size: 13px; color: var(--ink2); white-space: pre-wrap; word-break: break-word; }
 .proc > .plist { margin: 4px 0 8px 6px; padding-left: 10px; border-left: 2px solid var(--line); }
-.proc.live > .plist { margin: 0; padding: 0; border: 0; }
 .pnote { color: var(--text); margin: 8px 0; }
 .chain .cards { padding-left: 4px; }
 
@@ -99,8 +104,12 @@
 .tool .elapsed { flex: none; font-family: var(--mono); font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .tool .stat .plus { color: var(--ok); font-weight: 600; }
 .tool .stat .minus { color: var(--danger); font-weight: 600; }
+.tool-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--faint); }
+.tool-dot[data-s="running"] { background: var(--accent); }
+.tool-dot[data-s="ok"] { background: var(--ok); }
+.tool-dot[data-s="fail"] { background: var(--danger); }
 .tool.err { border-color: var(--err-line); }
-.tool.err > summary { color: var(--danger); }
+.tool.err > summary .name { color: var(--danger); font-weight: 600; }
 .tool .tb { padding: 2px 12px 10px; font-size: 13px; color: var(--ink2); }
 .tool pre { margin: 4px 0; padding: 8px 10px; background: var(--code); border-radius: 8px; font: 12px/1.45 var(--mono); max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
 .tool pre.cmd { background: #1e1e1e; color: #e8e8e8; }
@@ -119,9 +128,10 @@
 
 /* ---- questions from omp (the ask form and other dialogs), above the message box ---- */
 .dlg-wrap { flex: none; padding: 0 24px 10px; }
-.dlg { max-width: var(--composer-w); margin: 0 auto; background: var(--surface); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 4px 22px rgba(0, 0, 0, .09); display: flex; flex-direction: column; max-height: 62vh; }
+.dlg { max-width: var(--composer-w); margin: 0 auto; background: var(--surface); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 4px 22px rgba(0, 0, 0, .09); display: flex; flex-direction: column; max-height: min(38dvh, 420px); }
 .dlg-title { padding: 14px 18px 4px; font-weight: 600; font-size: 14.5px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .dlg-countdown { font-size: 12px; font-weight: 500; color: var(--danger); font-variant-numeric: tabular-nums; flex: none; }
+.dlg-waiting { font-size: 12px; font-weight: 500; color: var(--ok); flex: none; }
 .dlg-secret-note { margin: 6px 2px 0; font-size: 12px; color: var(--muted); }
 .dlg-body { padding: 6px 18px; overflow-y: auto; font-size: 14px; }
 .dlg-body p { margin: 4px 0 8px; }
@@ -169,6 +179,20 @@
 .att-ref button { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); }
 .att-ref button:hover { background: var(--active); }
 .att-ref button .i { width: 12px; height: 12px; }
+.att-paste { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-self: start; width: min(100%, 290px); border: 1px solid var(--line); border-radius: 12px; background: var(--surface2); }
+.att-paste-toggle { min-width: 0; padding: 7px 8px 7px 10px; border-radius: 11px 0 0 11px; text-align: left; }
+.att-paste-toggle:hover, .att-paste-remove:hover, .att-paste-body button:hover { background: var(--hover); }
+.att-paste-head { display: flex; align-items: center; gap: 6px; }
+.att-paste-badge { padding: 1px 5px; border-radius: 6px; background: var(--active); color: var(--text); font-size: 11px; font-weight: 600; }
+.att-paste-stats { display: flex; flex-wrap: wrap; gap: 0 6px; color: var(--muted); font-size: 11px; }
+.att-paste-head .i { width: 14px; height: 14px; flex: none; margin-inline-start: auto; color: var(--muted); }
+.att-paste-toggle[aria-expanded="true"] .i { transform: rotate(180deg); }
+.att-paste-preview { display: block; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: pre; color: var(--muted); font: 11px/1.35 var(--mono); }
+.att-paste-remove { display: grid; place-items: center; align-self: start; width: 22px; height: 22px; margin: 4px 4px 0 0; border-radius: 7px; color: var(--muted); }
+.att-paste-remove .i { width: 13px; height: 13px; }
+.att-paste-body { grid-column: 1 / -1; min-width: 0; padding: 0 8px 7px; }
+.att-paste-body pre { max-height: min(20dvh, 200px); margin: 0 0 4px; padding: 6px 8px; overflow: auto; overscroll-behavior: contain; border-radius: 8px; background: var(--code); white-space: pre; font: 11px/1.45 var(--mono); -webkit-user-select: text; user-select: text; }
+.att-paste-body button { padding: 3px 6px; border-radius: 6px; color: var(--accent); font-size: 12px; }
 .att-drop { align-self: center; color: var(--accent); font-size: 13px; }
 #composer-wrap.dragging #composer { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent); }
 @media (max-width: 760px) { .dlg-wrap { padding: 0 12px 8px; } }

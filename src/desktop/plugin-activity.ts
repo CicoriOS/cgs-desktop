@@ -3,8 +3,9 @@
 // snapshot plus append-only session signals with cross-process stable IDs.
 // Redacted `session:content` summaries are emitted only on completed messages (`message_end`) when independently
 // authorized by an enabled plugin holding `session:content`, never for incognito tabs, token streams, or tool arguments.
+import type { PluginEvents } from "../../packages/desktop-plugin-sdk";
 import type { EventFrame } from "../core/reducer";
-import type { ClientState, RingState, SessionClient, ThinkingLevel } from "../core/types";
+import type { ClientState, SessionClient, ThinkingLevel } from "../core/types";
 
 /** A coarse tool category: the plugin may draw "it is editing" but never learns the tool name or its arguments. */
 export type ActivityToolCategory = "read" | "edit" | "search" | "shell" | "network" | "agent" | "plan" | "ui" | "other";
@@ -34,7 +35,7 @@ export interface ActivitySnapshot {
   sessionId?: string;
   incognito: boolean;
   connection: ClientState["connection"];
-  ring: RingState;
+  ring: Extract<PluginEvents["session:activity"], { tabId: string }>["ring"];
   /** Sorted, de-duplicated coarse categories of the tools running right now. */
   activeTools: ActivityToolCategory[];
   /** How many tools are running right now (`activeTools` is the set, this is the count). */
@@ -293,7 +294,7 @@ export function createPluginActivity(options: PluginActivityOptions): PluginActi
     if (tab.incognito) {
       return {
         tabId, incognito: true, connection,
-        ring: state.run.state === "think" || state.run.state === "work" ? "work" : "idle",
+        ring: state.run.streaming ? "work" : "idle",
         activeTools: [], runningCount: 0, needsYou: false, model: null, thinkingLevel: "off", theme,
       };
     }
@@ -302,13 +303,14 @@ export function createPluginActivity(options: PluginActivityOptions): PluginActi
     for (const call of running) categories.add(toolCategory(call.name));
     const { progress } = state;
     const fallback = progress.fallback;
+    const { state: ring } = state.run;
     const snapshot: ActivitySnapshot = {
       tabId,
       ...(state.childId ? { childId: state.childId } : {}),
       ...(state.sessionId ? { sessionId: state.sessionId } : {}),
       incognito: false,
       connection,
-      ring: state.run.state,
+      ring: ring === "tool" ? "work" : ring === "done" ? "idle" : ring,
       activeTools: CATEGORY_ORDER.filter((category) => categories.has(category)),
       runningCount: running.length,
       needsYou: state.dialogs.length > 0,
@@ -516,9 +518,13 @@ export function createPluginActivity(options: PluginActivityOptions): PluginActi
       if (connectionChanged || (!incognito && (childChanged || sessionChanged || modelChanged))) publishActive();
       else schedule();
     });
-    tab.offRaw = client.raw.subscribe(() => {
-      if (!disposed && tabId === activeId) readLastFrame(tabId, tab);
-    });
+    tab.offRaw = typeof client.subscribeFrames === "function"
+      ? client.subscribeFrames((frame) => {
+          if (!disposed && tabId === activeId) onLiveFrame(tabId, tab, frame as SignalFrame);
+        })
+      : client.raw.subscribe(() => {
+          if (!disposed && tabId === activeId) readLastFrame(tabId, tab);
+        });
     tabs.set(tabId, tab);
   }
 

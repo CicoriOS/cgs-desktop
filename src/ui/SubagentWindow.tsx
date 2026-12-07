@@ -18,7 +18,7 @@ const RING: Record<SubagentStatus, RingState> = { pending: "idle", running: "wor
 type Load = "loading" | "ready" | "unavailable";
 
 /** The subagent's transcript, kept current while it runs: each pull reads only what was appended (`nextByte`). */
-function useTranscript(id: string, running: boolean): { messages: RawMessage[]; load: Load } {
+function useTranscript(id: string, running: boolean, active: boolean): { messages: RawMessage[]; load: Load } {
   const actions = useActions();
   const [messages, setMessages] = useState<RawMessage[]>([]);
   const [load, setLoad] = useState<Load>("loading");
@@ -29,6 +29,7 @@ function useTranscript(id: string, running: boolean): { messages: RawMessage[]; 
     setLoad("loading");
   }, [id]);
   useEffect(() => {
+    if (!active) return;
     let alive = true;
     let timer: number | undefined;
     const pull = async () => {
@@ -51,15 +52,15 @@ function useTranscript(id: string, running: boolean): { messages: RawMessage[]; 
       alive = false;
       clearTimeout(timer);
     };
-  }, [actions, id, running]);
+  }, [actions, active, id, running]);
   return { messages, load };
 }
 
-function Body({ id, running }: { id: string; running: boolean }) {
+function Body({ id, running, active }: { id: string; running: boolean; active: boolean }) {
   const t = useT();
   const info = useClientState((s) => s.subagents.find((x) => x.id === id));
   const parent: ToolCall | undefined = useClientState((s) => (info?.parentToolCallId ? s.tools[info.parentToolCallId] : undefined));
-  const { messages, load } = useTranscript(id, running);
+  const { messages, load } = useTranscript(id, running, active);
   const built = useMemo(() => {
     const { turns, tools } = turnsFromMessages(messages.map((message) => ({ message })));
     // A call without a result is still running while the subagent runs; history marks it done.
@@ -180,13 +181,13 @@ export function SubTabs({
 }
 
 /** The active subagent's prompt and calls in the main conversation area (no floating window, ADR 0070 §3). */
-export function SubagentTab({ id }: { id: string }) {
+export function SubagentTab({ id, active = true }: { id: string; active?: boolean }) {
   const info = useClientState((s) => s.subagents.find((x) => x.id === id));
   const running = !!info && !isFinished(info.status);
   return (
     <div className="sub-body" role="tabpanel" aria-label={info?.description ?? id}>
       <RunScopeProvider value={{ streaming: running, level: info?.level ?? "auto" }}>
-        <Body id={id} running={running} />
+        <Body id={id} running={running} active={active} />
       </RunScopeProvider>
     </div>
   );

@@ -22,7 +22,13 @@ CGS Desktop 是 Cicori Good Service的图形客户端：基于Oh-My-Pi开发，�
 | 平台 | 文件 |
 |---|---|
 | Windows x64 | `CGS-Desktop-Setup-<版本>.exe` |
-| Linux x64 | `CGS-Desktop-Installer-<版本>-x86_64.AppImage` |
+| Linux x64 | `CGS-Desktop-<版本>-x86_64.AppImage` |
+
+Linux 上给 AppImage 添加执行权限后即可直接运行。启动时不注册桌面启动项或刷新桌面缓存。CLI 能直接启动时不要求另装 Bun；需要使用 AppImage 随附的 Bun 时，桌面会先将它安装到稳定路径。
+
+AppImage 需要 Bun 且常规路径找不到时，会通过独立 Bash 探测交互式 Shell 中的 `bun`。若仍找不到且包内没有 Bun，可选择已有的 `bun` 可执行文件，或明确同意下载。
+
+发现不兼容的 CLI 后台时，桌面会先询问是否接管。接管会中断该后台的会话，取消不会停止它。桌面和 CLI 需要使用支持这一接管流程的配套版本。
 
 ## 开发
 
@@ -41,6 +47,8 @@ bun --bun run build        # 构建网页版
 桌面插件 API 定义见 [SDK](./packages/desktop-plugin-sdk/index.d.ts)。会话迁移插件启用后，可从「设置 → 系统 → 会话」打开。导入仅新增本地会话，不覆盖已有文件，也不修改源记录。
 
 打包：在对应系统上运行 `bun run dist:win`(NSIS)或 `bun run dist:linux`(AppImage)。推送形如 `v0.3.0` 的 tag 会由 GitHub Actions 打包并创建 Release。
+
+本地桌宠测试包用 `bun run dist:linux:whale` 构建，读取同级的 `cgs-whale-musume` 源码（或 `CGS_WHALE_DIR`），输出到 `dist-desktop/whale/`。包内复用构建所用的 Linux x64 Bun，不另下载运行时。默认连接 `https://api.cicori.com`，可用 `CGS_BASE_URL` 覆盖。打开「设置 → 桌面体验插件 → 鲸鱼娘 → 设置」，将显示模式切到「总是显示」，即可在非 DeepSeek 会话中测试桌宠。
 
 目录：
 

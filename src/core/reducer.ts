@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import { isRecord } from "./guards";
-import { assistantFrom, imagesOf, isReply, noticeFrom, type RawMessage, resultFrom, safeguardFrom, textOf } from "./messages";
+import { assistantFrom, imagesOf, isReply, noticeFrom, type RawMessage, resultFrom, safeguardFrom, sanitizeToolResult, textOf } from "./messages";
 import { mergeSubagents, subagentFromFrame, subagentsFromTaskDetails } from "./subagents";
 import { parsePhases } from "./todos";
 import type { ClientState, Controller, Dialog, NoticeItem, RingState, RunProgress, SafeguardCardItem, SubagentInfo, ToolCall, Turn } from "./types";
@@ -131,10 +131,6 @@ export function dialogFrom(f: EventFrame): Dialog | undefined {
 }
 
 const setProgress = (s: ClientState, patch: Partial<RunProgress>): ClientState => ({ ...s, progress: { ...s.progress, ...patch } });
-
-/** A toast is one state field; the component shows the newest text for a few seconds. */
-const withToast = (s: ClientState, text: string): ClientState =>
-  text ? { ...s, toast: { text: text.length > 300 ? `${text.slice(0, 299)}…` : text, seq: (s.toast?.seq ?? 0) + 1 } } : s;
 
 /**
  * The text of a streaming update. `tool_execution_update` carries an `AgentToolResult` (bash/eval send their preview in
@@ -343,7 +339,7 @@ export function applyFrame(s: ClientState, f: EventFrame, now: number): ClientSt
       return setProgress(s, { compaction: undefined, retry: undefined, fallback: undefined, warming: undefined });
     case "tool_execution_end": {
       if (!f.toolCallId || s.tools[f.toolCallId]?.result) return s;
-      const tools = setResult(s.tools, f.toolCallId, { content: f.result?.content ?? [], details: f.result?.details, isError: !!f.isError }, f.toolName);
+      const tools = setResult(s.tools, f.toolCallId, sanitizeToolResult({ content: f.result?.content ?? [], details: f.result?.details, isError: !!f.isError }), f.toolName);
       return foldToolResult({ ...s, tools }, tools[f.toolCallId]);
     }
     case "auto_compaction_start":
@@ -423,12 +419,14 @@ export function applyFrame(s: ClientState, f: EventFrame, now: number): ClientSt
   }
 }
 
-/** The ring state a frame asks for while a prompt runs, if any. The client applies it with the thinking hold. */
-export function ringFor(f: EventFrame): RingState | undefined {
-  if (f.type === "tool_execution_start") return "work";
+/** Base activity signalled by a frame; the client also accounts for overlapping tools and timed display states. */
+export function ringFor(f: EventFrame): Extract<RingState, "work" | "think" | "tool"> | undefined {
+  if (f.type === "tool_execution_start" || f.type === "tool_execution_update" || f.type === "tool_stream_update") return "tool";
+  if (f.type === "tool_execution_end") return "work";
   if (f.type !== "message_update") return undefined;
   const ev = f.assistantMessageEvent?.type ?? "";
   if (ev.startsWith("thinking_") && ev !== "thinking_end") return "think";
-  if (ev.startsWith("text_") || ev.startsWith("toolcall_") || ev === "thinking_end") return "work";
+  if (ev.startsWith("toolcall_")) return "tool";
+  if (ev.startsWith("text_") || ev === "thinking_end") return "work";
   return undefined;
 }

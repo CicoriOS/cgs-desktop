@@ -116,7 +116,12 @@ function fakeElectron({ root }) {
       this.minimized = false;
     }
     focus() {}
-    webContents = { send: (channel) => this.sent.push(channel) };
+    webContents = Object.assign(new EventEmitter(), {
+      send: (channel) => this.sent.push(channel),
+      isDestroyed: () => this.destroyed,
+      isCrashed: () => this.crashed ?? false,
+      mainFrame: { isDestroyed: () => false },
+    });
   }
   const handlers = new Map();
   const ipcMain = { on: (channel, handler) => handlers.set(channel, handler) };
@@ -176,4 +181,55 @@ test("without a tray, close minimizes and the explicit quit entry remains", asyn
   expect(JSON.stringify(menu.template)).toContain("CmdOrCtrl+Q");
   resident.quit();
   expect(electron.quit).toHaveBeenCalled();
+});
+test("unresponsive or crashed window skips close-prompt and resets promptOpen on timeout or render-process-gone", async () => {
+  vi.useFakeTimers();
+  try {
+    const root = tempDir();
+    const electron = fakeElectron({ root });
+    let unresponsive = true;
+    const resident = startResident({
+      app: electron.app,
+      Tray: electron.Tray,
+      Menu: electron.Menu,
+      Notification: { isSupported: () => false },
+      dialog: { showMessageBox: async () => ({ response: 1 }) },
+      ipcMain: electron.ipcMain,
+      nativeImage: { createFromDataURL: () => ({}) },
+      requestHost: async () => ({ status: 200, body: { children: [] } }),
+      env: { CGS_TRAY: "1" },
+      isWindowUnresponsive: () => unresponsive,
+    });
+    await resident.start();
+    const win = new electron.FakeWindow();
+    resident.attach(win);
+
+    // Unresponsive renderer: never blocks on a prompt; hides directly to tray.
+    win.emit("close", { preventDefault() {} });
+    expect(win.sent).not.toContain("cgs:shell:close-prompt");
+    expect(win.visible).toBe(false);
+
+    // Responsive renderer that never replies to close-prompt: falls back after 5s instead of wedging close forever.
+    // Responsive renderer that freezes mid-prompt: timeout clears promptOpen when unresponsive, and re-closing hides immediately.
+    unresponsive = false;
+    win.show();
+    win.emit("close", { preventDefault() {} });
+    expect(win.sent.filter((c) => c === "cgs:shell:close-prompt")).toHaveLength(1);
+    expect(win.visible).toBe(true);
+    unresponsive = true;
+    await vi.advanceTimersByTimeAsync(5000);
+    unresponsive = false;
+    // promptOpen was cleared by the timeout, so closing again opens a new prompt instead of wedging.
+    win.emit("close", { preventDefault() {} });
+    expect(win.sent.filter((c) => c === "cgs:shell:close-prompt")).toHaveLength(2);
+
+    // Crashed/render-process-gone clears promptOpen and bypasses prompt.
+    win.webContents.emit("render-process-gone");
+    win.crashed = true;
+    win.emit("close", { preventDefault() {} });
+    expect(win.sent.filter((c) => c === "cgs:shell:close-prompt")).toHaveLength(2);
+    expect(win.visible).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });

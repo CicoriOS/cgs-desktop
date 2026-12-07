@@ -4,9 +4,9 @@
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { plainTitle } from "../format";
-import { ChatBubbleIcon, CloseIcon, GaugeIcon, IncognitoIcon, PlusIcon, SidebarLeftIcon, SidebarRightIcon } from "../icons";
+import { CloseIcon, IncognitoIcon, PlusIcon, SidebarLeftIcon, SidebarRightIcon } from "../icons";
 import { FEATURES } from "../features";
-import { Ring } from "../ring";
+import { Ring, tabRing } from "../ring";
 import { WindowControls } from "../WindowControls";
 import { useT } from "../../i18n";
 import { TabContextMenu } from "../../desktop/ContextMenu";
@@ -60,15 +60,10 @@ function TabLabel({ tab, active, renaming, onActivate, onClose, onStartRename, o
   const state = useSyncExternalStore(tab.client.subscribe, () => tab.client.getState());
   const rawTitle = plainTitle(state.title);
   const title = rawTitle || t(tab.incognito ? "tab.incognito" : "tab.untitled");
-  const ring = state.run.streaming ? state.run.state : "idle";
+  const { ring, level, unseen, spin } = tabRing(tab, active);
   // The status slot only takes width when it has something to show: an idle, already-read tab lets its title start at the left edge.
-  const status = tab.incognito
-    ? <IncognitoIcon />
-    : ring !== "idle"
-      ? <Ring small state={ring} level={state.thinking.resolved} />
-      : tab.unseen
-        ? <span className="tab-dot" data-unseen />
-        : null;
+  const status = ring !== "idle" ? <Ring small state={ring} level={level} spin={spin} />
+    : tab.incognito ? <IncognitoIcon /> : null;
   const [draft, setDraft] = useState(rawTitle);
   useEffect(() => {
     if (renaming) setDraft(rawTitle);
@@ -99,7 +94,12 @@ function TabLabel({ tab, active, renaming, onActivate, onClose, onStartRename, o
       }}
       onContextMenu={onContextMenu}
     >
-      {status && <span className="tab-status">{status}</span>}
+      {(status || unseen) && (
+        <span className="tab-status" data-has-status={status ? "" : undefined}>
+          {status}
+          {unseen && <span className="tab-dot" data-unseen role="img" aria-label={t("side.unseen")} title={t("side.unseen")} />}
+        </span>
+      )}
       {renaming ? (
         <input
           className="tab-title-edit"
@@ -138,12 +138,9 @@ function TabLabel({ tab, active, renaming, onActivate, onClose, onStartRename, o
 export function TabBar({
   runtime,
   previewScreenX,
-  inSession,
   firstRun,
   onToggleSide,
   onToggleRight,
-  onToggleBtw,
-  onToggleStats,
   onNewTab,
   onRequestClose,
   onCloseOthers,
@@ -153,12 +150,9 @@ export function TabBar({
   runtime: AppRuntime;
   /** A drag from another window is over this strip; screen x of the pointer. */
   previewScreenX?: number;
-  inSession: boolean;
   firstRun: boolean;
   onToggleSide: () => void;
   onToggleRight: () => void;
-  onToggleBtw: () => void;
-  onToggleStats: () => void;
   onNewTab: () => void;
   onRequestClose: (tab: TabSession) => void;
   onCloseOthers: (tab: TabSession) => void;
@@ -315,16 +309,6 @@ export function TabBar({
           <PlusIcon />
         </button>
       </div>
-      {inSession && (
-        <>
-          <button type="button" className="icon" title={t("stats.open")} onClick={onToggleStats}>
-            <GaugeIcon />
-          </button>
-          <button type="button" className="icon" title={t("btw.open")} onClick={onToggleBtw}>
-            <ChatBubbleIcon />
-          </button>
-        </>
-      )}
       {FEATURES.rightPanel && !firstRun && (
         <button type="button" className="icon" title={t("side.toggleRight")} onClick={onToggleRight}>
           <SidebarRightIcon />

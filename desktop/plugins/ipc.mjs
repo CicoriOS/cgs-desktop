@@ -1,4 +1,5 @@
 import { encodePluginError, pluginError } from "./errors.mjs";
+import { safeSend, trackWebContents } from "../safe-send.mjs";
 
 /** Only registered application windows and their top-level frames can manage plugins. */
 export function registerPluginIpc(ipcMain, runtime, pageUrl, { installer, confirmInstall, confirmUninstall, telemetry, forgetClient, hasContentPermission } = {}) {
@@ -82,15 +83,15 @@ export function registerPluginIpc(ipcMain, runtime, pageUrl, { installer, confir
     });
   }
   runtime.subscribe((statuses) => {
-    for (const client of clients) if (!client.isDestroyed()) client.send(channel("changed"), statuses);
+    for (const client of clients) safeSend(client, channel("changed"), statuses);
   });
   runtime.subscribeSettings((id, schema) => {
-    for (const client of clients) if (!client.isDestroyed()) client.send(channel("settings"), id, schema);
+    for (const client of clients) safeSend(client, channel("settings"), id, schema);
   });
   function broadcastContentConsent() {
     if (!hasContentPermission) return;
     const allowed = Boolean(hasContentPermission());
-    for (const client of clients) if (!client.isDestroyed()) client.send(channel("content-consent"), allowed);
+    for (const client of clients) safeSend(client, channel("content-consent"), allowed);
   }
 
   async function discard(id) {
@@ -103,6 +104,7 @@ export function registerPluginIpc(ipcMain, runtime, pageUrl, { installer, confir
 
   const attach = (client) => {
     clients.add(client);
+    trackWebContents(client);
     const id = client.id;
     const release = () => {
       stages.get(id)?.abort.abort();
@@ -118,11 +120,11 @@ export function registerPluginIpc(ipcMain, runtime, pageUrl, { installer, confir
       clients.delete(client);
       release();
     });
-    if (hasContentPermission && !client.isDestroyed()) client.send(channel("content-consent"), Boolean(hasContentPermission()));
+    if (hasContentPermission) safeSend(client, channel("content-consent"), Boolean(hasContentPermission()));
   };
   attach.broadcastContentConsent = broadcastContentConsent;
   attach.broadcastSessionsChanged = () => {
-    for (const client of clients) if (!client.isDestroyed()) client.send(channel("sessions-changed"));
+    for (const client of clients) safeSend(client, channel("sessions-changed"));
   };
   return attach;
 }

@@ -1,11 +1,11 @@
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { createClient, type ClientOptions } from "../../src/core/client";
 import { smartCompactPolicy } from "../../src/desktop/smart-compact";
 import { getLocale, setLocale, t } from "../../src/i18n";
 import { childA, fakeHost, fakeTransport, tick } from "./fake";
 
 const clients = new Set<{ close(): void }>();
-afterEach(() => { for (const c of clients) c.close(); clients.clear(); });
+afterEach(() => { for (const c of clients) c.close(); clients.clear(); vi.useRealTimers(); });
 
 async function connected(holdMs = 0, options?: ClientOptions) {
   const t = fakeTransport();
@@ -314,6 +314,61 @@ test("the thinking ring stays visible for the hold time before the next state", 
   expect(c.getState().run.state).toBe("think");
   await new Promise((r) => setTimeout(r, 70));
   expect(c.getState().run.state).toBe("work");
+});
+
+test("tools break the thinking hold and pulse with failure priority while parallel calls keep running", async () => {
+  const { t, c } = await connected(1500, { now: () => Date.now() });
+  vi.useFakeTimers();
+  const ring = () => c.getState().run.state;
+  const stream = (type: string) => t.push({ type: "message_update", assistantMessageEvent: { type } });
+  t.push({ type: "agent_start" });
+  stream("thinking_start");
+  stream("thinking_end");
+  expect(ring()).toBe("think");
+  for (const id of ["a", "b", "c"]) t.push({ type: "tool_execution_start", toolCallId: id });
+  expect(ring()).toBe("tool");
+  stream("text_delta");
+  expect(ring()).toBe("tool");
+  stream("thinking_start");
+  expect(ring()).toBe("think");
+  stream("thinking_end");
+  expect(ring()).toBe("tool");
+
+  t.push({ type: "tool_execution_end", toolCallId: "a", isError: true });
+  expect(c.getState().run).toMatchObject({ state: "fail", pulse: true });
+  vi.advanceTimersByTime(400);
+  t.push({ type: "tool_execution_end", toolCallId: "b" });
+  expect(ring()).toBe("fail");
+  vi.advanceTimersByTime(1000);
+  expect(ring()).toBe("tool");
+
+  t.push({ type: "tool_execution_end", toolCallId: "c" });
+  expect(c.getState().run).toMatchObject({ state: "ok", pulse: true });
+  vi.advanceTimersByTime(1000);
+  expect(ring()).toBe("work");
+
+  t.push({ type: "tool_execution_end", toolCallId: "d" });
+  t.push({ type: "session_settled" });
+  expect(c.getState().run).toEqual({ state: "done", streaming: false });
+  vi.advanceTimersByTime(1500);
+  expect(ring()).toBe("done");
+});
+
+test("settling a failed or interrupted turn replaces the thinking hold with a static outcome", async () => {
+  const { t, c } = await connected(1500, { now: () => Date.now() });
+  vi.useFakeTimers();
+  for (const [status, state] of [["error", "fail"], ["aborted", "stop"]] as const) {
+    t.push({ type: "agent_start" });
+    t.push({ type: "message_start", message: { role: "user", content: status } });
+    const message = { role: "assistant", content: [{ type: "thinking", thinking: "…" }] };
+    t.push({ type: "message_update", messageId: status, message, assistantMessageEvent: { type: "thinking_delta" } });
+    t.push({ type: "message_update", messageId: status, message, assistantMessageEvent: { type: "thinking_end" } });
+    expect(c.getState().run.state).toBe("think");
+    t.push({ type: "prompt_result", status, sessionSettled: true });
+    expect(c.getState().run).toEqual({ state, streaming: false });
+    vi.advanceTimersByTime(1500);
+    expect(c.getState().run.state).toBe(state);
+  }
 });
 
 test("removing a queued message returns it to the draft only when omp removed it", async () => {
@@ -683,4 +738,38 @@ test("removing the workspace on screen moves to another one, or back to the firs
   await c.actions.removeWorkspace("/other");
   await tick();
   expect(c.getState()).toMatchObject({ activeCwd: "", workspaces: [], workspacesLoaded: true, connection: "closed" });
+});
+test("rawLog:false stores no raw frames, while rawLog:true bounds entries and detaches oversized strings", async () => {
+  const { t: tDisabled, c: cDisabled } = await connected(0, { rawLog: false });
+  tDisabled.push({ type: "message_update", delta: "hello" });
+  expect(cDisabled.raw.frames()).toEqual([]);
+
+  const { t: tBounded, c: cBounded } = await connected(0, { rawLog: true });
+  const huge = "x".repeat(40_000);
+  tBounded.push({ type: "message_update", delta: huge });
+  const frames = cBounded.raw.frames();
+  expect(frames.length).toBeGreaterThan(0);
+  expect(frames.at(-1)!.text).toContain('"truncatedChars":');
+  expect(frames.at(-1)!.text.length).toBeLessThan(200);
+
+  for (let i = 0; i < 600; i++) tBounded.push({ type: "message_update", i, pad: "a".repeat(200) });
+  expect(cBounded.raw.frames().length).toBeLessThanOrEqual(500);
+
+  cBounded.suspend();
+  expect(cBounded.raw.frames()).toEqual([]);
+  cBounded.close();
+});
+
+test("throwing frameListeners do not block subsequent observers or client state updates", async () => {
+  const { t, c } = await connected();
+  const seen: string[] = [];
+  c.subscribeFrames!(() => {
+    throw new Error("boom");
+  });
+  c.subscribeFrames!((frame) => {
+    seen.push(frame.type);
+  });
+  t.push({ type: "agent_start" });
+  expect(seen).toEqual(["agent_start"]);
+  expect(c.getState().run.streaming).toBe(true);
 });

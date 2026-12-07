@@ -6,8 +6,9 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { BunInstallError, installBun } from "./bun-install.mjs";
-import { bunCandidates, cgsCandidates, withBunPath } from "./platform.mjs";
+import { fileURLToPath } from "node:url";
+import { BunInstallError, installBun, installBundledBun, isAppImagePath } from "./bun-install.mjs";
+import { bunCandidates, cgsCandidates, sidecarModuleFor, withBunPath } from "./platform.mjs";
 import { runProcess } from "./run-process.mjs";
 import { createToolchain, ToolchainError } from "./toolchain/install.mjs";
 import { CliReleaseError, latestCliVersion, registriesWithCli } from "./cli-release.mjs";
@@ -116,23 +117,6 @@ export function inspectInstall({ env = process.env, platform = process.platform,
   };
 }
 
-/** The first executable bun, from the same lookup order (`$BUN_INSTALL/bin`, `~/.bun/bin`, PATH). */
-export function inspectBun({ env = process.env, platform = process.platform, home = os.homedir(), fs: fsOverride } = {}) {
-  const io = { ...REAL_FS, ...fsOverride };
-  return bunCandidates({ env, platform, home }).find((candidate) => isFile(candidate, io, platform));
-}
-
-/**
- * Reuse the found copy, or install the CLI if missing.
- * `found` is an `inspectInstall().winner`; `installed` the version read from it (undefined when unreadable).
- */
-export function planCliSync({ found, installed, bun, explicit = false }) {
-  if (!found) return bun ? { action: "install" } : { action: "error", code: "bun_missing" };
-  if (explicit) return { action: "use" };
-  if (!installed) return { action: "error", code: "version_unreadable" };
-  return { action: "use" };
-}
-
 /** Offline failures get their own page; everything else is an install failure with the log tail. */
 export function classifyInstallFailure(text) {
   return /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ERR_SOCKET|fetch failed|failed to fetch|network|no such host|unable to connect/i.test(text)
@@ -140,12 +124,13 @@ export function classifyInstallFailure(text) {
     : "install_failed";
 }
 
-/** Reads `cgs --version`; `{version?, log}` — the log is the answer plus the failure text for the error page. */
+/** An executable CLI is authoritative. Only a launcher error explicitly naming Bun triggers runtime discovery. */
 export async function readCgsVersion({ cgs, spawn, env, platform, timeoutMs = VERSION_TIMEOUT_MS }) {
-  const result = await runProcess({ spawn, command: cgs, args: ["--version"], env, platform, timeoutMs });
-  const version = parseVersionOutput(result.stdout) ?? parseVersionOutput(result.stderr);
-  const log = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n");
-  return { version, log };
+  const probeEnv = platform === "win32" ? env : { ...env, LC_ALL: "C", LANG: "C", LANGUAGE: "C" };
+  const result = await runProcess({ spawn, command: cgs, args: ["--version"], env: probeEnv, platform, timeoutMs });
+  const version = result.code === 0 ? parseVersionOutput(result.stdout) ?? parseVersionOutput(result.stderr) : undefined;
+  const log = [result.stdout.trim(), result.stderr.trim(), result.error].filter(Boolean).join("\n");
+  return { version, log, needsBun: !version && /(?:\benv:.*\bbun\b.*(?:no such file|not found)|['"]?bun(?:\.exe)?['"]? is not recognized)/i.test(log) };
 }
 
 /**
@@ -185,38 +170,33 @@ function probeSocket(socket, platform = process.platform, timeoutMs = 500) {
   });
 }
 
-async function waitForDaemonExit({ home, env, platform = process.platform, timeoutMs = DAEMON_EXIT_WAIT_MS }) {
-  const socket = path.join(daemonDir({ home, env }), "daemon.sock");
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    if (!(await probeSocket(socket, platform))) return true;
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-  return false;
+function daemonControlPath(cgs, { platform, exists }) {
+  return path.join(path.dirname(sidecarModuleFor(cgs, { platform, exists })), "daemon-control.ts");
 }
 
-/**
- * Stops the daemon started by the old CLI, using the new CLI's hosted module (local-channel.md §10). The daemon stops its
- * units itself; no unrelated process is killed. When this cannot run, the new sidecar's daemon client re-execs the older
- * daemon on first connect instead.
- */
-export async function stopDaemon({ cgs, home, env, spawn, fs: fsOverride, platform }) {
-  const io = { ...REAL_FS, ...fsOverride };
-  const root = path.resolve(path.dirname(realpathOf(cgs, io)), "..");
-  const control = path.join(root, "packages", "connect", "src", "desktop", "daemon-control.ts");
-  if (!io.existsSync(control)) return { stopped: false, reason: "control_missing", log: `missing ${control}` };
-  const result = await runProcess({
+async function probeDaemonViaControl(runControl) {
+  const status = await runControl("status");
+  if (status.code !== 0) return { ok: false, error: status.stderr || status.error || "daemon_status_failed" };
+  try {
+    const parsed = JSON.parse(status.stdout);
+    const daemon = parsed?.daemon;
+    return { ok: true, running: Boolean(daemon), daemon };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Probe without upgrading; shutdown targets only the daemon generation approved by the user. */
+function controlDaemon({ cgs, env, spawn, platform, guardModule, exists, args }) {
+  const control = path.join(path.dirname(sidecarModuleFor(cgs, { platform, exists })), "daemon-control.ts");
+  return runProcess({
     spawn,
     command: cgs,
-    args: ["__cgs_worker_module", control, "shutdown"],
+    args: ["__cgs_worker_module", guardModule, "control", control, ...args],
     env,
     platform,
     timeoutMs: DAEMON_STOP_TIMEOUT_MS,
   });
-  const log = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n");
-  if (result.code !== 0) return { stopped: false, reason: result.timedOut ? "timeout" : "failed", log };
-  const exited = await waitForDaemonExit({ home, env, platform });
-  return { stopped: exited, reason: exited ? undefined : "still_listening", log };
 }
 
 /** The desktop executable the marker points at. An AppImage's own path is `APPIMAGE`; `execPath` is its mount point,
@@ -270,14 +250,29 @@ const RESTART_TEXT = {
   },
 };
 
-/**
- * `confirmRestart` for `createCliSync`: a native dialog (this runs before any page can show one). The session count is
- * not asked for: the sync runs before the sidecar, and `/api/children` is not reachable yet (local-channel.md §10).
- */
+const TAKEOVER_TEXT = {
+  zh: {
+    title: "CGS Desktop 接管本机服务",
+    body: "已有另一个 CGS CLI 后台在运行。是否由桌面端接管？",
+    detail: (pid) => `接管会停止这个后台（PID ${pid}）并中断它正在运行的会话。取消不会改动当前后台。`,
+    ok: "接管并重启",
+    cancel: "取消",
+  },
+  en: {
+    title: "CGS Desktop: take over the local service",
+    body: "Another CGS CLI daemon is running. Let Desktop take over?",
+    detail: (pid) => `Taking over stops this daemon (PID ${pid}) and interrupts its running sessions. Cancel leaves it alone.`,
+    ok: "Take over and restart",
+    cancel: "Cancel",
+  },
+};
+
+/** Native confirmation works even before the renderer has a usable local service. */
 export function restartConfirmer({ app, dialog }) {
-  return async () => {
+  return async ({ takeover = false, daemon, signal } = {}) => {
     const lang = app?.getPreferredSystemLanguages?.()[0] ?? "";
-    const texts = /^zh(?:[-_]|$)/i.test(lang) ? RESTART_TEXT.zh : RESTART_TEXT.en;
+    const locale = /^zh(?:[-_]|$)/i.test(lang) ? "zh" : "en";
+    const texts = takeover ? TAKEOVER_TEXT[locale] : RESTART_TEXT[locale];
     const answer = await dialog.showMessageBox({
       type: "warning",
       buttons: [texts.ok, texts.cancel],
@@ -286,9 +281,10 @@ export function restartConfirmer({ app, dialog }) {
       noLink: true,
       title: texts.title,
       message: texts.body,
-      detail: texts.detail,
+      detail: takeover ? texts.detail(daemon.pid) : texts.detail,
+      ...(signal ? { signal } : {}),
     });
-    return answer.response === 0;
+    return !signal?.aborted && answer.response === 0;
   };
 }
 
@@ -310,6 +306,7 @@ export function createCliSync({
   spawn = defaultSpawn,
   fs: fsOverride,
   confirmRestart,
+  chooseBun,
   bunPin,
   fetch: fetchImpl,
   /** The clock the registry race ranks answers with; a test fixes it so that equal answers keep the manifest's order. */
@@ -318,10 +315,13 @@ export function createCliSync({
   resolveProxy,
   toolchain: toolchainOverride,
   resourcesPath = process.resourcesPath,
+  guardModule = fileURLToPath(new URL("./runtime/guarded-worker.mjs", import.meta.url)),
 } = {}) {
   const io = { ...REAL_FS, ...fsOverride };
   const pin = bunPin ?? packageField("bunInstall");
   let state = { phase: "checking", progress: [] };
+  // Never broadcast a child environment to the renderer as part of the sync state.
+  let sidecarEnvironment = env;
   let inflight;
   const listeners = new Set();
   // Windows (ADR 0049): the toolchain downloads next to the CLI install; its components ride along on every state.
@@ -411,88 +411,96 @@ export function createCliSync({
     for (const listener of listeners) listener(state);
     if (env.CGS_SIDECAR) return set({ phase: "ready", progress: [], bypassed: true });
     const inspection = inspectInstall({ env, platform, home, fs: io });
-    const found = inspection.winner;
+    let found = inspection.winner;
     const explicit = Boolean(env.CGS_BIN?.trim());
     if (explicit && !found) {
       return fail("cgs_not_found", `CGS_BIN=${env.CGS_BIN} is not an executable file.`);
     }
-    let bun = findBun();
-    let childEnv = withBunPath(env, bun, platform);
-    let installed;
-    let versionLog;
-    if (found) {
-      const read = await readCgsVersion({ cgs: found.path, spawn, env: childEnv, platform });
-      installed = read.version;
-      versionLog = read.log;
-    }
-    let plan = planCliSync({ found, installed, bun, explicit });
     const common = {
       progress: [],
       cgs: found?.path,
-      version: installed,
       shadowed: inspection.shadowed,
     };
-    if (plan.action === "error" && plan.code === "bun_missing") {
-      // No bun anywhere: fetch the pinned one. Where it cannot be fetched (unsupported platform) the page keeps the manual instructions.
-      set({ ...common, phase: "installing", progress: ["bun was not found; installing it"] });
-      try {
-        bun = await installBun({ pin, env, platform, arch, home, fetch: fetchImpl ?? ((...args) => globalThis.fetch(...args)), onProgress: progress });
-      } catch (error) {
-        if (error instanceof BunInstallError && error.code === "bun_unsupported") bun = undefined;
-        else if (error instanceof BunInstallError) return fail(error.code, "bun could not be installed.", error.message);
-        else throw error;
+    let childEnv = env;
+    if (platform === "linux" && env.APPIMAGE) {
+      const dirs = (env.PATH ?? "").split(":");
+      const stable = dirs.filter((dir) => !isAppImagePath(realpathOf(path.join(dir, "bun"), io), env));
+      if (stable.length !== dirs.length) childEnv = { ...env, PATH: stable.join(":") };
+    }
+    let read = found && await readCgsVersion({ cgs: found.path, spawn, env: childEnv, platform });
+    let bun;
+    if (!found || read.needsBun) {
+      const prepared = await prepareBun(childEnv);
+      if (prepared.failure) return fail(...prepared.failure);
+      bun = prepared.bun;
+      childEnv = withBunPath(childEnv, bun, platform);
+      if (!found && platform === "linux" && env.APPIMAGE) {
+        const recovered = inspectInstall({ env: childEnv, platform, home, fs: io });
+        found = recovered.winner;
+        common.cgs = found?.path;
+        common.shadowed = recovered.shadowed;
       }
-      if (bun) {
-        childEnv = withBunPath(env, bun, platform);
-        const check = await runProcess({ spawn, command: bun, args: ["--version"], env: childEnv, platform, timeoutMs: VERSION_TIMEOUT_MS });
-        if (check.code !== 0) {
-          // A bun that does not run (a wrong CPU build) must not stay: the next start would find it and fail inside `bun add`.
-          try {
-            fs.rmSync(bun, { force: true });
-          } catch {
-            /* nothing more to do */
-          }
-          return fail("bun_install_failed", "The downloaded bun does not run on this machine.", [check.stdout, check.stderr, check.error].filter(Boolean).join("\n"));
-        }
-        plan = planCliSync({ found, installed, bun, explicit });
-      }
+      if (found) read = await readCgsVersion({ cgs: found.path, spawn, env: childEnv, platform });
     }
-    if (plan.action === "error") {
-      const detail =
-        plan.code === "bun_missing"
-          ? `bun was not found; checked ${[...new Set(bunCandidates({ env, platform, home }).map((item) => path.dirname(item)))].join(", ")}. Install bun (https://bun.sh) and try again, or run ${INSTALL_COMMAND}.`
-          : `Could not read the version of ${found?.path ?? "cgs"}.\n${versionLog ?? ""}`;
-      return set({ ...common, phase: "error", code: plan.code, detail });
+    if (found) {
+      if (!read.version) return fail("version_unreadable", `Could not read the version of ${found.path}.`, read.log);
+      const managed = found.bunGlobal && !explicit;
+      if (managed) writeMarker({ home, env, version: app?.getVersion?.() ?? "0.0.0", desktop: desktopExecutable({ app, env }), fs: io });
+      sidecarEnvironment = childEnv;
+      return set({ ...common, phase: "ready", version: read.version, managed });
     }
-    if (plan.action === "use") {
-      if (found?.bunGlobal && !explicit) writeMarker({ home, env, version: app?.getVersion?.() ?? "0.0.0", desktop: desktopExecutable({ app, env }), fs: io });
-      return set({ ...common, phase: "ready", managed: Boolean(found?.bunGlobal) && !explicit });
-    }
-
-    // An orphaned daemon can outlive the CLI executable.
+    // Installing an absent CLI does not authorize stopping another daemon. The sidecar checks the actual peer.
     set({ ...common, phase: "installing", progress: [INSTALL_COMMAND] });
-    const daemon = await detectDaemon({ home, env, fs: io, platform });
-    if (daemon.running) {
-      const accepted = confirmRestart ? await confirmRestart({ dir: daemon.dir }) : true;
-      if (!accepted) return fail("restart_cancelled", "The CLI was not updated because the running local service was not allowed to restart.");
-    }
     // Windows: the npm registry is raced, and the system proxy is handed to bun (ADR 0049 §2, §4). A registry the user configured for
     // the @cicori scope in bunfig.toml still wins over this default.
     // ADR 0053: the version is the newest formal GitHub Release, and only registries that have it take part in the race.
     const result = await installPackage({ bun, childEnv });
     if (result.failure) return fail(...result.failure);
-    if (daemon.running) {
-      progress("stopping the local service");
-      const stop = await stopDaemon({ cgs: inspectInstall({ env, platform, home, fs: io }).winner?.path, home, env: childEnv, spawn, fs: io, platform });
-      progress(stop.stopped ? "local service stopped" : `local service not stopped (${stop.reason}); the new sidecar will restart it`);
-    }
     return finishInstall({ childEnv, common });
   }
 
-  /** Windows: the installer ships a bun (ADR 0049 §1); the user's own bun, found first, still wins (ADR 0046 §3). */
-  function findBun() {
-    const bun = inspectBun({ env, platform, home, fs: io });
-    return !bun && toolchain?.bun && io.existsSync(toolchain.bun) ? toolchain.bun : bun;
+  async function prepareBun(childEnv) {
+    try {
+      let bundled;
+      for (const candidate of bunCandidates({ env: childEnv, platform, home, resourcesPath })) {
+        if (!isFile(candidate, io, platform)) continue;
+        const real = realpathOf(candidate, io);
+        if (platform !== "linux" || !isAppImagePath(real, env)) return { bun: candidate };
+        bundled ??= real;
+      }
+      if (toolchain?.bun && io.existsSync(toolchain.bun)) return { bun: toolchain.bun };
+      if (platform === "linux" && env.APPIMAGE) {
+        const usable = (file) => path.isAbsolute(file) && isFile(file, io, platform)
+          && !isAppImagePath(realpathOf(file, io), env);
+        const shell = await runProcess({
+          spawn, command: "/bin/bash", args: ["--noprofile", "-ic", "type -P bun"],
+          env: { ...childEnv, HOME: home }, platform, timeoutMs: 2000,
+        });
+        const candidate = (shell.stdout ?? "").trimEnd().split("\n").at(-1);
+        if (shell.code === 0 && usable(candidate)) return { bun: candidate };
+        if (!bundled) {
+          const choice = await chooseBun?.();
+          if (choice?.file && usable(choice.file) && path.basename(choice.file) === "bun") return { bun: choice.file };
+          if (!choice?.download) {
+            return { failure: ["bun_missing", "No executable Bun was selected."] };
+          }
+        }
+      }
+      if (bundled) return { bun: await installBundledBun(bundled, { env, home }) };
+      progress("bun was not found; installing it");
+      const bun = await installBun({ pin, env, platform, arch, home, fetch: fetchFn, onProgress: progress });
+      const check = await runProcess({ spawn, command: bun, args: ["--version"], env: childEnv, platform, timeoutMs: VERSION_TIMEOUT_MS });
+      if (check.code === 0) return { bun };
+      try {
+        fs.rmSync(bun, { force: true });
+      } catch {
+        /* Keep the error from testing the executable. */
+      }
+      throw new BunInstallError("bun_install_failed", [check.stdout, check.stderr, check.error].filter(Boolean).join("\n") || "The downloaded Bun does not run.");
+    } catch (error) {
+      if (!(error instanceof BunInstallError)) throw error;
+      return { failure: [error.code === "bun_unsupported" ? "bun_missing" : error.code, "Install bun (https://bun.sh) and retry.", error.message] };
+    }
   }
 
   /**
@@ -546,6 +554,7 @@ export function createCliSync({
       });
     }
     writeMarker({ home, env, version: app?.getVersion?.() ?? "0.0.0", desktop: desktopExecutable({ app, env }), fs: io });
+    sidecarEnvironment = childEnv;
     return set({
       phase: "ready",
       progress: state.progress,
@@ -570,19 +579,82 @@ export function createCliSync({
    */
   async function upgrade({ version, beforeInstall }) {
     if (inflight || state.phase !== "ready" || !state.managed) throw new Error("not_upgradable");
-    const accepted = confirmRestart ? await confirmRestart({}) : true;
-    if (!accepted) return state;
     inflight = (async () => {
       const inspection = inspectInstall({ env, platform, home, fs: io });
-      const bun = findBun();
-      const childEnv = withBunPath(env, bun, platform);
+      const cgs = inspection.winner?.path;
+      if (!cgs || cgs !== state.cgs) return fail("daemon_handoff_failed", "The CLI changed before the upgrade.");
+      const runControl = (...args) => controlDaemon({ cgs, env: sidecarEnvironment, spawn, platform, guardModule, exists: io.existsSync, args });
+      const hasControl = io.existsSync(daemonControlPath(cgs, { platform, exists: io.existsSync }));
+      let daemon;
+      let usedControlProbe = false;
+      if (hasControl) {
+        const status = await probeDaemonViaControl(runControl);
+        if (status.ok) {
+          usedControlProbe = true;
+          daemon = status.daemon;
+        } else if (!status.error.includes("daemon_guard_required")) {
+          return fail("daemon_handoff_failed", "Could not verify the running CGS daemon.", status.error);
+        } else {
+          const lock = path.join(daemonDir({ home, env }), "daemon.lock");
+          if (io.existsSync(lock)) {
+            return fail("daemon_handoff_failed", "Could not verify the running CGS daemon.", status.error);
+          }
+        }
+      } else {
+        const listening = await detectDaemon({ home, env, fs: io, platform });
+        if (listening.running || platform === "win32" || env.CGS_DAEMON_TCP) {
+          const status = await probeDaemonViaControl(runControl);
+          if (!status.ok || (listening.running && !status.daemon)) {
+            return fail("daemon_handoff_failed", "Could not verify the running CGS daemon.", status.error);
+          }
+          daemon = status.daemon;
+        }
+      }
+      if (!await confirmRestart?.({ daemon })) return state;
+      const prepared = await prepareBun(sidecarEnvironment);
+      if (prepared.failure) return fail(...prepared.failure);
+      const { bun } = prepared;
+      const childEnv = withBunPath(sidecarEnvironment, bun, platform);
       const common = { progress: [], cgs: inspection.winner?.path, version: state.version, shadowed: inspection.shadowed };
-      if (!bun) return set({ ...common, phase: "error", code: "bun_missing", detail: "bun was not found." });
       set({ ...common, phase: "installing", progress: [`${INSTALL_COMMAND}@${version}`] });
+      // Do not leave the old sidecar reconnecting while we stop its daemon.
       await beforeInstall?.();
-      progress("stopping the local service");
-      const stop = await stopDaemon({ cgs: inspection.winner?.path, home, env: childEnv, spawn, fs: io, platform });
-      progress(stop.stopped ? "local service stopped" : `local service not stopped (${stop.reason})`);
+      if (daemon) {
+        progress("stopping the local service");
+        const stop = await runControl("shutdown", JSON.stringify(daemon));
+        if (stop.code !== 0 && !stop.stderr.includes("daemon_not_running")) {
+          return fail("daemon_handoff_failed", "The approved CGS daemon could not be stopped.", stop.stderr || stop.error);
+        }
+        const started = Date.now();
+        let exited = false;
+        while (Date.now() - started < DAEMON_EXIT_WAIT_MS) {
+          if (usedControlProbe) {
+            const current = await probeDaemonViaControl(runControl);
+            if (!current.ok) return fail("daemon_handoff_failed", "Could not verify the running CGS daemon.", current.error);
+            if (!current.daemon) {
+              exited = true;
+              break;
+            }
+            if (current.daemon.pid !== daemon.pid || current.daemon.build !== daemon.build || current.daemon.startedAt !== daemon.startedAt) {
+              return fail("daemon_handoff_failed", "A new CGS daemon started before installation.");
+            }
+          } else if (!(await probeSocket(path.join(daemonDir({ home, env }), "daemon.sock"), platform))) {
+            exited = true;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        if (!exited) {
+          return fail("daemon_handoff_failed", "The approved CGS daemon could not be stopped.");
+        }
+      }
+      if (usedControlProbe) {
+        const preInstall = await probeDaemonViaControl(runControl);
+        if (!preInstall.ok) return fail("daemon_handoff_failed", "Could not verify the running CGS daemon.", preInstall.error);
+        if (preInstall.daemon) return fail("daemon_handoff_failed", "A new CGS daemon started before installation.");
+      } else if ((await detectDaemon({ home, env, fs: io, platform })).running) {
+        return fail("daemon_handoff_failed", "A new CGS daemon started before installation.");
+      }
       const result = await installPackage({ bun, childEnv, version });
       if (result.failure) return fail(...result.failure);
       return finishInstall({ childEnv, common });
@@ -595,6 +667,7 @@ export function createCliSync({
   return {
     /** Current state; the first call of `start()` runs the sync. */
     state: () => state,
+    sidecarEnvironment: () => sidecarEnvironment,
     start,
     upgrade,
     retry() {

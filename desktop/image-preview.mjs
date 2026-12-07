@@ -4,6 +4,7 @@
 // rules stay unit-testable.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { safeSend, trackWebContents } from "./safe-send.mjs";
 
 /** IPC channels mirrored by preload.cjs (main window) and image-preview-preload.cjs (the preview window). */
 export const IMAGE_PREVIEW_CHANNELS = {
@@ -137,7 +138,7 @@ export function createImagePreview({ app, BrowserWindow, ClipboardItem, ipcMain,
 
   function sendPayload() {
     if (!isAlive() || win.webContents.isLoadingMainFrame()) return;
-    win.webContents.send(IMAGE_PREVIEW_CHANNELS.payload, payload);
+    safeSend(win.webContents, IMAGE_PREVIEW_CHANNELS.payload, payload);
   }
 
   /**
@@ -193,6 +194,7 @@ export function createImagePreview({ app, BrowserWindow, ClipboardItem, ipcMain,
       },
     });
     win = window;
+    trackWebContents(window.webContents);
     window.setMenuBarVisibility(false);
     installRequestGuard(window.webContents);
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -218,14 +220,20 @@ export function createImagePreview({ app, BrowserWindow, ClipboardItem, ipcMain,
       const key = input.key.toLowerCase();
       if (key === "c") {
         event.preventDefault();
-        window.webContents.send(IMAGE_PREVIEW_CHANNELS.copyRequest);
+        safeSend(window.webContents, IMAGE_PREVIEW_CHANNELS.copyRequest);
       } else if (key === "s") {
         event.preventDefault();
-        window.webContents.send(IMAGE_PREVIEW_CHANNELS.saveRequest);
+        safeSend(window.webContents, IMAGE_PREVIEW_CHANNELS.saveRequest);
       }
     });
     window.on("closed", () => {
       if (win !== window) return;
+      win = undefined;
+      payload = undefined;
+    });
+    window.webContents.on("render-process-gone", () => {
+      if (win !== window) return;
+      if (!window.isDestroyed()) window.destroy();
       win = undefined;
       payload = undefined;
     });

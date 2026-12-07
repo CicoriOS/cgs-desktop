@@ -1,18 +1,21 @@
-import { ChevronsDownUp, FilePenLine, Folder, GitBranch, RefreshCw } from "lucide-react";
+import { ChevronsDownUp, FilePenLine, Folder, Gauge, GitBranch, MessageSquare, RefreshCw } from "lucide-react";
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useT } from "../../i18n";
+import { BtwPanel } from "../BtwPanel";
 import { useClientState } from "../client-context";
+import { FEATURES } from "../features";
 import { cx } from "../format";
+import { StatsPanel } from "../StatsPanel";
 import { TaskPane } from "./Changes";
-import { taskChanges } from "./task-changes";
+import { taskChangeCount } from "./task-changes";
 import { FilePreview } from "./FilePreview";
 import { FileTree } from "./FileTree";
 import { GitPane } from "./git/GitPane";
 import { pathCount } from "./git/model";
 import { useWorkspaceTick } from "./live";
-import { useGit } from "./useGit";
+import { type GitState, useGit } from "./useGit";
 
-type Tab = "task" | "git" | "files";
+export type RightTab = "task" | "git" | "files" | "btw" | "stats";
 
 const WIDTH_KEY = "cgs.rightWidth";
 const DEFAULT_WIDTH = 400;
@@ -27,22 +30,106 @@ const storedWidth = (): number => {
  * The right side bar: what this task changed, the workspace's Git changes, and its files with a preview. It sits under the title bar
  * (which carries the window buttons), and unlike the left side bar it is a plain opaque surface.
  */
-export function RightPanel() {
+const NO_GIT: GitState = { loading: false, isRepo: false, ahead: 0, behind: 0, files: [] };
+
+export function RightPanel({ active = true }: { active?: boolean }) {
   const t = useT();
-  const cwd = useClientState((s) => s.activeCwd);
   const turns = useClientState((s) => s.turns);
-  const tools = useClientState((s) => s.tools);
-  const [tab, setTab] = useState<Tab>("task");
+  const loading = useClientState((s) => s.loading);
+  const empty = turns.length === 0 && !loading;
+  const [tab, setTab] = useState<RightTab>(FEATURES.rightPanel ? "task" : "btw");
   const [file, setFile] = useState<string>();
   const [manual, setManual] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, string>>({}); // commit messages, one per workspace, kept while the tab is away
   const [collapse, setCollapse] = useState(0);
   const [width, setWidth] = useState(storedWidth);
-  const reload = manual + useWorkspaceTick();
-  const git = useGit(reload);
-  const taskCount = useMemo(() => taskChanges(turns, tools).length, [turns, tools]);
 
-  useEffect(() => setFile(undefined), [cwd]);
+  const tabsMeta: { id: RightTab; label: string; icon: typeof Folder }[] = [
+    ...(FEATURES.rightPanel
+      ? [
+          { id: "task" as const, label: t("right.tab.task"), icon: FilePenLine },
+          { id: "git" as const, label: t("right.tab.git"), icon: GitBranch },
+          { id: "files" as const, label: t("right.tab.files"), icon: Folder },
+        ]
+      : []),
+    ...(!empty
+      ? [
+          { id: "btw" as const, label: t("btw.open"), icon: MessageSquare },
+          { id: "stats" as const, label: t("stats.title"), icon: Gauge },
+        ]
+      : []),
+  ];
+  if (!tabsMeta.length) return null;
+  const activeTab = tabsMeta.some((item) => item.id === tab) ? tab : tabsMeta[0]!.id;
+
+  const shared = {
+    active,
+    activeTab,
+    tabsMeta,
+    file,
+    setFile,
+    setTab,
+    drafts,
+    setDrafts,
+    collapse,
+    setCollapse,
+    width,
+    setWidth,
+    manual,
+    onRefresh: () => setManual((n) => n + 1),
+  };
+  return FEATURES.rightPanel ? <DesktopRightPanel {...shared} /> : <RightPanelShell {...shared} git={NO_GIT} taskCount={0} reload={0} />;
+}
+
+interface RightPanelViewProps {
+  active: boolean;
+  activeTab: RightTab;
+  tabsMeta: { id: RightTab; label: string; icon: typeof Folder }[];
+  file: string | undefined;
+  setFile: (file: string | undefined) => void;
+  setTab: (tab: RightTab) => void;
+  drafts: Record<string, string>;
+  setDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  collapse: number;
+  setCollapse: React.Dispatch<React.SetStateAction<number>>;
+  width: number;
+  setWidth: React.Dispatch<React.SetStateAction<number>>;
+  onRefresh: () => void;
+}
+
+function DesktopRightPanel(props: RightPanelViewProps & { manual: number }) {
+  const workspaceVisible = props.active && (props.activeTab === "task" || props.activeTab === "git" || props.activeTab === "files");
+  const reload = props.manual + useWorkspaceTick(workspaceVisible);
+  const git = useGit(reload, workspaceVisible);
+  const turns = useClientState((s) => s.turns);
+  const tools = useClientState((s) => s.tools);
+  const taskCount = useMemo(() => (workspaceVisible ? taskChangeCount(turns, tools) : 0), [workspaceVisible, turns, tools]);
+  return <RightPanelShell {...props} git={git} taskCount={taskCount} reload={reload} />;
+}
+
+function RightPanelShell({
+  active,
+  activeTab,
+  tabsMeta,
+  file,
+  setFile,
+  setTab,
+  drafts,
+  setDrafts,
+  collapse,
+  setCollapse,
+  width,
+  setWidth,
+  onRefresh,
+  git,
+  taskCount,
+  reload,
+}: RightPanelViewProps & { git: GitState; taskCount: number; reload: number }) {
+  const t = useT();
+  const cwd = useClientState((s) => s.activeCwd);
+  const btwCount = useClientState((s) => s.btw.length);
+
+  useEffect(() => setFile(undefined), [cwd, setFile]);
 
   const startResize = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -60,42 +147,57 @@ export function RightPanel() {
       handle.addEventListener("pointermove", move);
       handle.addEventListener("pointerup", stop);
     },
-    [width],
+    [width, setWidth],
   );
 
-  const tabs: { id: Tab; label: string; icon: typeof Folder; count: number }[] = [
-    { id: "task", label: t("right.tab.task"), icon: FilePenLine, count: taskCount },
-    { id: "git", label: t("right.tab.git"), icon: GitBranch, count: pathCount(git.files) },
-    { id: "files", label: t("right.tab.files"), icon: Folder, count: 0 },
-  ];
+  const counts: Record<RightTab, number> = {
+    task: taskCount,
+    git: pathCount(git.files),
+    files: 0,
+    btw: btwCount,
+    stats: 0,
+  };
 
   return (
     <aside className="right-panel" style={{ width }}>
       <div className="right-resize" role="separator" aria-orientation="vertical" title={t("right.resize")} onPointerDown={startResize} onDoubleClick={() => (setWidth(DEFAULT_WIDTH), localStorage.removeItem(WIDTH_KEY))} />
       <div className="right-tabs" role="tablist">
-        {tabs.map(({ id, label, icon: Icon, count }) => (
-          <button key={id} type="button" role="tab" aria-selected={tab === id} className={cx("right-tab", tab === id && "active")} title={label} onClick={() => (setTab(id), id === "files" && setFile(undefined))}>
-            <Icon className="i" />
-            <span>{label}</span>
-            {count > 0 && <span className="right-count">{count}</span>}
-          </button>
-        ))}
+        {tabsMeta.map(({ id, label, icon: Icon }) => {
+          const count = counts[id];
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === id}
+              aria-label={label}
+              className={cx("right-tab", activeTab === id && "active")}
+              title={count > 0 ? `${label} (${count})` : label}
+              onClick={() => (setTab(id), id === "files" && setFile(undefined))}
+            >
+              <Icon className="i" aria-hidden="true" />
+              {count > 0 && <span className="right-count">{count}</span>}
+            </button>
+          );
+        })}
         <span className="grow" />
-        {tab === "files" && !file && (
+        {activeTab === "files" && !file && (
           <button type="button" className="icon small" title={t("right.collapse")} aria-label={t("right.collapse")} onClick={() => setCollapse((n) => n + 1)}>
             <ChevronsDownUp className="i" />
           </button>
         )}
-        {tab !== "task" && (
-          <button type="button" className="icon small" title={t("right.refresh")} aria-label={t("right.refresh")} onClick={() => setManual((n) => n + 1)}>
+        {(activeTab === "git" || activeTab === "files") && (
+          <button type="button" className="icon small" title={t("right.refresh")} aria-label={t("right.refresh")} onClick={onRefresh}>
             <RefreshCw className={cx("i", git.loading && "spin")} />
           </button>
         )}
       </div>
       <div className="right-body">
-        {tab === "task" && <TaskPane cwd={cwd} />}
-        {tab === "git" && <GitPane git={git} cwd={cwd} draft={drafts[cwd] ?? ""} setDraft={(text) => setDrafts((d) => ({ ...d, [cwd]: text }))} onChanged={() => setManual((n) => n + 1)} />}
-        {tab === "files" && (file ? <FilePreview cwd={cwd} path={file} reload={reload} onBack={() => setFile(undefined)} /> : <FileTree cwd={cwd} git={git} reload={reload} collapse={collapse} onOpen={setFile} />)}
+        {activeTab === "task" && <TaskPane cwd={cwd} />}
+        {activeTab === "git" && <GitPane git={git} cwd={cwd} draft={drafts[cwd] ?? ""} setDraft={(text) => setDrafts((d) => ({ ...d, [cwd]: text }))} onChanged={onRefresh} />}
+        {activeTab === "files" && (file ? <FilePreview cwd={cwd} path={file} reload={reload} onBack={() => setFile(undefined)} /> : <FileTree cwd={cwd} git={git} reload={reload} collapse={collapse} onOpen={setFile} />)}
+        {activeTab === "btw" && <BtwPanel />}
+        {activeTab === "stats" && <StatsPanel active={active} />}
       </div>
     </aside>
   );

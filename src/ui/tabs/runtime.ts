@@ -2,7 +2,7 @@
 // lifecycle rules that keep the host's child limit from being exhausted by idle background tabs. Nothing here is used by
 // the web client or the PWA; the desktop imports this module only.
 import { createClient, type ClientOptions } from "../../core/client";
-import type { ChildStatus, ChildTiming, DeviceAccountSnapshot, HostApi, RpcTransport, SessionClient, Workspace } from "../../core/types";
+import type { ChildStatus, ChildTiming, ClientState, DeviceAccountSnapshot, Dialog, HostApi, RpcTransport, SessionClient, Workspace } from "../../core/types";
 import type { DesktopTabs, TabWindowPayload } from "../../desktop/protocol";
 import type { PluginActivityReporter, SessionControlCommand } from "../../desktop/plugin-activity";
 import { DraftController, type TabDraft } from "./draft";
@@ -31,19 +31,31 @@ export interface TabInit {
   draft?: Partial<TabDraft>;
   scrollTop?: number;
   right?: boolean;
+  autoFollow?: boolean;
   mode?: TabMode;
+}
+
+export interface AttentionEvent {
+  tabId: string;
+  childId?: string;
+  sessionPath?: string;
+  cwd: string;
+  title: string;
+  dialog: Dialog;
 }
 
 export interface TabRuntimeDeps {
   connect: (childId: string) => RpcTransport;
   host: HostApi;
   autoCompact?: ClientOptions["autoCompact"];
+  safeguardLanguage?: ClientOptions["safeguardLanguage"];
   tabs?: DesktopTabs;
   tabWindow?: boolean;
   /** ADR 0077 §4.4: reports the active tab's activity and live counters; absent in a browser or the demo. */
   activity?: PluginActivityReporter;
+  /** ADR 0084 §3: notifies the desktop shell when a background tab or unfocused window receives an interactive dialog. */
+  onAttention?: (event: AttentionEvent) => void;
 }
-
 let tabSeq = 0;
 const newTabId = () => `t${Date.now().toString(36)}-${++tabSeq}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -57,13 +69,14 @@ export class TabSession {
   cwd: string;
   sessionPath?: string;
   scrollTop: number;
+  autoFollow = true;
   rightOpen: boolean;
   lastActiveAt = Date.now();
   /** When the tab last became idle; the LRU sweep measures from here. */
   idleSince = Date.now();
-  /** A background tab finished something since it was last looked at. */
+  /** A background tab finished something or awaits attention since it was last looked at. */
   unseen = false;
-  #wasBusy = false;
+  #wasStreaming = false;
   suspended = false;
 
   constructor(init: TabInit, deps: TabRuntimeDeps) {
@@ -72,10 +85,16 @@ export class TabSession {
     this.cwd = init.cwd;
     this.sessionPath = init.sessionPath;
     this.scrollTop = init.scrollTop ?? 0;
+    this.autoFollow = init.autoFollow ?? true;
     this.rightOpen = init.right ?? false;
     this.draft = new DraftController(init.draft);
-    const options: ClientOptions = { draftFirst: true, ...(deps.autoCompact ? { autoCompact: deps.autoCompact } : {}) };
-    if (this.incognito) options.incognito = true;
+    const options: ClientOptions = {
+      draftFirst: true,
+      rawLog: false,
+      ...(this.incognito ? { incognito: true } : {}),
+      ...(deps.autoCompact ? { autoCompact: deps.autoCompact } : {}),
+      ...(deps.safeguardLanguage ? { safeguardLanguage: deps.safeguardLanguage } : {}),
+    };
     this.client = createClient(deps.connect, deps.host, options);
     // An explicit target settles before the client's own bootstrap could attach to the most recent child instead.
     if (!this.incognito) {
@@ -90,29 +109,26 @@ export class TabSession {
     return this.client.getState();
   }
 
-  /** Tracks a run that ended while the tab was in the background; the tab strip shows an unread dot for it. */
+  /** Tracks a run that ended or a dialog awaiting confirmation while the tab was in the background. */
   noteActivity(active: boolean): void {
-    const busy = this.busy();
-    if (busy) this.#wasBusy = true;
+    const { run, dialogs, loading } = this.state;
+    const finished = this.#wasStreaming && !run.streaming && !loading;
+    if (run.streaming || !loading) this.#wasStreaming = run.streaming;
     if (active) this.unseen = false;
-    else if (this.#wasBusy && !busy) {
+    else if (dialogs.length > 0 || finished) {
       this.unseen = true;
-      this.#wasBusy = false;
     }
   }
-
   /** Picks up a session path that omp only assigns after the first message, and the incognito temporary directory. */
   syncIdentity(): void {
     const state = this.state;
     if (state.activeCwd) this.cwd = state.activeCwd;
     if (state.sessionFile) this.sessionPath = state.sessionFile;
   }
-
   busy(): boolean {
     const s = this.state;
-    return s.loading || s.compacting || s.run.streaming || s.run.state !== "idle" || s.dialogs.length > 0 || s.queue.length > 0;
+    return (s.loading && s.turns.length > 0) || s.compacting || s.run.streaming || s.dialogs.length > 0 || s.queue.length > 0;
   }
-
   suspend(): void {
     if (this.incognito || this.suspended) return;
     this.suspended = true;
@@ -134,6 +150,7 @@ export class TabSession {
       ...(this.incognito ? { incognito: true } : {}),
       draft: this.draft.snapshot(),
       scrollTop: this.scrollTop,
+      autoFollow: this.autoFollow,
       right: this.rightOpen,
     };
   }
@@ -157,12 +174,16 @@ export class AppRuntime {
   #rawHost: HostApi;
   #tabsApi?: DesktopTabs;
   #autoCompact?: ClientOptions["autoCompact"];
+  #safeguardLanguage?: ClientOptions["safeguardLanguage"];
   #activity?: PluginActivityReporter;
+  #onAttention?: TabRuntimeDeps["onAttention"];
   #listeners = new Set<() => void>();
   #version = 0;
   #closed: TabWindowPayload[] = [];
   #workspaces: Workspace[] = [];
   #children: ChildStatus[] = [];
+  #suppressedUnseen = new Map<string, number>();
+  #notifiedDialogs = new Map<string, Set<string>>();
   #account?: DeviceAccountSnapshot;
   #device = "";
   #workspacesLoaded = false;
@@ -184,7 +205,11 @@ export class AppRuntime {
   readonly timings = new Map<string, ChildTiming>();
   #focused = typeof document === "undefined" ? true : document.hasFocus();
   #lastActiveCwd = "";
-  #onFocus = () => { this.#focused = true; this.touchActiveWorkspace(); };
+  #onFocus = () => {
+    this.#focused = true;
+    if (this.active) this.#markTabRead(this.active);
+    this.touchActiveWorkspace();
+  };
   #onBlur = () => { this.#focused = false; };
 
   constructor(deps: TabRuntimeDeps) {
@@ -192,7 +217,9 @@ export class AppRuntime {
     this.#rawHost = deps.host;
     this.#tabsApi = deps.tabs;
     this.#autoCompact = deps.autoCompact;
+    this.#safeguardLanguage = deps.safeguardLanguage;
     this.#activity = deps.activity;
+    this.#onAttention = deps.onAttention;
     this.tabWindow = deps.tabWindow === true;
     this.host = this.#makeHost();
     this.#stopAccountWatch = deps.host.watchAccount?.((account) => {
@@ -262,6 +289,7 @@ export class AppRuntime {
         draft: initial.draft,
         scrollTop: initial.scrollTop,
         right: initial.right,
+        autoFollow: initial.autoFollow,
         mode: initial.incognito ? "incognito" : initial.sessionPath ? "session" : "restore",
       });
     } else {
@@ -283,10 +311,11 @@ export class AppRuntime {
       connect: this.#connect,
       host: this.host,
       autoCompact: this.#autoCompact,
+      safeguardLanguage: this.#safeguardLanguage,
       tabWindow: this.tabWindow,
     });
     this.tabs.push(tab);
-    this.#unsubs.set(tab.id, tab.client.subscribe(() => this.#tabChanged(tab)));
+    this.#watchTab(tab);
     this.#activity?.attach(tab.id, tab.client, tab.incognito);
     this.activate(tab.id);
     this.bump();
@@ -297,9 +326,11 @@ export class AppRuntime {
   activate(id: string): void {
     const tab = this.tabs.find((row) => row.id === id);
     if (!tab) return;
+    const prev = this.active;
     this.activeId = id;
+    if (prev && prev.id !== id && prev.state.dialogs.length > 0) prev.unseen = true;
     tab.lastActiveAt = Date.now();
-    tab.unseen = false;
+    this.#markTabRead(tab);
     tab.resume();
     this.touchActiveWorkspace();
     this.#activity?.select(id);
@@ -362,14 +393,21 @@ export class AppRuntime {
         incognito: payload.incognito,
         draft: payload.draft,
         scrollTop: payload.scrollTop,
+        autoFollow: payload.autoFollow,
         right: payload.right,
         mode: payload.incognito ? "incognito" : payload.sessionPath ? "session" : "restore",
       },
-      { connect: this.#connect, host: this.host, autoCompact: this.#autoCompact, tabWindow: this.tabWindow },
+      {
+        connect: this.#connect,
+        host: this.host,
+        autoCompact: this.#autoCompact,
+        safeguardLanguage: this.#safeguardLanguage,
+        tabWindow: this.tabWindow,
+      },
     );
     const at = index === undefined ? this.tabs.length : Math.min(Math.max(index, 0), this.tabs.length);
     this.tabs.splice(at, 0, tab);
-    this.#unsubs.set(tab.id, tab.client.subscribe(() => this.#tabChanged(tab)));
+    this.#watchTab(tab);
     this.#activity?.attach(tab.id, tab.client, tab.incognito);
     this.activate(tab.id);
     this.bump();
@@ -438,6 +476,7 @@ export class AppRuntime {
       sessionPath: tab.sessionPath,
       draft: tab.draft,
       scrollTop: tab.scrollTop,
+      autoFollow: tab.autoFollow,
       right: tab.right,
       mode: tab.sessionPath ? "session" : "restore",
     });
@@ -574,6 +613,9 @@ export class AppRuntime {
   #drop(tab: TabSession): void {
     this.#unsubs.get(tab.id)?.();
     this.#unsubs.delete(tab.id);
+    this.#notifiedDialogs.delete(tab.id);
+    if (tab.state.childId) this.#suppressedUnseen.delete(tab.state.childId);
+    if (tab.sessionPath) this.#suppressedUnseen.delete(tab.sessionPath);
     this.#activity?.detach(tab.id);
     tab.close();
   }
@@ -581,7 +623,10 @@ export class AppRuntime {
   #chooseNeighbor(index: number): void {
     const next = this.tabs[index] ?? this.tabs[index - 1];
     this.activeId = next?.id ?? "";
-    if (next) next.lastActiveAt = Date.now();
+    if (next) {
+      next.lastActiveAt = Date.now();
+      this.#markTabRead(next);
+    }
     this.#activity?.select(this.activeId);
   }
 
@@ -592,17 +637,124 @@ export class AppRuntime {
     if (this.#closed.length > CLOSED_STACK) this.#closed.splice(0, this.#closed.length - CLOSED_STACK);
   }
 
-  #tabChanged(tab: TabSession): void {
+  #markTabRead(tab: TabSession): void {
+    const hadTabUnseen = tab.unseen;
+    tab.unseen = false;
+    const childId = tab.state.childId;
+    const sessionPath = tab.sessionPath || tab.state.sessionFile;
+    let changed = false;
+    this.#children = this.#children.map((child) => {
+      const matches = (childId && child.id === childId) || (sessionPath && child.sessionPath === sessionPath);
+      if (!matches) return child;
+      this.#suppressedUnseen.set(child.id, child.updatedAt);
+      if (child.sessionPath) this.#suppressedUnseen.set(child.sessionPath, child.updatedAt);
+      if (!child.unseen) return child;
+      changed = true;
+      return { ...child, unseen: false };
+    });
+    if (childId && !this.#suppressedUnseen.has(childId)) this.#suppressedUnseen.set(childId, Date.now());
+    if (sessionPath && !this.#suppressedUnseen.has(sessionPath)) this.#suppressedUnseen.set(sessionPath, Date.now());
+    if (changed || hadTabUnseen) this.bump();
+  }
+
+  #applyUnseenSuppression(children: ChildStatus[]): ChildStatus[] {
+    const active = this.active;
+    const activeChildId = active?.state.childId;
+    const activeSessionPath = active?.sessionPath || active?.state.sessionFile;
+    const liveKeys = new Set<string>();
+    for (const tab of this.tabs) {
+      if (tab.state.childId) liveKeys.add(tab.state.childId);
+      const path = tab.sessionPath || tab.state.sessionFile;
+      if (path) liveKeys.add(path);
+    }
+    const result = children.map((child) => {
+      liveKeys.add(child.id);
+      if (child.sessionPath) liveKeys.add(child.sessionPath);
+      const isActiveTab = Boolean(
+        this.#focused &&
+          active &&
+          ((activeChildId && child.id === activeChildId) || (activeSessionPath && child.sessionPath === activeSessionPath)),
+      );
+      if (isActiveTab) {
+        this.#suppressedUnseen.set(child.id, child.updatedAt);
+        if (child.sessionPath) this.#suppressedUnseen.set(child.sessionPath, child.updatedAt);
+        return child.unseen ? { ...child, unseen: false } : child;
+      }
+      if (!child.unseen) {
+        this.#suppressedUnseen.delete(child.id);
+        if (child.sessionPath) this.#suppressedUnseen.delete(child.sessionPath);
+        return child;
+      }
+      const suppressedAt = this.#suppressedUnseen.get(child.id) ?? (child.sessionPath ? this.#suppressedUnseen.get(child.sessionPath) : undefined);
+      if (suppressedAt !== undefined && child.updatedAt <= suppressedAt && child.ring === "idle") {
+        return { ...child, unseen: false };
+      }
+      if (suppressedAt !== undefined && child.updatedAt > suppressedAt) {
+        this.#suppressedUnseen.delete(child.id);
+        if (child.sessionPath) this.#suppressedUnseen.delete(child.sessionPath);
+      }
+      return child;
+    });
+    for (const key of this.#suppressedUnseen.keys()) {
+      if (!liveKeys.has(key)) this.#suppressedUnseen.delete(key);
+    }
+    return result;
+  }
+
+  #watchTab(tab: TabSession): void {
+    let previous = tab.state;
+    this.#unsubs.set(tab.id, tab.client.subscribe(() => {
+      const prior = previous;
+      previous = tab.state;
+      this.#tabChanged(tab, prior);
+    }));
+  }
+
+  #tabChanged(tab: TabSession, previous: ClientState): void {
     if (this.#disposed) return;
-    const before = `${tab.sessionPath ?? ""}\n${tab.state.title}`;
+    const cwdBefore = tab.cwd;
+    const pathBefore = tab.sessionPath;
+    const unseenBefore = tab.unseen;
+    const state = tab.state;
     tab.syncIdentity();
     if (!tab.busy()) tab.idleSince = tab.idleSince || Date.now();
     else tab.idleSince = 0;
-    tab.noteActivity(tab.id === this.activeId);
-    if (tab.id === this.activeId) this.touchActiveWorkspace();
-    if (before !== `${tab.sessionPath ?? ""}\n${tab.state.title}`) this.report();
+    const isActive = tab.id === this.activeId;
+    tab.noteActivity(isActive);
+    const windowActive = typeof document === "undefined" ? true : document.visibilityState === "visible" && document.hasFocus();
+    let seen = this.#notifiedDialogs.get(tab.id);
+    const openIds = new Set(tab.state.dialogs.map((d) => d.id));
+    if (seen) {
+      for (const id of seen) if (!openIds.has(id)) seen.delete(id);
+      if (seen.size === 0 && openIds.size === 0) this.#notifiedDialogs.delete(tab.id);
+    }
+    for (const dialog of tab.state.dialogs) {
+      if (seen?.has(dialog.id)) continue;
+      if (!seen) {
+        seen = new Set();
+        this.#notifiedDialogs.set(tab.id, seen);
+      }
+      seen.add(dialog.id);
+      if (!windowActive || !isActive) {
+        if (!isActive) tab.unseen = true;
+        this.#onAttention?.({
+          tabId: tab.id,
+          childId: tab.state.childId,
+          sessionPath: tab.sessionPath,
+          cwd: tab.cwd,
+          title: tab.state.title,
+          dialog,
+        });
+      }
+    }
+    if (isActive && this.#focused) this.#markTabRead(tab);
+    if (isActive) this.touchActiveWorkspace();
+    const identityChanged = pathBefore !== tab.sessionPath || cwdBefore !== tab.cwd;
+    if (identityChanged || previous.title !== state.title) this.report();
+    if (identityChanged || unseenBefore !== tab.unseen || previous.run !== state.run || previous.thinking.resolved !== state.thinking.resolved) {
+      this.bump();
+    }
   }
-
   /** ADR 0066 §2.2: idle background tabs give their child back; incognito tabs never do. */
   #sweep(): void {
     if (this.#disposed) return;
@@ -664,10 +816,11 @@ export class AppRuntime {
   #refreshChildren(): Promise<ChildStatus[]> {
     if (this.#childrenCall) return this.#childrenCall;
     const call = this.#rawHost.children().then(
-      (children) => {
+      (rawChildren) => {
         this.#childrenCall = undefined;
         this.#childrenAt = Date.now();
-        if (this.#disposed) return children;
+        if (this.#disposed) return rawChildren;
+        const children = this.#applyUnseenSuppression(rawChildren);
         if (!sameChildren(this.#children, children)) {
           this.#children = children;
           this.bump();

@@ -47,6 +47,9 @@ export const hostZh = {
   "host.err.version_unreadable": "读不到 cgs 的版本",
   "host.err.install_unverified": "无法验证安装后的 CLI",
   "host.err.restart_cancelled": "用户取消了重启本地服务",
+  "host.err.daemon_guard_required": "当前 CGS CLI 不支持安全接管本机服务。请更新 CGS CLI。",
+  "host.err.daemon_takeover_cancelled": "接管已取消。正在运行的 CGS CLI 后台未被停止。",
+  "host.err.daemon_handoff_failed": "未能确认或停止原来的 CGS CLI 后台。没有安装新版本。",
   "host.err.sync_failed": "CLI 同步失败",
   "host.sync.tools.title": "正在下载依赖项",
   "host.sync.tools.body": "首次启动会下载智能体用到的工具，需要联网，可能要几分钟。",
@@ -59,4 +62,8 @@ export const hostZh = {
   "host.err.download_failed": "下载失败或与校验值不符",
   "host.err.extract_failed": "下载的文件无法解压",
   "host.err.toolchain_failed": "准备工具失败",
+  "host.core.check": "检查并更新 CGS CLI",
+  "host.core.checking": "正在检查 CGS CLI 更新…",
+  "host.core.upgrade": "更新 CGS CLI 到 {version}",
+  "host.core.upgrading": "正在更新 CGS CLI…",
 } as const;

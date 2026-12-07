@@ -1,6 +1,6 @@
 /* The checklist is shared by the dock and the todo tool result. */
-#dock, .todo-list, .run-widgets { --todo-accent: #006e6b; --todo-mark-ink: #fff; }
-:root[data-theme="dark"] :is(#dock, .todo-list, .run-widgets) { --todo-accent: #75d4ce; --todo-mark-ink: #152c2b; }
+#dock, .todo-list { --todo-accent: #006e6b; --todo-mark-ink: #fff; }
+:root[data-theme="dark"] :is(#dock, .todo-list) { --todo-accent: #75d4ce; --todo-mark-ink: #152c2b; }
 .todo-list { padding: 8px; border-radius: 9px; background: color-mix(in srgb, var(--todo-accent) 9%, var(--surface)); }
 .todo-phase + .todo-phase { margin-block-start: 12px; }
 .todo-phase-name { padding: 2px 4px 6px; color: var(--todo-accent); font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
@@ -24,80 +24,59 @@
 /* The circle already distinguishes these two states visually. Keep the words in the accessibility tree. */
 .todo-item:is([data-state="pending"], [data-state="completed"]) .todo-state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-/* Cards above the message box and their bounded, independently scrollable lists (ADR 0037). */
-#dock { flex: 0 1 auto; min-height: 0; max-height: 56dvh; overflow-y: auto; padding: 0 24px 8px; }
-#dock:empty { display: none; }
-#dock > * { max-width: var(--composer-w); margin: 0 auto; }
-#dock > * + * { margin-top: 8px; }
-.dock-card { border: 1px solid var(--line); border-radius: 13px; background: var(--surface); font-size: 13.5px; }
-.dock-head { display: flex; align-items: center; gap: 8px; padding: 6px 12px; min-height: 42px; }
-.dock-card :is(.dock-btn, .sub-row):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.dock-card.todo .dock-btn:focus-visible { outline-color: var(--todo-accent); }
-.dock-icon { color: var(--text); }
-.todo .dock-icon { color: var(--todo-accent); }
-.dock-chevron { width: 15px; height: 15px; margin-inline-start: auto; color: var(--muted); }
-.dock-card details[open] > summary .dock-chevron { transform: rotate(90deg); }
-.dock-title { flex: none; font-weight: 600; }
-.dock-count { flex: none; padding: 1px 7px; border-radius: 999px; background: var(--surface2); color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.todo .dock-count { background: color-mix(in srgb, var(--todo-accent) 9%, var(--surface)); color: var(--todo-accent); }
-.dock-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-.dock-actions { flex: none; display: flex; align-items: center; gap: 2px; margin-inline-start: auto; }
-.dock-btn { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; color: var(--muted); }
-.dock-btn:hover { background: var(--hover); color: var(--text); }
-.dock-btn .i { width: 15px; height: 15px; }
-.dock-chev { transition: transform .15s; }
-.dock-btn[aria-expanded="true"] .dock-chev { transform: rotate(90deg); }
-.dock-body { max-height: min(30dvh, 260px); overflow-y: auto; padding: 0 8px 8px; }
-.dock-card:only-child .dock-body { max-height: min(38dvh, 320px); }
-/* When both lists are visible, leave room for both headings inside the dock's 56dvh cap. */
-#dock:has(.dock-card.todo .dock-body) > .dock-card:not(:only-child) .dock-body { max-height: clamp(68px, calc(28dvh - 50px), 220px); }
-/* A closed card leaves a light badge; the settings menu lives in the badges row only when every card is closed. */
-.dock-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.dock-badge { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 12.5px; }
-.dock-badge:hover { background: var(--hover); color: var(--text); }
-.dock-badge .i { width: 14px; height: 14px; }
-.dock-badge b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
-.sub-list { display: grid; gap: 5px; }
-.sub-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; min-height: 50px; padding: 7px 11px; text-align: start; border: 1px solid var(--line); border-radius: 8px; background: var(--surface2); }
+/* The dock sits outside the transcript scroller so opening a drawer cannot add to its scroll height (ADR 0087 §5). */
+#dock { padding: 0 24px 6px; }
+.dock-shell { position: relative; max-width: var(--composer-w); margin: 0 auto; }
+.dock-bar { display: flex; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px; }
+.dock-pill { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 28px; max-width: min(300px, 100%); padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 12px; }
+.dock-pill:is(:hover, [aria-expanded="true"]) { background: var(--hover); }
+.dock-pill .i { flex: none; width: 14px; height: 14px; }
+.dock-pill[data-dock="todo"] .i { color: var(--todo-accent); }
+.dock-label { font-weight: 600; }
+.dock-label:has(+ .dock-detail) { flex-shrink: 0; max-width: 65%; }
+.dock-detail { color: var(--muted); font-variant-numeric: tabular-nums; }
+:is(.dock-label, .dock-detail, .dock-title, .sub-name, .sub-agent) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock-pill:focus-visible, .dock-drawer :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dock-drawer { position: absolute; z-index: 1; inset-inline: 0; bottom: calc(100% + 4px); border: 1px solid var(--line); border-radius: 13px; background: var(--surface); box-shadow: 0 4px 22px rgb(0 0 0 / .14); font-size: 13px; }
+.dock-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; padding: 3px 8px 3px 12px; }
+.dock-title { font-weight: 600; }
+.dock-close { flex: none; width: 25px; height: 25px; border-radius: 7px; display: grid; place-items: center; color: var(--muted); }
+.dock-close:hover { background: var(--hover); color: var(--text); }
+.dock-close .i { width: 15px; height: 15px; }
+.dock-body { max-height: min(40dvh, 300px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; padding-inline: 8px; margin-block-end: 8px; }
+.dock-drawer[data-drawer="todo"] .dock-body { max-height: min(40dvh, 146px); }
+.todo-compact { padding: 4px; }
+.todo-compact .todo-phase + .todo-phase { margin-block-start: 6px; }
+.todo-compact .todo-phase-name { padding-block: 1px 3px; }
+.todo-compact .todo-item { grid-template-columns: 16px minmax(0, 1fr) auto; gap: 6px; min-height: 28px; padding: 4px 6px; font-size: 12px; }
+.todo-compact .todo-mark { width: 16px; height: 16px; }
+.todo-compact .todo-mark .i { width: 11px; height: 11px; }
+.todo-compact .todo-state { font-size: 11px; line-height: 16px; }
+.todo-compact .todo-steps li { padding-block: 1px; font-size: 12px; }
+.dock-drawer[data-drawer="subagents"] .dock-body { max-height: min(32dvh, calc(2 * 28px + 4px)); }
+.sub-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.sub-row { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: min(248px, 100%); height: 28px; padding: 0 8px; text-align: start; border: 1px solid var(--line); border-radius: 999px; background: var(--surface2); font-size: 12px; }
 .sub-row:hover { background: var(--hover); }
-.sub-label { display: grid; gap: 1px; min-width: 0; line-height: 1.3; }
-.sub-name { overflow-wrap: anywhere; font-weight: 500; }
-.sub-agent { color: var(--muted); white-space: nowrap; }
-.sub-label .sub-agent { overflow: hidden; text-overflow: ellipsis; }
-.sub-state { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 6px; background: var(--surface); color: var(--muted); white-space: nowrap; }
+.sub-name { font-weight: 600; }
+.sub-agent { color: var(--muted); max-width: 7em; }
+.sub-state { flex: none; color: var(--muted); white-space: nowrap; }
 .sub-row[data-status="failed"] .sub-state { color: var(--danger); }
-.sub-finished > summary { display: flex; align-items: center; min-height: 34px; padding: 4px 10px; cursor: pointer; color: var(--muted); list-style: none; }
-.sub-finished > summary::-webkit-details-marker { display: none; }
-.sub-finished > summary:hover { background: var(--hover); border-radius: 8px; }
-.sub-finished[open] > summary { margin-block-end: 4px; }
 
-/* What the agent reports about itself, above the message box: the dock's card language, one line per state. */
-.run-strip { flex: none; padding: 0 24px 8px; }
-.run-card { max-width: var(--composer-w); margin: 0 auto; display: flex; flex-direction: column; gap: 3px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--muted); font-size: 12.5px; }
-.run-row { display: flex; align-items: center; gap: 8px; min-height: 20px; }
+.run-card { display: grid; gap: 3px; padding: 0 4px; color: var(--muted); font-size: 12.5px; }
+.run-row { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; min-height: 20px; }
 .run-row b { color: var(--text); font-weight: 600; }
-.run-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .run-count { flex: none; color: var(--text); font-variant-numeric: tabular-nums; }
-.run-reason { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); }
-.run-statuses .run-text { white-space: normal; overflow-wrap: anywhere; }
+.run-reason { flex-basis: 100%; overflow-wrap: anywhere; }
 .run-row.warn { color: var(--warning); }
 .run-close { flex: none; margin-inline-start: auto; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; color: inherit; }
 .run-close:hover { background: var(--hover); }
 .run-close .i { width: 12px; height: 12px; }
 
-/* Extension widgets: small text blocks outside the message box, above or below it. */
-.run-widgets { flex: none; padding: 0 24px 8px; }
-/* The same card as the todo list: tinted surface, teal accent; the bar sits along the bottom edge. */
-.run-widget { max-width: var(--composer-w); margin: 0 auto; overflow: hidden; border: 1px solid color-mix(in srgb, var(--todo-accent) 24%, var(--line)); border-radius: 13px; background: color-mix(in srgb, var(--todo-accent) 9%, var(--surface)); font-family: var(--font-round); font-size: 13.5px; line-height: 1.5; }
-.run-widget + .run-widget { margin-top: 8px; }
-.rw-head { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 8px 14px; }
-.rw-icon { flex: none; color: var(--todo-accent); }
-.rw-title { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
-.rw-pct { flex: none; color: var(--todo-accent); font-variant-numeric: tabular-nums; }
-.rw-body { margin-block-start: -4px; padding: 0 14px 10px 40px; max-height: 120px; overflow-y: auto; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.run-widget { overflow: hidden; border-radius: 8px; background: color-mix(in srgb, var(--todo-accent) 9%, var(--surface)); font-family: var(--font-round); line-height: 1.5; }
+.rw-body { padding: 6px 10px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .rw-bar { height: 8px; background: color-mix(in srgb, var(--todo-accent) 16%, var(--surface)); }
 .rw-bar > i { display: block; height: 100%; border-radius: 0 4px 4px 0; background: var(--todo-accent); transition: width .3s ease; }
-@media (max-width: 760px) { .run-strip, .run-widgets { padding-inline: 12px; } }
 
 /* Subagent sub-tabs live inside the active main tab (ADR 0070 §3): ~75% of the main tab scale, non-draggable, no `+`.
    The row starts at the left like every other tab strip; only each label's text is centred. */
@@ -115,7 +94,7 @@
 .sub-tab-x { flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin-inline-end: 2px; border-radius: 5px; color: var(--muted); }
 .sub-tab-x:hover { background: var(--hover); color: var(--text); }
 .sub-tab-x .i { width: 11px; height: 11px; }
-.sub-body { max-width: var(--chat-w); margin: 0 auto; padding: 8px 24px 24px; }
+.sub-body { width: 100%; max-width: var(--chat-w); margin: 0 auto; padding: 8px 24px 24px; }
 .sub-note { margin: 8px 0; color: var(--muted); font-size: 13px; }
 .sub-prompt { margin: 4px 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface2); }
 .sub-prompt > summary { padding: 6px 10px; cursor: pointer; color: var(--muted); font-size: 13px; }

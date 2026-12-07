@@ -1,7 +1,7 @@
 import { Settings } from "lucide-react";
+import type { ClientState } from "../core/types";
 import { useT } from "../i18n";
 import { AccountAvatar } from "../ui/AccountAvatar";
-import { useClientState } from "../ui/client-context";
 import { desktop } from "../ui/desktop";
 import { ThirdPartyQuotaList } from "../ui/ThirdPartyQuotaList";
 import { UsageCard } from "../ui/UsageCard";
@@ -12,17 +12,15 @@ import { updateBadge, useUpdaterStatus } from "./updater";
  * The bottom of the sidebar in the desktop app: the CGS balance and plan, then who is signed in (picture and name) with the
  * settings button on the right. The browser's footer (`ui/AccountFooter.tsx`) shows the usage only.
  */
-export default function DesktopAccountFooter({ now, onOpenSettings }: { now: number; onOpenSettings: () => void }) {
+export default function DesktopAccountFooter({ now, onOpenSettings, account, providerQuotas }: Pick<ClientState, "account" | "providerQuotas"> & { now: number; onOpenSettings: () => void }) {
   const t = useT();
-  const account = useClientState((s) => s.account);
-  const quotas = useClientState((s) => s.providerQuotas);
   const update = useUpdaterStatus();
   const core = useCoreUpdate();
-  const loading = account === undefined && quotas === undefined && desktop?.host !== undefined;
+  const loading = account === undefined && providerQuotas === undefined && desktop?.host !== undefined;
 
   return (
     <>
-      <ThirdPartyQuotaList quotas={quotas} now={now} />
+      <ThirdPartyQuotaList quotas={providerQuotas} now={now} />
       {account && <UsageCard account={account} now={now} />}
       <div id="side-user">
         {account ? (

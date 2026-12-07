@@ -22,7 +22,11 @@ Installers are published on this repository's [Releases](https://github.com/Cico
 | Platform | File |
 |---|---|
 | Windows x64 | `CGS-Desktop-Setup-<version>.exe` |
-| Linux x64 | `CGS-Desktop-Installer-<version>-x86_64.AppImage` |
+| Linux x64 | `CGS-Desktop-<version>-x86_64.AppImage` |
+
+Make the Linux AppImage executable and run it directly. Startup leaves desktop launchers and caches untouched. A working CLI needs no separate Bun install. If the CLI needs the bundled Bun, Desktop installs it to a stable path first.
+
+Desktop asks before taking over an incompatible CLI daemon. Takeover interrupts its sessions; Cancel leaves it running. Use Desktop and CLI versions that both support this handoff.
 
 ## Development
 
@@ -41,6 +45,8 @@ Plugin host smoke test: run `bun run build:desktop && bun run smoke:desktop-plug
 See the [SDK](./packages/desktop-plugin-sdk/index.d.ts) for the desktop plugin API. Once the session migration plugin is enabled, open it from Settings → System → Sessions. Importing adds new local sessions without replacing existing files or modifying the source history.
 
 Packaging: on the matching OS run `bun run dist:win` (NSIS) or `bun run dist:linux` (AppImage). Pushing a tag such as `v0.3.0` makes GitHub Actions build the packages and create a Release.
+
+`bun run dist:linux:whale` builds a local AppImage under `dist-desktop/whale/` from the sibling `cgs-whale-musume` checkout or `CGS_WHALE_DIR`. It packages the Linux x64 Bun used to build it without downloading another runtime. It defaults to `https://api.cicori.com`; `CGS_BASE_URL` overrides the default. Open Settings → Desktop experience plugins → Whale Musume → Settings and choose Always show to test the pet outside DeepSeek sessions.
 
 Layout:
 

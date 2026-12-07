@@ -6,7 +6,7 @@ import { type MessageKey, useT } from "../i18n";
 import { desktop } from "../ui/desktop";
 import { WindowControls } from "../ui/WindowControls";
 import { SignedOutGate } from "./gate";
-import { type CliSyncState, type DesktopHost, type ToolchainComponent, type HostLinkDetail, type HostLinkStatus, type HostState, isHostState } from "./protocol";
+import { type CliSyncState, type CoreUpdateStatus, type DesktopHost, type ToolchainComponent, type HostLinkDetail, type HostLinkStatus, type HostState, isHostState } from "./protocol";
 import "./desktop-state.css";
 
 interface Link {
@@ -15,7 +15,7 @@ interface Link {
 }
 
 /** Failures that need the user to install or update the CLI, not a retry. */
-const INSTALL_FAILURES: Record<string, true> = { cgs_not_found: true, sidecar_missing: true, cgs_sidecar_invalid: true, spawn_failed: true };
+const INSTALL_FAILURES: Record<string, true> = { cgs_not_found: true, sidecar_missing: true, cgs_sidecar_invalid: true, spawn_failed: true, daemon_guard_required: true };
 
 const ERROR_KEYS: Record<string, MessageKey> = {
   cgs_not_found: "host.err.cgs_not_found",
@@ -39,6 +39,9 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   version_unreadable: "host.err.version_unreadable",
   install_unverified: "host.err.install_unverified",
   restart_cancelled: "host.err.restart_cancelled",
+  daemon_guard_required: "host.err.daemon_guard_required",
+  daemon_takeover_cancelled: "host.err.daemon_takeover_cancelled",
+  daemon_handoff_failed: "host.err.daemon_handoff_failed",
   bundle_missing: "host.err.bundle_missing",
   download_failed: "host.err.download_failed",
   extract_failed: "host.err.extract_failed",
@@ -138,6 +141,9 @@ export function DesktopShell({ host, app }: { host: DesktopHost; app: ReactNode 
     if (link.status === "down") {
       const error = link.detail.error;
       const needsInstall = error !== undefined && Object.hasOwn(INSTALL_FAILURES, error);
+      if (error === "daemon_guard_required" && desktop?.core) {
+        return shown(<GuardedCliScreen detail={errorText(error)} log={link.detail.log} />);
+      }
       const screen = (
         <Screen
           phase={needsInstall ? "missing" : "down"}
@@ -158,13 +164,62 @@ export function DesktopShell({ host, app }: { host: DesktopHost; app: ReactNode 
     }
     if (!state || state.phase === "starting") return waiting(t("host.starting.title"), t("host.starting.body"));
     if (state.phase === "error") {
-      return shown(<Screen phase="error" title={t("host.error.title")} body={t("host.error.body")} detail={errorText(state.error)} log={link.detail.log} />);
+      return shown(<Screen phase="error" title={t("host.error.title")} body={t("host.error.body")} detail={errorText(state.error)} log={link.detail.log} onRetry={state.error === "daemon_takeover_cancelled" ? () => { void host.call("retryDaemonTakeover").catch(() => {}); } : undefined} />);
     }
     if (state.phase === "signed-out") return shown(<SignedOutGate state={state} />);
     return { node: app, quiet: false, workspace: true };
   }
 }
 
+/** Safe managed-CLI upgrade screen when an older CLI rejects the daemon guard before Settings can mount. */
+function GuardedCliScreen({ detail, log }: { detail: string; log?: string }) {
+  const t = useT();
+  const core = desktop?.core;
+  const [status, setStatus] = useState<CoreUpdateStatus>({ phase: "idle" });
+
+  useEffect(() => {
+    if (!core) return;
+    let live = true;
+    const stop = core.onStatus((next) => {
+      if (live) setStatus(next);
+    });
+    void core.status().then((current) => {
+      if (!live) return;
+      setStatus(current);
+      if (current.phase === "idle") void core.check();
+    }).catch(() => {});
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [core]);
+
+  const busy = status.phase === "checking" || status.phase === "upgrading";
+  const action = !core || status.phase === "unmanaged"
+    ? undefined
+    : status.phase === "available"
+      ? { label: t("host.core.upgrade", { version: status.latest ?? "" }), disabled: false, onClick: () => void core.upgrade() }
+      : status.phase === "checking"
+        ? { label: t("host.core.checking"), disabled: true, onClick: () => {} }
+        : status.phase === "upgrading"
+          ? { label: t("host.core.upgrading"), disabled: true, onClick: () => {} }
+          : { label: t("host.core.check"), disabled: false, onClick: () => void core.check() };
+
+  const coreErrCode = status.phase === "error" ? status.error : undefined;
+  const coreErrText = coreErrCode ? (ERROR_KEYS[coreErrCode] ? t(ERROR_KEYS[coreErrCode]!) : coreErrCode) : undefined;
+  const statusDetail = coreErrText ? `${detail} (${coreErrText})` : detail;
+  return (
+    <Screen
+      phase="missing"
+      title={t("host.missing.title")}
+      body={t("host.missing.body")}
+      detail={statusDetail}
+      log={log}
+      busy={busy}
+      action={action}
+    />
+  );
+}
 /** CLI bootstrap progress and retry before the sidecar exists. */
 function SyncPage({ state }: { state: CliSyncState }) {
   const t = useT();
@@ -205,7 +260,7 @@ function SyncPage({ state }: { state: CliSyncState }) {
   );
 }
 
-function Screen({ phase, title, body, detail, log, progress, components, onRetry, busy: busyOverride }: { phase: "starting" | "missing" | "upgrade" | "down" | "error" | "sync"; title: string; body?: string; detail?: string; log?: string; progress?: string[]; components?: ToolchainComponent[]; onRetry?: () => void; busy?: boolean }) {
+function Screen({ phase, title, body, detail, log, progress, components, onRetry, action, busy: busyOverride }: { phase: "starting" | "missing" | "upgrade" | "down" | "error" | "sync"; title: string; body?: string; detail?: string; log?: string; progress?: string[]; components?: ToolchainComponent[]; onRetry?: () => void; action?: { label: string; disabled?: boolean; onClick: () => void }; busy?: boolean }) {
   const t = useT();
   const busy = busyOverride ?? (phase === "starting" || phase === "down");
   return (
@@ -231,6 +286,11 @@ function Screen({ phase, title, body, detail, log, progress, components, onRetry
         {onRetry ? (
           <button type="button" className="host-retry" onClick={onRetry}>
             {t("host.sync.retry")}
+          </button>
+        ) : null}
+        {action ? (
+          <button type="button" className="host-retry" disabled={action.disabled} onClick={action.onClick}>
+            {action.label}
           </button>
         ) : null}
         {log ? (

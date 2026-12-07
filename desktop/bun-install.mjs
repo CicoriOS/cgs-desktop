@@ -7,6 +7,7 @@
 // stored or deflated file at `<asset>/bun`.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -28,6 +29,37 @@ export class BunInstallError extends Error {
 /** `$BUN_INSTALL` or `~/.bun`: the directory bun's own installer uses, so `bunCandidates` finds the result. */
 export function bunInstallRoot({ env = process.env, home = os.homedir() } = {}) {
   return env.BUN_INSTALL?.trim() || path.join(home, ".bun");
+}
+
+export function isAppImagePath(file, env) {
+  return /^\/tmp\/\.mount_[^/]+\//.test(file) || Boolean(env.APPIMAGE && env.APPDIR && file.startsWith(`${env.APPDIR}${path.sep}`));
+}
+
+/** A daemon outlives the app, so publish bundled Bun outside the temporary mount, without overwriting the user's Bun. */
+export async function installBundledBun(source, { env, home }) {
+  const bin = path.join(bunInstallRoot({ env, home }), "bin");
+  const target = path.join(bin, "bun");
+  let staging;
+  try {
+    await fsp.mkdir(bin, { recursive: true });
+    staging = await fsp.mkdtemp(path.join(bin, ".cgs-bun-"));
+    const file = path.join(staging, "bun");
+    await fsp.copyFile(source, file);
+    await fsp.chmod(file, 0o755);
+    try {
+      await fsp.link(file, target);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+    await fsp.access(target, fs.constants.X_OK);
+    const real = await fsp.realpath(target);
+    if (!(await fsp.stat(real)).isFile() || isAppImagePath(real, env)) throw new Error("the install path is not a stable executable");
+    return target;
+  } catch (error) {
+    throw new BunInstallError("bun_install_failed", `could not install bundled Bun at ${target}: ${error.message}`);
+  } finally {
+    if (staging) await fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /**
@@ -157,13 +189,6 @@ export async function installBun({ pin, env = process.env, platform = process.pl
       /* the temporary file is best effort */
     }
     throw new BunInstallError("bun_install_failed", `could not write ${target}: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  // `<bun root>/.cgs-desktop-installed` tells the Linux uninstaller this bun came with the desktop. The install itself
-  // already succeeded, so a marker that cannot be written must not fail it; the uninstaller then leaves bun alone.
-  try {
-    io.writeFileSync(path.join(root, ".cgs-desktop-installed"), `${JSON.stringify({ version: pin.version })}\n`);
-  } catch {
-    /* without the marker the uninstaller leaves bun alone, which is the safe side */
   }
   onProgress?.(`bun ${pin.version} installed at ${target}`);
   return target;

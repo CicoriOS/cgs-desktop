@@ -60,6 +60,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pluginError } from "./errors.mjs";
+import { canSend, safeSend, trackWebContents } from "../safe-send.mjs";
 
 export const PLUGIN_SCHEME = "cgs-plugin";
 
@@ -675,7 +676,7 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
 
   function overlayReady(state) {
     const win = state.win;
-    if (win.isDestroyed() || win.webContents.isDestroyed()) return false;
+    if (win.isDestroyed() || !canSend(win.webContents)) return false;
     try {
       if (!win.webContents.getURL()) return false;
       if (win.webContents.isLoadingMainFrame()) return false;
@@ -764,6 +765,7 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
     }
 
     const state = { win, overlayKeys: new Map(), listeners: [] };
+    trackWebContents(win.webContents);
     mains.set(win, state);
     if (win.isFocused()) focusedMains.add(win);
     listen(state, win, "focus", () => {
@@ -782,6 +784,9 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
     }
     listen(state, win.webContents, "did-stop-loading", () => {
       void scheduleOverlay(() => applyOverlays(state, true));
+    });
+    listen(state, win.webContents, "render-process-gone", () => {
+      state.overlayKeys.clear();
     });
     if (overlayReady(state)) void scheduleOverlay(() => applyOverlays(state, false));
     updateFollowing();
@@ -1107,6 +1112,7 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
       drag: undefined,
       finalized: false,
     };
+    trackWebContents(pluginWindow.webContents);
     windows.set(windowId, record);
     byWebContents.set(record.webContentsId, record);
 
@@ -1137,7 +1143,7 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
     if (process.platform === "linux") {
       for (const event of ["show", "hide", "minimize", "restore"]) pluginWindow.on(event, () => syncClickThrough(record));
     }
-    pluginWindow.on("render-process-gone", () => {
+    pluginWindow.webContents.on("render-process-gone", () => {
       if (!record.finalized) {
         if (!pluginWindow.isDestroyed()) pluginWindow.destroy();
         cleanupRecord(record);
@@ -1285,10 +1291,8 @@ export function createPluginSurfaces({ BrowserWindow, session, screen, ipcMain, 
       case "send": {
         const record = windows.get(checkWindowId(request.windowId));
         const clean = cleanMessage(request.name, request.data);
-        if (!record || record.pluginId !== pluginId || record.finalized || record.win.isDestroyed() ||
-            record.win.webContents.isDestroyed()) return { sent: false };
-        record.win.webContents.send(PLUGIN_CHANNELS.message, request.name, clean);
-        return { sent: true };
+        if (!record || record.pluginId !== pluginId || record.finalized || record.win.isDestroyed()) return { sent: false };
+        return { sent: safeSend(record.win.webContents, PLUGIN_CHANNELS.message, request.name, clean) };
       }
       case "bounds": {
         const record = windowOf(pluginId, checkWindowId(request.windowId));

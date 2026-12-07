@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { RingState, ToolCall, Turn } from "../../core/types";
 import { useActions, useClientState, useReadOnly } from "../client-context";
 import { formatDuration } from "../format";
@@ -7,7 +7,7 @@ import { getCompactMode, useCompactMode } from "../compact-mode";
 import { CheckIcon, CompactIcon, CopyIcon, ForkIcon } from "../icons";
 import { Ring } from "../ring";
 import { ImageZoom } from "../image-preview";
-import { Markdown } from "./Markdown";
+import { Markdown, UserMessageMarkdown } from "./Markdown";
 import { callNames, type Step, viewTurn } from "./process";
 import { CompactionNote } from "./CompactionNote";
 import { NoticeCard } from "./NoticeCard";
@@ -55,12 +55,8 @@ function CompactTurnButton() {
   );
 }
 
-function Fold({ className, summary, children, defaultOpen = false }: { className: string; summary: ReactNode; children: ReactNode; defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(defaultOpen);
-  // A chain folds into one line; a failure or live output that arrives later still shows itself once.
-  useEffect(() => {
-    if (defaultOpen) setOpen(true);
-  }, [defaultOpen]);
+function Fold({ className, summary, children }: { className: string; summary: ReactNode; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
   return (
     <details className={className} open={open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
       <summary>{summary}</summary>
@@ -71,15 +67,13 @@ function Fold({ className, summary, children, defaultOpen = false }: { className
 
 function CallChain({ calls }: { calls: ToolCall[] }) {
   const t = useT();
-  const { streaming, level } = useRunScope();
+  const { streaming } = useRunScope();
   const running = calls.some((c) => c.status === "running");
   const failed = calls.some((c) => c.status === "fail");
-  const state: RingState = running ? (streaming ? "work" : "idle") : failed ? "fail" : "ok";
   const names = callNames(calls);
   const text = running && streaming ? t("turn.running", { names }) : failed ? t("turn.callFailed", { names }) : t("turn.used", { names });
-  // A call that streams output opens the chain on it, the way a terminal shows a command's output as it prints.
   return (
-    <Fold className={`chain${failed ? " err" : ""}`} defaultOpen={failed || calls.some((c) => c.status === "running" && c.stream)} summary={<><Ring small state={state} level={level} /><span className="cs">{text}</span></>}>
+    <Fold className={`chain${failed ? " err" : ""}`} summary={<span className="cs">{text}</span>}>
       <div className="cards">
         {calls.map((c) => (
           <ToolCard key={c.id} call={c} />
@@ -108,42 +102,128 @@ function StepLine({ step, thinkingNow, live }: { step: Step; thinkingNow: boolea
   );
 }
 
+function sameTurnTools(
+  prev: { turn: Turn; index: number; isLast: boolean; tools: Record<string, ToolCall> },
+  next: { turn: Turn; index: number; isLast: boolean; tools: Record<string, ToolCall> },
+): boolean {
+  if (prev.turn !== next.turn || prev.index !== next.index || prev.isLast !== next.isLast) return false;
+  if (prev.tools === next.tools) return true;
+  for (const m of next.turn.assistant) {
+    for (const item of m.items) {
+      if (item.kind === "tool" && prev.tools[item.callId] !== next.tools[item.callId]) return false;
+    }
+  }
+  return true;
+}
+
 export const TurnView = memo(function TurnView({ turn, index, isLast, tools }: { turn: Turn; index: number; isLast: boolean; tools: Record<string, ToolCall> }) {
   const t = useT();
   const actions = useActions();
   const inSubagent = useInSubagent();
   const readOnly = useReadOnly() || inSubagent;
-  const mainRun = useClientState((s) => s.run);
-  const scope = useRunScope();
-  const level = scope.level;
-  const run = inSubagent ? { state: scope.streaming ? ("work" as const) : ("idle" as const), streaming: scope.streaming } : mainRun;
+  const mainRun = useClientState((s) => (isLast && !inSubagent ? s.run : undefined));
+  const { streaming, level } = useRunScope();
   const view = useMemo(() => viewTurn(turn, tools), [turn, tools]);
 
   const live = turn.state === "running";
   const hasReply = view.replies.length > 0;
-  const ring: RingState = isLast && run.state !== "idle" ? run.state : turn.state === "failed" ? "fail" : turn.state === "interrupted" ? "stop" : "idle";
   const interrupted = turn.state === "interrupted" || turn.state === "failed";
   const lastMessage = turn.assistant.at(-1);
   const errorText = lastMessage?.stopReason === "error" && lastMessage.errorMessage ? lastMessage.errorMessage : turn.errorText;
   const showAssistant = live || turn.assistant.length > 0 || !!errorText;
-  const canFork = !run.streaming && turn.state === "done" && turn.assistant.length > 0;
+  const canFork = !streaming && turn.state === "done" && turn.assistant.length > 0;
   const userImages = (turn.user.images ?? []).map((image, i) => ({
     src: `data:${image.mimeType};base64,${image.data}`,
     mimeType: image.mimeType,
     title: t("preview.image", { n: i + 1 }),
   }));
 
-  const parts: string[] = [];
-  if (view.hasThinking) parts.push(t("turn.thoughtFor", { d: formatDuration((turn.replyAt ?? turn.startedAt) - turn.startedAt) }));
-  if (view.callCount) parts.push(t("turn.calls", { n: view.callCount }));
-  const failedCall = view.steps.some((s) => s.kind === "calls" && s.calls.some((c) => c.status === "fail"));
-  const lastStep = view.steps.length - 1;
-  const line = (s: Step, i: number) => <StepLine key={i} step={s} live={live} thinkingNow={!hasReply && live && isLast && run.state === "think" && i === lastStep} />;
-  const isKept = (s: Step) => s.kind === "ask" || s.kind === "safeguard";
-  const processSteps = view.steps.flatMap((s, i) => (hasReply && isKept(s) ? [] : [line(s, i)]));
-  // Once the reply starts the process folds, but questions and Safeguard cards stay in view above it.
-  const keptAsks = hasReply ? view.steps.flatMap((s, i) => (isKept(s) ? [line(s, i)] : [])) : [];
+  const turnCalls = useMemo(
+    () => view.steps.flatMap((s) => (s.kind === "calls" ? s.calls : [])),
+    [view.steps],
+  );
+  const runningCalls = useMemo(() => turnCalls.filter((c) => c.status === "running"), [turnCalls]);
+  const failedCalls = useMemo(() => turnCalls.filter((c) => c.status === "fail").length, [turnCalls]);
 
+  // Subagent transcripts are polled. Their results have no live frame in the main client's ring state.
+  const watchPolledTools = inSubagent && isLast;
+  const prevTurnId = useRef(turn.id);
+  const prevStatuses = useRef<Map<string, ToolCall["status"]> | undefined>(undefined);
+  const wasLive = useRef(live);
+  const [flash, setFlash] = useState<{ state: "ok" | "fail"; until: number }>();
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(flashTimer.current), []);
+  useEffect(() => {
+    if (!watchPolledTools) return;
+    if (prevTurnId.current !== turn.id) {
+      prevTurnId.current = turn.id;
+      wasLive.current = live;
+      prevStatuses.current = live ? new Map(turnCalls.map((c) => [c.id, c.status])) : undefined;
+      clearTimeout(flashTimer.current);
+      setFlash(undefined);
+      return;
+    }
+    if (live) wasLive.current = true;
+    if (!live && !wasLive.current) {
+      prevStatuses.current = undefined;
+      return;
+    }
+    if (!prevStatuses.current) {
+      prevStatuses.current = new Map(turnCalls.map((c) => [c.id, c.status]));
+      return;
+    }
+    let endedOk = false;
+    let endedFail = false;
+    for (const c of turnCalls) {
+      const prev = prevStatuses.current.get(c.id);
+      prevStatuses.current.set(c.id, c.status);
+      if (prev === "running" || prev === undefined) {
+        if (c.status === "fail") endedFail = true;
+        else if (c.status === "ok") endedOk = true;
+      }
+    }
+    if (!live) {
+      wasLive.current = false;
+      prevStatuses.current = undefined;
+    }
+    if (!endedFail && !endedOk) return;
+    const now = Date.now();
+    setFlash((cur) => {
+      if (!endedFail && cur?.state === "fail" && now < cur.until) return cur;
+      const nextState: "ok" | "fail" = endedFail ? "fail" : "ok";
+      const duration = endedFail ? 1400 : 1000;
+      clearTimeout(flashTimer.current);
+      flashTimer.current = setTimeout(() => {
+        setFlash(undefined);
+      }, duration);
+      return { state: nextState, until: now + duration };
+    });
+  }, [watchPolledTools, turn.id, live, turnCalls]);
+
+  const polledPulse = watchPolledTools ? flash : undefined;
+  let ledState: RingState;
+  if (turn.state === "failed") ledState = "fail";
+  else if (turn.state === "interrupted") ledState = "stop";
+  else if (turn.state === "done") ledState = "done";
+  else ledState = mainRun?.state ?? polledPulse?.state ?? (runningCalls.length ? "tool" : "work");
+  const ledSpin = live && (mainRun?.pulse === true || !!polledPulse);
+
+  const parts: string[] = [];
+  if (!hasReply && live) {
+    if (view.hasThinking) parts.push(ledState === "think" ? t("turn.thinkingNow") : t("turn.thought"));
+    if (runningCalls.length) parts.push(t("turn.running", { names: callNames(runningCalls) }));
+    else if (view.callCount) parts.push(t("turn.calls", { n: view.callCount }));
+  } else {
+    if (view.hasThinking) parts.push(t("turn.thoughtFor", { d: formatDuration((turn.replyAt ?? turn.startedAt) - turn.startedAt) }));
+    if (view.callCount) parts.push(t("turn.calls", { n: view.callCount }));
+  }
+  if (failedCalls > 0) parts.push(t("turn.failedCount", { n: failedCalls }));
+
+  const lastStep = view.steps.length - 1;
+  const line = (s: Step, i: number) => <StepLine key={i} step={s} live={live} thinkingNow={!hasReply && live && ledState === "think" && i === lastStep} />;
+  const processSteps = view.steps.flatMap((s, i) => (s.kind === "ask" || s.kind === "safeguard" ? [] : [line(s, i)]));
+  // Ask and Safeguard cards always remain visible outside the collapsed process fold (ADR 0083 §3.2).
+  const keptAsks = view.steps.flatMap((s, i) => (s.kind === "ask" || s.kind === "safeguard" ? [line(s, i)] : []));
   return (
     <>
       {turn.compaction && <CompactionNote mark={turn.compaction} />}
@@ -155,7 +235,7 @@ export const TurnView = memo(function TurnView({ turn, index, isLast, tools }: {
                 <img className="att" alt="" src={`data:${im.mimeType};base64,${im.data}`} />
               </ImageZoom>
             ))}
-            {turn.user.text}
+            <UserMessageMarkdown text={turn.user.text} />
           </div>
           {!readOnly && interrupted && !!view.steps.length && (
             <button type="button" className="edit-btn" onClick={() => actions.restoreDraft(turn.user.text)}>
@@ -167,19 +247,14 @@ export const TurnView = memo(function TurnView({ turn, index, isLast, tools }: {
       {showAssistant && (
         <div className="msg asst">
           <div className="gutter">
-            <Ring state={ring} level={level} />
+            <Ring state={ledState} level={level} spin={ledSpin} />
           </div>
           <div className="body">
-            {processSteps.length > 0 &&
-              (hasReply ? (
-                <Fold className={`proc${failedCall ? " err" : ""}`} summary={parts.join(t("sep.parts")) || t("turn.process")}>
-                  <div className="plist">{processSteps}</div>
-                </Fold>
-              ) : (
-                <div className="proc live">
-                  <div className="plist">{processSteps}</div>
-                </div>
-              ))}
+            {processSteps.length > 0 && (
+              <Fold className={`proc${failedCalls > 0 ? " err" : ""}`} summary={<span className="proc-sum">{parts.join(t("sep.parts")) || t("turn.process")}</span>}>
+                <div className="plist">{processSteps}</div>
+              </Fold>
+            )}
             {keptAsks}
             {view.replies.map((r, i) => {
               const finished = !live || !!r.stopReason;
@@ -207,4 +282,4 @@ export const TurnView = memo(function TurnView({ turn, index, isLast, tools }: {
       )}
     </>
   );
-});
+}, sameTurnTools);

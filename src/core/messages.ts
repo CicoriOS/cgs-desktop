@@ -14,6 +14,33 @@ export interface RawMessage {
   customType?: string;
 }
 
+const MAX_TOOL_TEXT_CHARS = 200_000;
+const MAX_TRACE_CHARS = 32_768;
+
+function detachString(value: string): string {
+  if (typeof TextEncoder === "function" && typeof TextDecoder === "function") {
+    return new TextDecoder().decode(new TextEncoder().encode(value));
+  }
+  return value.split("").join("");
+}
+
+export function sanitizeToolResult(result: { content?: unknown[]; details?: unknown; isError?: boolean }): ToolResult {
+  const rawContent = Array.isArray(result.content) ? result.content : [];
+  let contentChanged = false;
+  const content = rawContent.map((block) => {
+    if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string" || block.text.length <= MAX_TOOL_TEXT_CHARS) {
+      return block;
+    }
+    contentChanged = true;
+    return { ...block, text: `${detachString(block.text.slice(0, MAX_TOOL_TEXT_CHARS))}\n… [truncated]` };
+  });
+  let details = result.details;
+  if (isRecord(details) && typeof details.trace === "string" && details.trace.length > MAX_TRACE_CHARS) {
+    const { trace: _dropped, ...rest } = details;
+    details = rest;
+  }
+  return { content: contentChanged ? content : rawContent, isError: !!result.isError, details };
+}
 interface Block {
   type?: string;
   text?: string;
@@ -56,7 +83,7 @@ export function assistantFrom(id: string, m: RawMessage): { message: AssistantMe
 }
 
 export function resultFrom(m: RawMessage): ToolResult {
-  return { content: Array.isArray(m.content) ? m.content : [], isError: !!m.isError, details: m.details };
+  return sanitizeToolResult({ content: Array.isArray(m.content) ? m.content : [], isError: m.isError, details: m.details });
 }
 
 /** An assistant message with text and no tool calls is the reply (everything before it is process). */

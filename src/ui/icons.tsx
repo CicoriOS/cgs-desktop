@@ -95,6 +95,11 @@ export const ArrowUpIcon = () => (
     <path d="M12 19V5M5 12l7-7 7 7" />
   </Icon>
 );
+export const ArrowDownIcon = () => (
+  <Icon>
+    <path d="M12 5v14M5 12l7 7 7-7" />
+  </Icon>
+);
 export const StopIcon = () => (
   <Icon>
     <rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" />

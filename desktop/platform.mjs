@@ -65,14 +65,17 @@ export function resolveCgs(options = {}) {
   return cgsCandidates(options).find((candidate) => isExecutable(candidate, platform));
 }
 
-/** Where a bun-installed `bun` may be (the install step [未决 O9] and dev tooling will need it). */
-export function bunCandidates({ env = process.env, platform = process.platform, home = os.homedir() } = {}) {
+/** Prefer the user's Bun, then the packaged runtime on platforms that ship one. */
+export function bunCandidates({ env = process.env, platform = process.platform, home = os.homedir(), resourcesPath = process.resourcesPath } = {}) {
   const candidates = [];
   const installs = [];
   if (env.BUN_INSTALL) installs.push(path.join(env.BUN_INSTALL, "bin"));
   installs.push(path.join(home, ".bun", "bin"));
   for (const dir of installs) for (const name of commandNames("bun", platform)) candidates.push(path.join(dir, name));
   for (const dir of pathDirectories(env, platform)) for (const name of commandNames("bun", platform)) candidates.push(path.join(dir, name));
+  if ((resourcesPath || env.CGS_TOOLS_DIR?.trim()) && (platform === "linux" || platform === "win32")) {
+    candidates.push(path.join(bundledToolsDir({ env, resourcesPath }), platform === "win32" ? "bun.exe" : "bun"));
+  }
   return candidates;
 }
 
@@ -142,13 +145,9 @@ export function resolveSidecarCommand({ env = process.env, platform = process.pl
   return { command: cli, args: ["__cgs_worker_module", module], source: "cgs", cgs: cli, module };
 }
 
-/** The environment the sidecar starts with: the app's own, plus Bun's path and the protocol marker. */
-export function sidecarEnv(env = process.env, { platform = process.platform, resourcesPath = process.resourcesPath, exists = fs.existsSync } = {}) {
-  // Windows: no bun of the user's means the bundled one, which the CLI's shim needs on PATH (ADR 0049 §1); the toolchain
-  // directories join PATH for the agent whether or not the user added them to their own (§2).
-  const bundled = path.join(bundledToolsDir({ env, resourcesPath }), "bun.exe");
-  const bun = resolveBun({ env, platform }) ?? (platform === "win32" && exists(bundled) ? bundled : undefined);
-  return { ...toolchainEnv({ env: withBunPath(env, bun, platform), platform }), CGS_SIDECAR_PROTOCOL: String(SIDECAR_PROTOCOL) };
+/** Preserve the CLI environment verified by sync. Runtime lookup here would undo that verification. */
+export function sidecarEnv(env = process.env, { platform = process.platform } = {}) {
+  return { ...toolchainEnv({ env, platform }), CGS_SIDECAR_PROTOCOL: String(SIDECAR_PROTOCOL) };
 }
 
 /** `app.getPath('logs')/sidecar.log`: stderr and startup diagnostics, also kept in memory for the error page. */

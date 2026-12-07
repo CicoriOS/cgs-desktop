@@ -10,6 +10,7 @@
 import { app, BrowserWindow, ipcMain, webContents } from "electron";
 import { resolveSidecarCommand, sidecarEnv, sidecarLogFile } from "./platform.mjs";
 import { createSidecar } from "./sidecar.mjs";
+import { canSend, safeSend, trackWebContents } from "./safe-send.mjs";
 
 /** Channel names mirrored in desktop/preload.cjs. */
 const SEND = "cgs:host:send";
@@ -30,6 +31,12 @@ let currentSidecar;
 let stopping = false;
 const mainPending = new Map();
 let mainSeq = 0;
+let ipcWired = false;
+let revision = 0;
+let takeoverCancelled = false;
+let activeReattach;
+/** webContents id -> { generation, cids } — cids are stored with their token, ready to close when the document goes. */
+const windows = new Map();
 
 /**
  * One Host request from the main process (`/api/children` for notifications and quit confirmation). Resolves with
@@ -68,72 +75,108 @@ function settleMainRequests(error) {
     else pending.resolve(undefined);
   }
 }
+function closeStreams(scope) {
+  for (const cid of scope.cids) currentSidecar?.send({ type: "close", cid });
+  scope.cids.clear();
+}
+
+function scopeOf(contents) {
+  let scope = windows.get(contents.id);
+  if (!scope) {
+    scope = { generation: 0, cids: new Set() };
+    windows.set(contents.id, scope);
+    trackWebContents(contents);
+    const reset = () => {
+      // A reload or renderer crash drops the old document's streams and invalidates any late answers.
+      closeStreams(scope);
+      scope.generation += 1;
+    };
+    contents.on("did-start-loading", reset);
+    contents.on("render-process-gone", reset);
+    contents.once("destroyed", () => {
+      closeStreams(scope);
+      windows.delete(contents.id);
+    });
+  }
+  return scope;
+}
+
+function tokenOf(contents) {
+  const scope = scopeOf(contents);
+  return `w${contents.id}.${scope.generation}:`;
+}
+
+/** Adds the sender's token to the ids the sidecar sees. Not mutated in place: the object also lives in the renderer. */
+function scoped(message, token) {
+  switch (message.type) {
+    case "req":
+      return typeof message.id === "string" && message.id.length > 0 ? { ...message, id: `${token}${message.id}` } : undefined;
+    case "open": {
+      if (typeof message.cid !== "string" || !message.cid || typeof message.path !== "string") return undefined;
+      const path = `${message.path}${message.path.includes("?") ? "&" : "?"}child=${encodeURIComponent(message.cid)}`;
+      return { ...message, cid: `${token}${message.cid}`, path };
+    }
+    case "frame":
+    case "close":
+      return typeof message.cid === "string" && message.cid.length > 0 ? { ...message, cid: `${token}${message.cid}` } : undefined;
+    default:
+      return undefined;
+  }
+}
+
+function ensureHostIpc() {
+  if (ipcWired) return;
+  ipcWired = true;
+  ipcMain.on(SEND, (event, message) => {
+    if (!currentSidecar || !message || typeof message !== "object" || !canSend(event.sender)) return;
+    const token = tokenOf(event.sender);
+    const wire = scoped(message, token);
+    if (!wire) return;
+    if (message.type === "open" && typeof message.cid === "string") scopeOf(event.sender).cids.add(`${token}${message.cid}`);
+    if (message.type === "close" && typeof message.cid === "string") scopeOf(event.sender).cids.delete(`${token}${message.cid}`);
+    currentSidecar.send(wire);
+  });
+  ipcMain.handle(STATUS, () => (currentSidecar ? { status: currentSidecar.status, detail: currentSidecar.detail(), revision } : { status: "connecting", detail: {}, revision }));
+  ipcMain.handle(CALL, (_event, method, params) => {
+    if (!currentSidecar) return Promise.reject(new Error("link_not_ready"));
+    if (method === "retryDaemonTakeover") {
+      if (!takeoverCancelled || stopping) return;
+      takeoverCancelled = false;
+      const previous = currentSidecar;
+      return previous.shutdown().then(() => {
+        if (!stopping && currentSidecar === previous) activeReattach?.();
+      });
+    }
+    return currentSidecar.call(method, params);
+  });
+  app.on("will-quit", (event) => {
+    if (stopping) return;
+    // Quitting immediately would cut the sidecar off from `shutdown`; wait for it (bounded) and then quit for real.
+    stopping = true;
+    event.preventDefault();
+    void (currentSidecar?.shutdown() ?? Promise.resolve()).finally(() => app.quit());
+  });
+}
+
+/** Registers host IPC handlers early so windows opening during CLI sync never hit an unregistered `cgs:host:status` handler. */
+export function prepareLocalHost() {
+  ensureHostIpc();
+}
 
 /**
  * Starts the sidecar and exposes `window.cgsDesktop.host` to every window. Called once from main.mjs.
  * Status is delivered by polling `STATUS` on subscribe (which survives a reload) and by broadcasts on change; the
  * revision counter keeps an older poll answer from overwriting a newer broadcast.
  */
-export function startLocalHost({ env = process.env, cgs, onStatus, onEvent } = {}) {
+export function startLocalHost({ env = process.env, cgs, guardModule, confirmTakeover, onStatus, onEvent } = {}) {
+  ensureHostIpc();
   let sidecar;
-  let revision = 0;
-
-  /** webContents id -> { generation, cids } — cids are stored with their token, ready to close when the document goes. */
-  const windows = new Map();
 
   const broadcast = (channel, ...args) => {
     for (const win of BrowserWindow.getAllWindows()) {
-      const contents = win.webContents;
-      if (!contents.isDestroyed()) contents.send(channel, ...args);
+      safeSend(win.webContents, channel, ...args);
     }
   };
-
-  const scopeOf = (contents) => {
-    let scope = windows.get(contents.id);
-    if (!scope) {
-      scope = { generation: 0, cids: new Set() };
-      windows.set(contents.id, scope);
-      contents.on("did-start-loading", () => {
-        // A reload starts a new document: its streams are gone and a late answer must not resolve its requests.
-        closeStreams(scope);
-        scope.generation += 1;
-      });
-      contents.once("destroyed", () => {
-        closeStreams(scope);
-        windows.delete(contents.id);
-      });
-    }
-    return scope;
-  };
-
-  const closeStreams = (scope) => {
-    for (const cid of scope.cids) sidecar?.send({ type: "close", cid });
-    scope.cids.clear();
-  };
-
-  const tokenOf = (contents) => {
-    const scope = scopeOf(contents);
-    return `w${contents.id}.${scope.generation}:`;
-  };
-
-  /** Adds the sender's token to the ids the sidecar sees. Not mutated in place: the object also lives in the renderer. */
-  const scoped = (message, token) => {
-    switch (message.type) {
-      case "req":
-        return typeof message.id === "string" && message.id.length > 0 ? { ...message, id: `${token}${message.id}` } : undefined;
-      case "open": {
-        if (typeof message.cid !== "string" || !message.cid || typeof message.path !== "string") return undefined;
-        const path = `${message.path}${message.path.includes("?") ? "&" : "?"}child=${encodeURIComponent(message.cid)}`;
-        return { ...message, cid: `${token}${message.cid}`, path };
-      }
-      case "frame":
-      case "close":
-        return typeof message.cid === "string" && message.cid.length > 0 ? { ...message, cid: `${token}${message.cid}` } : undefined;
-      default:
-        return undefined;
-    }
-  };
-
   /** Delivers one sidecar message to the window that asked for it, with the token removed. */
   const route = (message) => {
     if (message.type === "res" && typeof message.id === "string" && message.id.startsWith(MAIN_ID)) {
@@ -160,45 +203,27 @@ export function startLocalHost({ env = process.env, cgs, onStatus, onEvent } = {
     const contents = webContents.fromId(id);
     const scope = windows.get(id);
     // Late answer for a reloaded document, or a window that is gone: drop it.
-    if (!contents || contents.isDestroyed() || !scope || scope.generation !== Number(match[2])) return;
+    if (!canSend(contents) || !scope || scope.generation !== Number(match[2])) return;
     const stripped = key.slice(match[0].length);
     if (field === "cid") {
       const full = `${match[0]}${stripped}`;
       if (message.type === "close") scope.cids.delete(full);
       // `ready`/`frame` only matter while the stream is open; keep the set for open/close bookkeeping.
     }
-    contents.send(MESSAGE, { ...message, [field]: stripped });
+    safeSend(contents, MESSAGE, { ...message, [field]: stripped });
   };
-
-  ipcMain.on(SEND, (event, message) => {
-    if (!sidecar || !message || typeof message !== "object") return;
-    const token = tokenOf(event.sender);
-    const wire = scoped(message, token);
-    if (!wire) return;
-    if (message.type === "open" && typeof message.cid === "string") scopeOf(event.sender).cids.add(`${token}${message.cid}`);
-    if (message.type === "close" && typeof message.cid === "string") scopeOf(event.sender).cids.delete(`${token}${message.cid}`);
-    sidecar.send(wire);
-  });
-  ipcMain.handle(STATUS, () => (sidecar ? { status: sidecar.status, detail: sidecar.detail(), revision } : { status: "connecting", detail: {}, revision }));
-  ipcMain.handle(CALL, (_event, method, params) => {
-    if (!sidecar) return Promise.reject(new Error("link_not_ready"));
-    return sidecar.call(method, params);
-  });
-
-  app.on("will-quit", (event) => {
-    if (stopping) return;
-    // Quitting immediately would cut the sidecar off from `shutdown`; wait for it (bounded) and then quit for real.
-    stopping = true;
-    event.preventDefault();
-    void (sidecar?.shutdown() ?? Promise.resolve()).finally(() => app.quit());
-  });
-
-  void app.whenReady().then(() => {
+  function attachSidecar() {
     const spec = resolveSidecarCommand({ env, cgs });
     sidecar = createSidecar(
       spec.error
         ? { failure: { error: spec.error, log: spec.log } }
-        : { command: spec.command, args: spec.args, env: sidecarEnv(env), logFile: sidecarLogFile(app) },
+        : {
+            command: spec.command,
+            args: spec.source === "cgs" && guardModule ? [spec.args[0], guardModule, "sidecar", spec.module] : spec.args,
+            env: sidecarEnv(env),
+            logFile: sidecarLogFile(app),
+            confirmTakeover,
+          },
     );
     sidecar.on("status", (status, detail) => {
       if (status === "down" || status === "upgrade") settleMainRequests(new Error("link_down"));
@@ -208,6 +233,7 @@ export function startLocalHost({ env = process.env, cgs, onStatus, onEvent } = {
     });
     sidecar.on("message", (message) => route(message));
     sidecar.on("event", (name, data) => {
+      if (name === "state") takeoverCancelled = data?.error === "daemon_takeover_cancelled";
       onEvent?.(name, data);
       broadcast(EVENT, name, data);
     });
@@ -217,5 +243,7 @@ export function startLocalHost({ env = process.env, cgs, onStatus, onEvent } = {
     revision += 1;
     broadcast(STATUS, sidecar.status, sidecar.detail(), revision);
     sidecar.start();
-  });
+  }
+  activeReattach = attachSidecar;
+  void app.whenReady().then(attachSidecar);
 }

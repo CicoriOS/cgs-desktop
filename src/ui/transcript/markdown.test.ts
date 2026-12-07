@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { markdownBlocks } from "./markdown-blocks";
+import { markdownBlocks, userMessageHtml } from "./markdown-blocks";
 
 const html = (src: string) => markdownBlocks(src).map((b) => (b.kind === "html" ? b.html : `[mermaid:${b.src}]`)).join("");
 
@@ -61,4 +61,73 @@ test("ordered lists keep indented URL continuations, loose spacing, and non-1 st
   const out = html("1. 第一条\n   https://a.example/1\n\n2. 第二条\n   https://a.example/2\n\n**分段**\n\n4. 第四条");
   expect(out).toContain('<ol><li>第一条<br><a href="https://a.example/1" target="_blank" rel="noreferrer noopener">https://a.example/1</a></li><li>第二条<br><a href="https://a.example/2" target="_blank" rel="noreferrer noopener">https://a.example/2</a></li></ol>');
   expect(out).toContain('<ol start="4"><li>第四条</li></ol>');
+});
+
+test("inline math protects TeX punctuation and works inside emphasis and link labels", () => {
+  const out = html(String.raw`**$x_i < y^2 * z$** and [\(b_i > a_i\)](https://example.test)`);
+  expect(out.match(/class="katex"/g)).toHaveLength(2);
+  expect(out).toContain('<strong><span class="inline-math">');
+  expect(out).toContain('<annotation encoding="application/x-tex">x_i &lt; y^2 * z</annotation>');
+  expect(out).toContain('href="https://example.test" target="_blank" rel="noreferrer noopener"><span class="inline-math">');
+  expect(out).toContain('<annotation encoding="application/x-tex">b_i &gt; a_i</annotation>');
+});
+
+test("inline dollar math leaves currency, escaped dollars, code, URLs, and partial math alone", () => {
+  const prose = "It costs $5 or $10. $ x$, $x $, $z$2, and $pending.";
+  expect(html(prose)).toBe(`<p>${prose}</p>`);
+  expect(html(String.raw`Price: \$20, expression: $x+1$, unfinished: \(y`)).toContain("Price: $20, expression: <span");
+  expect(html(String.raw`Price: \$20, expression: $x+1$, unfinished: \(y`)).toContain(String.raw`unfinished: \(y</p>`);
+  expect(html("`$x$` and `` `y` $z$ ``")).toBe("<p><code>$x$</code> and <code>`y` $z$</code></p>");
+  expect(html("https://example.test/$x$")).toContain('href="https://example.test/$x$"');
+});
+
+test("all display math delimiters work with single and multiple lines", () => {
+  for (const src of ["$$x_i$$", "$$\nx_i\n$$", "\\[x_i\\]", "\\[\nx_i\n\\]", "```math\nx_i\n```"]) {
+    expect(html(src)).toContain('class="katex-display"');
+    expect(html(src)).toContain('<annotation encoding="application/x-tex">x_i</annotation>');
+  }
+  expect(html("$$\n\\frac{a}{")).toBe("<p>$$<br>\\frac{a}{</p>");
+  expect(html("$$\\frac{1}{$$")).toContain('class="katex-error"');
+  expect(html("```math\nx_i")).toBe("<pre><code>x_i</code></pre>");
+});
+
+test("TeX does not enable links, image loads, or user-defined HTML attributes", () => {
+  const out = html(String.raw`$\href{https://evil.test}{x}\includegraphics{https://evil.test/x}\htmlClass{injected}{y}$`);
+  expect(out).not.toMatch(/<(?:a|img)(?:\s|>)/);
+  expect(out).not.toContain('class="injected"');
+});
+
+test("Markdown backslash escapes and delimiter runs preserve literal punctuation and nested emphasis", () => {
+  const escaped = "\\*x\\* \\_y\\_ \\$z\\\\ \\` literal";
+  expect(html(escaped)).toBe("<p>*x* _y_ $z\\ ` literal</p>");
+  expect(html("__bold__ _italic_ ***both*** **nested _text_** foo_bar_baz")).toBe(
+    "<p><strong>bold</strong> <em>italic</em> <em><strong>both</strong></em> <strong>nested <em>text</em></strong> foo_bar_baz</p>",
+  );
+  expect(html("[`` `x` ``](https://example.test)")).toContain("<code>`x`</code></a>");
+});
+
+test("code fences match by marker and minimum length, ignore apparent link definitions, and highlight known languages", () => {
+  const src = "[label][ref]\n\n````text\n```js\n[ref]: https://example.test\n~~~\n``` trailing\n`````\n\n~~~js extra\nconst x = '<tag>';\n~~~";
+  const out = html(src);
+  expect(out).toContain("<p>[label][ref]</p>");
+  expect(out).toContain("<pre><code>```js\n[ref]: https://example.test\n~~~\n``` trailing</code></pre>");
+  expect(out).toContain('<span class="hljs-keyword">const</span>');
+  expect(out).toContain("&lt;tag&gt;");
+});
+
+test("quotes and lists can contain each other and fenced code", () => {
+  const out = html("> - a\n>   > quote\n>   > > deeper\n>   > > 2. item\n>   > >    ~~~\n>   > >    <literal>\n>   > >    ~~~");
+  expect(out).toBe("<blockquote><ul><li>a<blockquote><p>quote</p><blockquote><p>deeper</p><ol start=\"2\"><li>item<pre><code>&lt;literal&gt;</code></pre></li></ol></blockquote></blockquote></li></ul></blockquote>");
+});
+
+test("user messages keep non-fence prose literal and treat every complete fence as safe code", () => {
+  const src = "**literal** <img src=x onerror=alert(1)> https://example.test\n\n````\n```\n<literal>\n````\n~~~math\nx_i\n~~~\n~~~mermaid\ngraph LR\n~~~\n~~~svg\n<svg/>\n~~~";
+  const out = userMessageHtml(src)!;
+  expect(out).toContain("**literal** &lt;img src=x onerror=alert(1)&gt; https://example.test");
+  expect(out).toContain("<pre><code>```\n&lt;literal&gt;</code></pre>");
+  expect(out).toContain("<pre><code>x_i</code></pre>");
+  expect(out).toContain("<pre><code>graph LR</code></pre>");
+  expect(out).not.toMatch(/<(?:img|a|strong|svg)(?:\s|>)/);
+  expect(userMessageHtml("```js\nunclosed")).toBeUndefined();
+  expect(userMessageHtml("plain **prose**")).toBeUndefined();
 });

@@ -265,6 +265,7 @@ contextBridge.exposeInMainWorld("cgsDesktop", {
       ipcRenderer.on("cgs:shell:open-child", forward);
       return () => ipcRenderer.removeListener("cgs:shell:open-child", forward);
     },
+    notifyAttention: (payload) => ipcRenderer.send("cgs:shell:notify-attention", payload),
     onClosePrompt(callback) {
       const forward = () => callback();
       ipcRenderer.on("cgs:shell:close-prompt", forward);

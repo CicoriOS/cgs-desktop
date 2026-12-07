@@ -7,12 +7,12 @@ export type GitState = GitStatus & { loading: boolean; error?: string };
 const EMPTY: GitState = { loading: true, isRepo: false, ahead: 0, behind: 0, files: [] };
 
 /** Git state of the active workspace; reloads when a workspace opens and on `reload` (which carries the live changes). */
-export function useGit(reload: number): GitState {
+export function useGit(reload: number, enabled = true): GitState {
   const actions = useActions();
   const cwd = useClientState((s) => s.activeCwd);
   const [git, setGit] = useState<GitState>(EMPTY);
   useEffect(() => {
-    if (!cwd) return;
+    if (!enabled || !cwd) return;
     let live = true;
     setGit((g) => ({ ...g, loading: true, error: undefined }));
     actions.gitStatus().then(
@@ -22,6 +22,6 @@ export function useGit(reload: number): GitState {
     return () => {
       live = false;
     };
-  }, [actions, cwd, reload]);
+  }, [actions, cwd, enabled, reload]);
   return git;
 }
