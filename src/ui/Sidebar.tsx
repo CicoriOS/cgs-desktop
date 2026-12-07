@@ -200,7 +200,7 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
       <nav id="tree">
         {tree.map((w) => {
           const current = w.cwd === activeCwd;
-          const aimed = (target ?? activeCwd) === w.cwd;
+          const aimed = !tabs && !readOnly && (target ?? activeCwd) === w.cwd;
           const open = openFolders.get(w.cwd) === true;
           return (
             <div key={w.cwd} className={cx("ws", open && "open", current && "current", aimed && "aimed")}>

@@ -3,7 +3,7 @@
 // client and the PWA render exactly one. It deliberately owns no window chrome (sidebar, title bar, settings).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
-import { useClientState, useReadOnly } from "../client-context";
+import { useClientState, useReadOnly, useReconnecting } from "../client-context";
 import { Composer } from "../composer/Composer";
 import { desktop } from "../desktop";
 import { Dock } from "../Dock";
@@ -32,13 +32,20 @@ export const INITIAL_VIEW_UI: ViewUi = { right: false };
  * `active` is false for a background tab: its DOM stays mounted but hidden, and global drop handling belongs to the
  * visible tab only. `tab` is absent in the PWA, where there is no TabSession.
  */
-export function ConversationView({ active = true, dialogActive, tab, ui }: { active?: boolean; dialogActive?: boolean; tab?: TabSession; ui: ViewUi }) {
+export function ConversationView({ active = true, dialogActive, tab, ui, onClose }: {
+  active?: boolean;
+  dialogActive?: boolean;
+  tab?: TabSession;
+  ui: ViewUi;
+  onClose?: () => void;
+}) {
   const t = useT();
   const empty = useClientState((s) => s.turns.length === 0 && !s.loading); // while a history loads the page is not "new"
   // Before the first workspace there is nothing to work in: the message box gives way to the path box, and the chrome that needs a workspace goes.
   const noWorkspace = useClientState((s) => s.workspacesLoaded && s.workspaces.length === 0 && !s.activeCwd);
   const workspacesPending = useClientState((s) => !s.workspacesLoaded && s.connection !== "closed");
   const readOnly = useReadOnly();
+  const reconnecting = useReconnecting();
   const session = useClientState((s) => s.sessionFile);
   const activeCwd = useClientState((s) => s.activeCwd);
   const turns = useClientState((s) => s.turns);
@@ -287,7 +294,7 @@ export function ConversationView({ active = true, dialogActive, tab, ui }: { act
           )}
           <Dock active={active} onOpenSubagent={openSubagent} />
           {!readOnly && <DialogHost active={dialogActive ?? active} />}
-          {noWorkspace ? <div className="ws-first"><WorkspacePicker /></div> : !readOnly && !workspacesPending && <Composer />}
+          {noWorkspace ? <div className="ws-first"><WorkspacePicker /></div> : (!readOnly || reconnecting) && !workspacesPending && <Composer />}
         </div>
         {showWorkspaceHint && (
           <div className="composer-ws" title={displayCwd} aria-label={t("composer.workspaceDir", { dir: displayCwd })}>
@@ -296,7 +303,7 @@ export function ConversationView({ active = true, dialogActive, tab, ui }: { act
           </div>
         )}
       </main>
-      {ui.right && (FEATURES.rightPanel || !empty) && <RightPanel active={active} />}
+      {ui.right && (FEATURES.rightPanel || !empty) && <RightPanel active={active} onClose={onClose} />}
       {!readOnly && <HomeChoiceDialog />}
     </>
   );

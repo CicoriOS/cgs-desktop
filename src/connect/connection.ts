@@ -1,12 +1,13 @@
 // One browser <-> device connection through the relay (ADR 0036). It owns the socket and the phase the page shows;
 // the mux (mux.ts) turns host calls and child streams into messages, and the shared wire library (@cgs/wire) does the
 // handshake, the pin and the encryption. Nothing here reads message content except to route it.
-import { BrowserSession, fingerprint, fromBase64, toBase64, UNKNOWN_CHILD_REASON, WireError, type Step, type WireEvent, type WireMessage } from "@cgs/wire";
+import { BrowserSession, fingerprint, fromBase64, RtcDelivery, toBase64, UNKNOWN_CHILD_REASON, WireError, type Step, type WireEvent, type WireMessage } from "@cgs/wire";
 import type { HostApi, RpcTransport } from "../core/types";
 import { t } from "../i18n";
 import { deviceStore, type DeviceStore } from "./browser-store";
 import { deviceHistory, type DeviceHistory } from "./history-cache";
 import { RelayMux, type MuxMessage } from "./mux";
+import { RtcUpgrade, type RtcDeps, type RtcDiagnostic, type RtcEndReason } from "./rtc";
 
 /** One symbol of a device fingerprint, shown on the confirmation page (ADR 0036). */
 export interface DeviceMark {
@@ -19,6 +20,9 @@ export type Phase = "connecting" | "missing" | "login" | "forbidden" | "disabled
 
 export interface RelayState {
   phase: Phase;
+  everLive: boolean;
+  reconnecting: boolean;
+  transport?: "relay" | "p2p";
   /** The device's fingerprint when known: shown once, to confirm it. */
   emoji: readonly DeviceMark[];
   /** What the device lists this browser as, read from the user agent ("Chrome on Linux"). */
@@ -30,7 +34,24 @@ export interface RelayState {
   until?: number;
 }
 
-export interface RelayDeps {
+type Diagnostic = { at: number } & (
+  | { event: "phase"; phase: Phase }
+  | { event: "relay_http" | "refresh_http"; status: number }
+  | { event: "ws_close"; code: number; reason?: string }
+  | { event: "probe_timeout" | "protocol_error" | "dial_failed" }
+  | { event: "retry"; ms: number }
+  | { event: RtcDiagnostic; epoch: number; reason?: RtcEndReason }
+);
+const DIAGNOSTICS_CAP = 200;
+// Never copy free-form close text, exceptions, server bodies, or URLs into the diagnostic timeline.
+const KNOWN_CLOSE_REASONS = new Set([
+  "session closed", "superseded by a newer connection", "invalid envelope", "text frames only",
+  "relay unavailable", "peer stalled", "unauthenticated", "remote control not allowed",
+  "device not found", "remote control disabled", "device offline", "hangup", "stopped",
+]);
+type DiagnosticEvent = Diagnostic extends infer D ? D extends Diagnostic ? Omit<D, "at"> : never : never;
+
+export interface RelayDeps extends RtcDeps {
   /** The call signature only: Bun's global `fetch` also carries `preconnect`, which no caller uses. */
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
   createSocket(url: string): WebSocket;
@@ -38,8 +59,6 @@ export interface RelayDeps {
   origin: URL;
   locks?: LockManager;
   userAgent: string;
-  setTimeout(fn: () => void, ms: number): unknown;
-  clearTimeout(id: unknown): void;
   /** Wall clock in ms; tests move it. */
   now?(): number;
 }
@@ -48,6 +67,7 @@ export function browserDeps(): RelayDeps {
   return {
     fetch: (...a) => fetch(...a),
     createSocket: (url) => new WebSocket(url),
+    createPeerConnection: typeof RTCPeerConnection === "undefined" ? undefined : (config) => new RTCPeerConnection(config),
     idb: indexedDB,
     origin: new URL(location.href),
     locks: navigator.locks,
@@ -129,19 +149,26 @@ export class RelayConnection {
   /** The conversations this browser keeps for `(userId, deviceId)`; forgotten together with the pin. */
   readonly history: DeviceHistory;
   readonly #listeners = new Set<() => void>();
+  readonly #diagnostics: Diagnostic[] = [];
+  #diagnosticCursor = 0;
   #state: RelayState;
-  #mux = new RelayMux(() => false);
+  readonly #mux = new RelayMux((m) => this.#fromMux(m));
   #socket: WebSocket | null = null;
   #session: BrowserSession | null = null;
+  #rtc: RtcUpgrade | null = null;
+  #rtcDelivery: RtcDelivery | null = null;
   #sid = "";
   #seq = 0;
   #inbound: Promise<void> = Promise.resolve();
   #outbound: Promise<void> = Promise.resolve();
   #generation = 0;
   #retryTimer: unknown;
+  #probeTimer: unknown;
   #retries = 0;
   #control = false;
   #wantControl = false;
+  #passive = false;
+  #waiting = false;
   #needsConfirm = false;
   #closed = false;
   /** The device key the user confirmed on the fingerprint page, and when. */
@@ -161,7 +188,8 @@ export class RelayConnection {
     const scopeKey = `${userId}:${deviceId}`;
     this.#store = deviceStore(deps.idb, scopeKey);
     this.history = deviceHistory(deps.idb, scopeKey);
-    this.#state = { phase: "connecting", emoji: [], name: defaultBrowserName(deps.userAgent) };
+    this.#state = { phase: "connecting", everLive: false, reconnecting: false, emoji: [], name: defaultBrowserName(deps.userAgent) };
+    this.#record({ event: "phase", phase: "connecting" });
   }
 
   /** The pin and key go first (the next connection needs the password); what was read from the old device goes with them, best effort. */
@@ -179,9 +207,42 @@ export class RelayConnection {
   };
   readonly getSnapshot = (): RelayState => this.#state;
 
+  getDiagnostics(): readonly Diagnostic[] {
+    const entries = this.#diagnostics;
+    return [...entries.slice(this.#diagnosticCursor), ...entries.slice(0, this.#diagnosticCursor)];
+  }
+
+  #record(data: DiagnosticEvent): void {
+    this.#diagnostics[this.#diagnosticCursor] = { at: this.#now(), ...data };
+    this.#diagnosticCursor = (this.#diagnosticCursor + 1) % DIAGNOSTICS_CAP;
+  }
+
   #set(patch: Partial<RelayState> & { phase: Phase }): void {
-    this.#state = { emoji: this.#state.emoji, name: this.#state.name, ...patch };
+    const { phase } = patch;
+    const live = phase === "ready" || phase === "readonly";
+    // A denial starts a new gate flow. A retry from that gate must not resurrect the old session.
+    const denied = phase === "login" || phase === "forbidden" || phase === "missing" ||
+      phase === "revoked" || phase === "changed" || phase === "locked" || phase === "password" || phase === "fingerprint";
+    const everLive = live || (this.#state.everLive && !denied);
+    if (phase !== this.#state.phase) this.#record({ event: "phase", phase });
+    this.#state = {
+      emoji: this.#state.emoji, name: this.#state.name, everLive,
+      reconnecting: everLive && (phase === "connecting" || phase === "offline" || phase === "disabled" || phase === "limited"),
+      transport: live ? (this.#rtc?.active ? "p2p" : "relay") : undefined,
+      ...patch,
+    };
+    this.#notify();
+    if (live) this.#startRtc();
+  }
+
+  #notify(): void {
     for (const cb of this.#listeners) cb();
+  }
+
+  #setTransport(transport: "relay" | "p2p"): void {
+    if (!this.#state.transport || this.#state.transport === transport) return;
+    this.#state = { ...this.#state, transport };
+    this.#notify();
   }
 
   #now(): number {
@@ -202,8 +263,11 @@ export class RelayConnection {
    * fingerprint, and only after the user confirmed it ask for the password (`password()` connects again).
    */
   async start(): Promise<void> {
+    if (this.#closed) return;
     if (this.#userId === 0 || this.#deviceId === 0) return this.#set({ phase: "missing" });
+    const generation = this.#generation;
     const saved = await this.#store.load();
+    if (generation !== this.#generation) return;
     if (saved) {
       this.#set({ phase: "connecting", emoji: marksOf(saved.pin) });
       return this.#connect(saved.name);
@@ -255,76 +319,84 @@ export class RelayConnection {
     const socket = this.#socket;
     // A handshake in flight (the fingerprint probe, or the password step) on a socket the system closed silently.
     if (this.#state.phase === "connecting") return !socket || socket.readyState !== WebSocket.OPEN ? this.#restart() : undefined;
-    if (this.#state.phase !== "ready") return;
-    if (!socket || socket.readyState !== WebSocket.OPEN) return this.#reconnectAsController();
+    const phase = this.#state.phase;
+    if (phase !== "ready" && phase !== "readonly") return;
+    // A waiting device does not answer host RPCs or a heartbeat. Redial passively to check that route.
+    if (!socket || socket.readyState !== WebSocket.OPEN || !this.#control) return this.#restart();
+    if (this.#probeTimer !== undefined) return;
     // Looks open, but may be a socket the system dropped: it must answer a request.
     const generation = this.#generation;
-    let timer: unknown;
     const silence = new Promise<never>((_, reject) => {
-      timer = this.#deps.setTimeout(() => reject(new Error("no answer")), PROBE_MS);
+      this.#probeTimer = this.#deps.setTimeout(() => {
+        this.#record({ event: "probe_timeout" });
+        reject(new Error("no answer"));
+      }, PROBE_MS);
     });
-    void Promise.race([this.#mux.host.info(), silence]).then(
-      () => this.#deps.clearTimeout(timer),
-      () => {
-        this.#deps.clearTimeout(timer);
-        if (generation === this.#generation && !this.#closed) this.#reconnectAsController();
-      },
-    );
+    void Promise.race([this.#mux.host.info(), silence]).then(() => {
+      if (generation === this.#generation) this.#clearProbe();
+    }, () => {
+      if (generation === this.#generation) this.#closedByRelay(1006);
+    });
   }
 
-  /** The page held control before the link died, so it takes it back instead of asking again. */
-  #reconnectAsController(): void {
-    this.#wantControl = true;
-    this.#restart();
+  #clearProbe(): void {
+    this.#deps.clearTimeout(this.#probeTimer);
+    this.#probeTimer = undefined;
   }
 
   takeover(): void {
-    if (this.#state.phase === "busy" && this.#session) {
-      this.#wantControl = true;
-      this.#say({ k: "takeover" });
-      this.#set({ phase: "connecting", emoji: this.#state.emoji });
+    this.#passive = false;
+    this.#wantControl = true;
+    if (this.#state.phase === "readonly" && this.#control) {
+      this.#settle();
       return;
     }
-    this.#wantControl = true;
+    if (this.#waiting && this.#say({ k: "takeover" })) {
+      this.#set({ phase: "connecting" });
+      return;
+    }
     this.#restart();
   }
 
   close(): void {
+    if (this.#closed) return;
     this.#closed = true;
-    this.#teardown();
+    this.#pendingPassword = undefined;
+    this.#confirmed = null;
+    this.#mux.disconnect();
+    if (this.#rtc && this.#socket?.readyState === WebSocket.OPEN) {
+      // Leave the authenticated relay alive just long enough for its serialized, best-effort rtc_end.
+      this.#rtc.close(true);
+      void this.#outbound.then(() => this.#teardown());
+    } else this.#teardown();
   }
 
-  #restart(): void {
-    this.#retries = 0;
+  #restart(resetBackoff = true): void {
+    if (this.#closed) return;
+    if (resetBackoff) this.#retries = 0;
     this.#teardown();
-    this.#set({ phase: "connecting", emoji: this.#state.emoji });
     void this.start();
   }
 
   #teardown(): void {
-    this.#generation++;
     this.#deps.clearTimeout(this.#retryTimer);
     this.#retryTimer = undefined;
-    this.#mux.disconnect();
-    this.#mux = new RelayMux(() => false);
-    const socket = this.#socket;
-    this.#socket = null;
-    this.#session = null;
-    this.#control = false;
-    if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
+    this.#teardownSocketOnly();
   }
 
   #retryLater(ms: number): void {
     if (this.#closed) return;
+    this.#record({ event: "retry", ms });
     const generation = this.#generation;
     this.#retryTimer = this.#deps.setTimeout(() => {
-      if (generation === this.#generation && !this.#closed) this.#restart();
+      if (generation === this.#generation) this.#restart(false);
     }, ms);
   }
 
   async #refreshSession(): Promise<void> {
     const refresh = async () => {
       const res = await this.#deps.fetch("/cgi/auth/refresh", { method: "POST", credentials: "same-origin" });
+      this.#record({ event: "refresh_http", status: res.status });
       if (res.status === 401 || res.status === 403) throw new Failure("login");
       if (res.status === 429) throw new Failure("limited", undefined, retryAfterMs(res));
       if (!res.ok) throw new Failure("error", `HTTP ${res.status}`);
@@ -335,12 +407,14 @@ export class RelayConnection {
   }
 
   async #requestTicket(): Promise<Response> {
-    return this.#deps.fetch("/cgi/remote/tickets", {
+    const res = await this.#deps.fetch("/cgi/remote/tickets", {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ user_id: this.#userId, device_id: this.#deviceId }),
     });
+    this.#record({ event: "relay_http", status: res.status });
+    return res;
   }
 
   async #ticket(): Promise<string> {
@@ -376,7 +450,12 @@ export class RelayConnection {
       this.#open(this.#deps.createSocket(url.href), generation, name);
     } catch (e) {
       if (generation !== this.#generation) return;
-      this.#fail(e instanceof Failure ? e : new Failure("error", e instanceof Error ? e.message : String(e)));
+      if (e instanceof Failure) this.#fail(e);
+      else {
+        this.#record({ event: "dial_failed" });
+        if (this.#state.everLive) this.#closedByRelay(1006);
+        else this.#fail(new Failure("error"));
+      }
     }
   }
 
@@ -392,11 +471,18 @@ export class RelayConnection {
   }
 
   #teardownSocketOnly(): void {
+    this.#generation++;
+    this.#clearProbe();
+    this.#rtc?.close();
+    this.#rtc = null;
+    this.#rtcDelivery?.close();
+    this.#rtcDelivery = null;
     const socket = this.#socket;
     this.#socket = null;
     this.#session = null;
     this.#control = false;
-    this.#mux.disconnect();
+    this.#waiting = false;
+    this.#mux.linkLost();
     if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
   }
 
@@ -410,41 +496,41 @@ export class RelayConnection {
     this.#trusted = null;
     this.#inbound = Promise.resolve();
     this.#outbound = Promise.resolve();
-    this.#mux = new RelayMux((m) => this.#fromMux(m));
     const session = new BrowserSession({ store: this.#store, name });
     this.#session = session;
     socket.onmessage = (ev) => {
-      if (generation !== this.#generation || typeof ev.data !== "string") return;
-      this.#inbound = this.#inbound.then(() => this.#frame(ev.data as string, session, generation)).catch((e) => this.#protocolError(e, generation));
+      if (this.#closed || generation !== this.#generation || typeof ev.data !== "string") return;
+      this.#inbound = this.#inbound.then(() => this.#frame(ev.data as string, session, generation)).catch(() => this.#protocolError(generation));
     };
     socket.onclose = (ev) => {
-      if (generation !== this.#generation) return;
-      this.#closedByRelay(ev.code);
+      if (this.#closed || generation !== this.#generation) return;
+      this.#closedByRelay(ev.code, ev.reason);
     };
   }
 
-  #closedByRelay(code: number): void {
-    this.#teardownSocketOnly();
+  #closedByRelay(code: number, reason?: string): void {
+    this.#record({ event: "ws_close", code, ...(reason && KNOWN_CLOSE_REASONS.has(reason) ? { reason } : {}) });
     const phase = CLOSE_PHASE[code];
     const current = this.#state.phase;
     if (phase) return this.#fail(new Failure(phase));
+    this.#teardownSocketOnly();
     // Terminal screens and a password retry keep their state: the page already knows why the link ended.
-    if (current === "readonly" || current === "locked" || current === "revoked" || current === "changed" || current === "password" || current === "error") return;
-    if (current === "busy") return;
-    if (current === "ready" || current === "connecting" || current === "fingerprint") {
+    if (current === "locked" || current === "revoked" || current === "changed" || current === "password" || current === "error") return;
+    if (current === "ready" || current === "readonly" || current === "connecting" || current === "busy") {
       this.#set({ phase: "connecting", emoji: this.#state.emoji });
       this.#retryLater(Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** this.#retries++));
     }
   }
 
-  #protocolError(e: unknown, generation: number): void {
-    if (generation !== this.#generation) return;
-    console.warn("connect: protocol error", e);
+  #protocolError(generation: number): void {
+    if (this.#closed || generation !== this.#generation) return;
+    this.#record({ event: "protocol_error" });
     this.#teardownSocketOnly();
-    this.#set({ phase: "error", problem: e instanceof WireError ? t("connect.error.protocol") : e instanceof Error ? e.message : String(e) });
+    this.#set({ phase: "error", problem: t("connect.error.protocol") });
   }
 
   async #frame(text: string, session: BrowserSession, generation: number): Promise<void> {
+    if (generation !== this.#generation) return;
     let envelope: { v?: unknown; type?: unknown; sid?: unknown; payload?: unknown };
     try {
       envelope = JSON.parse(text);
@@ -453,12 +539,13 @@ export class RelayConnection {
     }
     if (envelope.v !== 1 || typeof envelope.sid !== "string") return;
     if (envelope.type === "ctl") {
-      const op = (envelope.payload as { op?: unknown } | null)?.op;
+      const control = envelope.payload as { op?: unknown; reason?: unknown } | null;
+      const op = control?.op;
       if (op === "open" && !this.#sid) {
         this.#sid = envelope.sid;
         await this.#apply(await session.start(), generation);
       } else if (op === "close") {
-        this.#closedByRelay(1006);
+        this.#closedByRelay(1006, typeof control?.reason === "string" ? control.reason : undefined);
       }
       return;
     }
@@ -468,6 +555,7 @@ export class RelayConnection {
 
   /** Events first (a pin or a registration must be recorded before anything is forwarded), then the outgoing records. */
   async #apply(step: Step, generation: number): Promise<void> {
+    if (this.#closed || generation !== this.#generation) return;
     let answer: string | undefined;
     for (const event of step.events) {
       if (event.type === "challenged") answer = this.#challenged(event.pin);
@@ -538,32 +626,54 @@ export class RelayConnection {
     else if (code === "device_outdated") this.#set({ phase: "error", problem: t("connect.error.outdated") });
     else if (code === "locked") this.#set({ phase: "locked" });
     else if (code === "unknown_browser" || code === "bad_signature") this.#set({ phase: "revoked" });
-    else if (code === "no_password") this.#set({ phase: "disabled" });
-    else this.#set({ phase: "error", problem: code });
+    else if (code === "no_password") this.#fail(new Failure("disabled"));
+    else this.#set({ phase: "error" });
   }
 
   #message(m: WireMessage): void {
     switch (m.k) {
+      case "rtc_ack":
+        this.#rtcDelivery?.acknowledge(m);
+        return;
+      case "rtc_data": {
+        const ack = this.#rtcDelivery?.receive(m, (payload) => this.#message(payload));
+        if (ack) this.#enqueue(async (session, generation) => {
+          await this.#writeRelay(session, generation, ack);
+        });
+        return;
+      }
+      case "rtc_offer":
+      case "rtc_answer":
+      case "rtc_ice":
+      case "rtc_end":
+      case "rtc_switch":
+      case "rtc_switch_ack":
+        this.#rtc?.receiveRelay(m);
+        return;
       case "hello":
         this.#control = true;
+        this.#waiting = false;
         this.#retries = 0;
         this.#settle();
         return;
       case "busy":
+        this.#waiting = true;
         if (this.#wantControl) {
           this.#say({ k: "takeover" });
           return;
         }
-        this.#set({ phase: "busy", by: m.by, emoji: this.#state.emoji });
+        this.#retries = 0;
+        if (this.#state.everLive) this.#showReadOnly(m.by);
+        else this.#set({ phase: "busy", by: m.by });
         return;
       case "taken_over":
         this.#control = false;
-        this.#mux.setReadOnly();
-        this.#set({ phase: "readonly", by: m.by, emoji: this.#state.emoji });
+        this.#mux.linkLost();
+        this.#showReadOnly(m.by);
         return;
       case "error":
         this.#teardownSocketOnly();
-        this.#set({ phase: "error", problem: m.code });
+        this.#set({ phase: "error" });
         return;
       default: {
         const mux = toMux(m);
@@ -572,11 +682,20 @@ export class RelayConnection {
     }
   }
 
+  #showReadOnly(by?: string): void {
+    this.#passive = true;
+    this.#wantControl = false;
+    this.#mux.setReadOnly();
+    this.#set({ phase: "readonly", by });
+  }
+
   #settle(): void {
     if (!this.#control) return;
-    if (this.#needsConfirm) this.#set({ phase: "fingerprint", emoji: this.#state.emoji });
-    else if (this.#state.phase !== "ready") this.#set({ phase: "ready", emoji: this.#state.emoji });
     this.#wantControl = false;
+    this.#mux.setReadOnly(this.#passive);
+    if (this.#needsConfirm) this.#set({ phase: "fingerprint" });
+    else if (this.#passive) this.#showReadOnly();
+    else if (this.#state.phase !== "ready") this.#set({ phase: "ready" });
   }
 
   /** Mux -> device. False when this page does not hold control, so the client never writes into a dead link. */
@@ -587,14 +706,78 @@ export class RelayConnection {
   }
 
   #say(message: WireMessage): boolean {
+    if (this.#closed) return false;
+    return this.#enqueue(async (session, generation) => {
+      if (this.#closed) return;
+      const rtc = this.#rtc;
+      const data = rtc?.active ? this.#rtcDelivery?.track(message) : undefined;
+      if (data && rtc && await rtc.send(data)) return;
+      if (this.#closed || generation !== this.#generation) return;
+      if (rtc?.active) rtc.fallback();
+      if (rtc) await this.#replayRtc(session, generation);
+      if (!data && !this.#closed && generation === this.#generation) await this.#writeRelay(session, generation, message);
+    });
+  }
+
+  #startRtc(): void {
+    const session = this.#session;
+    if (this.#closed || !session || this.#rtc || !this.#deps.createPeerConnection) return;
+    const epoch = 1; // A fresh Noise session gets one upgrade attempt; a dropped epoch is never reopened.
+    const rtc = new RtcUpgrade(epoch, session, this.#deps, {
+      signal: (message) => this.#enqueue(async (s, generation) => {
+        if (!rtc.stopping) await this.#writeRelay(s, generation, message);
+      }),
+      switchOutbound: () => this.#enqueue(async (s, generation) => {
+        if (rtc.stopping) return;
+        if (await this.#writeRelay(s, generation, { k: "rtc_switch", epoch, target: "p2p" }) && rtc.activate()) {
+          this.#setTransport("p2p");
+        }
+      }),
+      receive: (message) => this.#message(message),
+      ended: () => {
+        this.#enqueue((s, generation) => this.#replayRtc(s, generation));
+        this.#setTransport("relay");
+      },
+      diagnostic: (event, reason) => this.#record({ event, epoch, ...(reason ? { reason } : {}) }),
+    });
+    this.#rtcDelivery = new RtcDelivery(() => rtc.fallback("delivery_timeout"), (expire, delay) => {
+      const timer = this.#deps.setTimeout(expire, delay);
+      return () => this.#deps.clearTimeout(timer);
+    });
+    this.#rtc = rtc;
+    void Promise.resolve().then(() => rtc.start());
+  }
+
+  async #replayRtc(session: BrowserSession, generation: number): Promise<void> {
+    if (generation !== this.#generation || this.#rtc?.active) return;
+    const delivery = this.#rtcDelivery;
+    const end = this.#rtc?.takeEnd();
+    if (end && !await this.#writeRelay(session, generation, end)) return;
+    const replay = delivery?.takePending();
+    if (!replay) return;
+    for (const data of replay) {
+      if (!await this.#writeRelay(session, generation, data)) return;
+    }
+  }
+
+  async #writeRelay(session: BrowserSession, generation: number, message: WireMessage): Promise<boolean> {
+    const records = await session.send(message);
+    if (generation !== this.#generation || this.#socket?.readyState !== WebSocket.OPEN) return false;
+    for (const record of records) this.#sendRecord(record);
+    return true;
+  }
+
+  #enqueue(write: (session: BrowserSession, generation: number) => Promise<void>): boolean {
     const session = this.#session;
     if (!session || this.#socket?.readyState !== WebSocket.OPEN) return false;
+    const generation = this.#generation;
     // Serialized: records of one message must never interleave with another's.
     this.#outbound = this.#outbound
       .then(async () => {
-        for (const record of await session.send(message)) this.#sendRecord(record);
+        if (generation !== this.#generation) return;
+        await write(session, generation);
       })
-      .catch((e) => this.#protocolError(e, this.#generation));
+      .catch(() => this.#protocolError(generation));
     return true;
   }
 }

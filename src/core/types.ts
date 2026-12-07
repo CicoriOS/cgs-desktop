@@ -413,7 +413,7 @@ export interface ChildStatus {
   sessionPath?: string;
   title?: string;
   updatedAt: number;
-  ring: "idle" | "work" | "think" | "tool";
+  ring: "idle" | "work" | "think" | "tool" | "done";
   level: ThinkingLevel;
   unseen: boolean;
   /** Who may write to this conversation now (ADR 0047). Absent when nobody does. */

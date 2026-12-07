@@ -190,9 +190,9 @@ export class RelayMux {
     }
   }
 
-  /** Blocks mutations from now on: host writes and frames outside READ_ONLY_FRAMES. Inbound messages keep flowing. One-way. */
-  setReadOnly(): void {
-    this.#readOnly = true;
+  /** Blocks host writes and frames outside READ_ONLY_FRAMES until control is restored. */
+  setReadOnly(readOnly = true): void {
+    this.#readOnly = readOnly;
   }
 
   /**

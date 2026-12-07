@@ -1,4 +1,4 @@
-import { ChevronsDownUp, FilePenLine, Folder, Gauge, GitBranch, MessageSquare, RefreshCw } from "lucide-react";
+import { ChevronsDownUp, FilePenLine, Folder, Gauge, GitBranch, MessageSquare, RefreshCw, X } from "lucide-react";
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useT } from "../../i18n";
 import { BtwPanel } from "../BtwPanel";
@@ -32,7 +32,7 @@ const storedWidth = (): number => {
  */
 const NO_GIT: GitState = { loading: false, isRepo: false, ahead: 0, behind: 0, files: [] };
 
-export function RightPanel({ active = true }: { active?: boolean }) {
+export function RightPanel({ active = true, onClose }: { active?: boolean; onClose?: () => void }) {
   const t = useT();
   const turns = useClientState((s) => s.turns);
   const loading = useClientState((s) => s.loading);
@@ -77,8 +77,14 @@ export function RightPanel({ active = true }: { active?: boolean }) {
     setWidth,
     manual,
     onRefresh: () => setManual((n) => n + 1),
+    onClose,
   };
-  return FEATURES.rightPanel ? <DesktopRightPanel {...shared} /> : <RightPanelShell {...shared} git={NO_GIT} taskCount={0} reload={0} />;
+  return (
+    <>
+      {onClose && <div className="right-scrim" onClick={onClose} />}
+      {FEATURES.rightPanel ? <DesktopRightPanel {...shared} /> : <RightPanelShell {...shared} git={NO_GIT} taskCount={0} reload={0} />}
+    </>
+  );
 }
 
 interface RightPanelViewProps {
@@ -95,6 +101,7 @@ interface RightPanelViewProps {
   width: number;
   setWidth: React.Dispatch<React.SetStateAction<number>>;
   onRefresh: () => void;
+  onClose?: () => void;
 }
 
 function DesktopRightPanel(props: RightPanelViewProps & { manual: number }) {
@@ -121,6 +128,7 @@ function RightPanelShell({
   width,
   setWidth,
   onRefresh,
+  onClose,
   git,
   taskCount,
   reload,
@@ -189,6 +197,11 @@ function RightPanelShell({
         {(activeTab === "git" || activeTab === "files") && (
           <button type="button" className="icon small" title={t("right.refresh")} aria-label={t("right.refresh")} onClick={onRefresh}>
             <RefreshCw className={cx("i", git.loading && "spin")} />
+          </button>
+        )}
+        {onClose && (
+          <button type="button" className="icon small right-close" title={t("dock.close")} aria-label={t("dock.close")} onClick={onClose}>
+            <X className="i" aria-hidden="true" />
           </button>
         )}
       </div>

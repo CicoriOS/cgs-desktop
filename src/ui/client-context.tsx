@@ -6,6 +6,7 @@ interface Scope {
   client: Client;
   actions: Actions;
   readOnly: boolean;
+  reconnecting: boolean;
 }
 
 const Ctx = createContext<Scope | undefined>(undefined);
@@ -28,9 +29,9 @@ function readOnlyActions(actions: Actions): Actions {
 }
 
 /** `readOnly`: the view shows the session but no action can change it (taken over elsewhere). */
-export function ClientProvider({ client, readOnly = false, children }: { client: Client; readOnly?: boolean; children: ReactNode }) {
-  const actions = useMemo(() => (readOnly ? readOnlyActions(client.actions) : client.actions), [client, readOnly]);
-  const scope = useMemo<Scope>(() => ({ client, actions, readOnly }), [client, actions, readOnly]);
+export function ClientProvider({ client, readOnly = false, reconnecting = false, children }: { client: Client; readOnly?: boolean; reconnecting?: boolean; children: ReactNode }) {
+  const actions = useMemo(() => (readOnly || reconnecting ? readOnlyActions(client.actions) : client.actions), [client, readOnly, reconnecting]);
+  const scope = useMemo<Scope>(() => ({ client, actions, readOnly, reconnecting }), [client, actions, readOnly, reconnecting]);
   return <Ctx.Provider value={scope}>{children}</Ctx.Provider>;
 }
 
@@ -53,3 +54,5 @@ export function useClientState<T>(select: (s: ClientState) => T): T {
 export const useActions = (): Actions => useScope().actions;
 
 export const useReadOnly = (): boolean => useScope().readOnly;
+
+export const useReconnecting = (): boolean => useScope().reconnecting;

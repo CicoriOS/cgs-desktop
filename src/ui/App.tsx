@@ -5,6 +5,7 @@ import { useClientState, useReadOnly } from "./client-context";
 import { desktop } from "./desktop";
 import { FEATURES } from "./features";
 import { cx } from "./format";
+import { ImageLightbox } from "./ImageLightbox";
 import { RpcDrawer } from "./RpcDrawer";
 import { Sidebar } from "./Sidebar";
 import { Toast } from "./Toast";
@@ -73,7 +74,7 @@ export function App({ profileUrl, settingsApi }: { profileUrl?: string; settings
             firstRun={noWorkspace}
           />
           <div id="body">
-            <ConversationView ui={ui} />
+            <ConversationView ui={ui} onClose={() => setUi((v) => ({ ...v, right: false }))} />
           </div>
         </div>
         {workspaceDialog && !noWorkspace && <WorkspaceDialog onClose={() => setWorkspaceDialog(false)} />}
@@ -86,6 +87,7 @@ export function App({ profileUrl, settingsApi }: { profileUrl?: string; settings
         </Suspense>
       )}
       <Toast />
+      {desktop === undefined && <ImageLightbox />}
       {desktop && DesktopEffects && (
         <Suspense fallback={null}>
           <DesktopEffects />

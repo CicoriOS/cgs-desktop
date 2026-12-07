@@ -10,6 +10,7 @@
 .right-tab.active { background: var(--active); color: var(--text); }
 .right-tab .i { width: 15px; height: 15px; }
 .right-count { padding: 0 6px; border-radius: 9px; background: var(--hover); color: var(--muted); font-size: 11px; line-height: 17px; }
+.right-close { flex: none; }
 .spin { animation: right-spin 1s linear infinite; }
 @keyframes right-spin { to { transform: rotate(360deg); } }
 
@@ -121,6 +122,13 @@
 .branch-time { flex: none; width: 46px; color: var(--faint); font-size: 11.5px; text-align: right; }
 
 /* Narrow windows: the side bar is a drawer under the top bar. Here, after the base rule, so source order cannot undo it (the top bar's own offset replaces the empty-state margin). */
+.right-scrim { display: none; }
 @media (max-width: 760px) {
-  .right-panel { position: absolute; z-index: 35; top: var(--topbar-h); right: 0; bottom: 0; width: min(340px, 90vw) !important; margin-top: 0 !important; box-shadow: 0 8px 30px rgba(0, 0, 0, .18); }
+  .right-scrim { display: block; position: absolute; z-index: 34; inset: var(--topbar-h) 0 0 0; background: rgba(0, 0, 0, .12); }
+  .right-panel { position: absolute; z-index: 35; top: var(--topbar-h); right: 0; bottom: 0; width: min(340px, 90vw) !important; max-width: none; margin-top: 0 !important; box-shadow: 0 8px 30px rgba(0, 0, 0, .18); }
+  .right-resize { display: none; }
+  .right-tabs { overflow-x: auto; }
+  .right-tab { flex: none; padding: 0 5px; }
+  .right-tabs .right-close { position: sticky; right: 0; background: var(--bg); }
+  .right-tabs .right-close:hover { background: var(--hover); }
 }

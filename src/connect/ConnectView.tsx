@@ -4,16 +4,13 @@ import type { Client } from "../core/types";
 import { useT } from "../i18n";
 import { App } from "../ui/App";
 import { ClientProvider } from "../ui/client-context";
-import { RelayConnection } from "./connection";
+import { RelayConnection, type RelayState } from "./connection";
 import { StateScreen } from "./screens";
 
 /** The connect page for one `(userId, deviceId)`. The controller owns the link; this view only renders its state and forwards user intent. */
 export function ConnectView({ userId, deviceId }: { userId: string; deviceId: string }) {
-  const t = useT();
   const relay = useMemo(() => new RelayConnection(userId, deviceId), [userId, deviceId]);
   const state = useSyncExternalStore(relay.subscribe, relay.getSnapshot);
-  const [client, setClient] = useState<Client>();
-  const live = state.phase === "ready" || state.phase === "readonly";
 
   useEffect(() => {
     relay.start();
@@ -35,38 +32,58 @@ export function ConnectView({ userId, deviceId }: { userId: string; deviceId: st
     };
   }, [relay]);
 
-  // The client lives while the link is up: created on ready, kept across ready -> readonly, dropped on any other phase
-  // so that the next ready builds a fresh one.
+  return state.everLive ? <LiveSession relay={relay} state={state} /> : <StateScreen state={state} relay={relay} />;
+}
+
+/** A lost socket does not end the session: keep the client and the app's local UI state until the controller gates access. */
+function LiveSession({ relay, state }: { relay: RelayConnection; state: RelayState }) {
+  const [client, setClient] = useState<Client>();
+
   useEffect(() => {
-    if (!live) return;
     const c = createClient(relay.transport, relay.host, { cache: relay.history });
     setClient(c);
-    return () => {
-      c.close();
-      setClient(undefined);
-    };
-  }, [live, relay]);
+    return () => c.close();
+  }, [relay]);
 
-  if (live && client) {
-    const readOnly = state.phase === "readonly";
-    return (
-      <ClientProvider client={client} readOnly={readOnly}>
-        <div className="connect-shell">
-          {readOnly && (
-            <div className="connect-banner" role="status">
-              <span>{state.by ? t("connect.readonly.bannerBy", { by: state.by }) : t("connect.readonly.banner")}</span>
-              <button type="button" onClick={() => relay.takeover()}>
-                {t("connect.readonly.takeover")}
-              </button>
-            </div>
-          )}
-          <div className="connect-app">
-            <App profileUrl="/profile" />
+  return client ? <ConnectedSession relay={relay} state={state} client={client} /> : null;
+}
+
+function ConnectedSession({ relay, state, client }: { relay: RelayConnection; state: RelayState; client: Client }) {
+  const t = useT();
+  // Relay authentication can finish before the child RPC stream has reattached and hydrated.
+  const waitingForConversation = useSyncExternalStore(client.subscribe, () => {
+    const { childId, connection } = client.getState();
+    return childId !== undefined && connection !== "ready";
+  });
+  const readOnly = state.phase === "readonly";
+  const reconnecting = state.reconnecting || (state.phase === "ready" && waitingForConversation);
+  // Errors that do not gate access still stop writes and need a manual retry.
+  const failed = state.phase === "error";
+  return (
+    <ClientProvider client={client} readOnly={readOnly} reconnecting={reconnecting || failed}>
+      <div className="connect-shell">
+        {reconnecting && <div className="connect-banner" role="status">{t("connect.reconnecting.banner")}</div>}
+        {failed && (
+          <div className="connect-banner" role="status">
+            <span>{state.problem ?? t("connect.error.title")}</span>
+            <button type="button" onClick={() => relay.retry()}>{t("connect.retry")}</button>
           </div>
+        )}
+        {readOnly && (
+          <div className="connect-banner" role="status">
+            <span>{state.by ? t("connect.readonly.bannerBy", { by: state.by }) : t("connect.readonly.banner")}</span>
+            <button type="button" onClick={() => relay.takeover()}>{t("connect.readonly.takeover")}</button>
+          </div>
+        )}
+        {state.transport && (
+          <div className="connect-transport" role="status" data-transport={state.transport}>
+            <span>{t(state.transport === "p2p" ? "connect.transport.p2p" : "connect.transport.relay")}</span>
+          </div>
+        )}
+        <div className="connect-app">
+          <App profileUrl="/profile" />
         </div>
-      </ClientProvider>
-    );
-  }
-
-  return <StateScreen state={state} relay={relay} />;
+      </div>
+    </ClientProvider>
+  );
 }

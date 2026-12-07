@@ -1,8 +1,15 @@
 import { IDBFactory } from "fake-indexeddb";
-import { addBrowser, createDeviceCredentials, createPasswordVerifier, DeviceSession, fromBase64, toBase64, type DeviceCredentials, type WireMessage } from "@cgs/wire";
+import { addBrowser, createDeviceCredentials, createPasswordVerifier, DeviceSession, fromBase64, revokeBrowser, toBase64, type DeviceCredentials, type WireMessage } from "@cgs/wire";
+import { parseHTML } from "linkedom";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
+import { ConnectView } from "../src/connect/ConnectView";
 import { RelayConnection, type Phase, type RelayDeps } from "../src/connect/connection";
-import { t } from "../src/i18n";
+import { MissingPage } from "../src/connect/screens";
+import { setLocale, t } from "../src/i18n";
+import { setTheme } from "../src/ui/theme";
+import { childA, tick } from "./core/fake";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -76,16 +83,23 @@ interface World {
 }
 
 const open: RelayConnection[] = [];
-afterEach(() => open.splice(0).forEach((c) => c.close()));
+const roots: Root[] = [];
+afterEach(async () => {
+  for (const root of roots.splice(0)) await act(async () => root.unmount());
+  for (const c of open.splice(0)) c.close();
+  vi.unstubAllGlobals();
+  setLocale("system");
+  setTheme("system");
+});
 
 async function world(): Promise<World> {
   return { idb: new IDBFactory(), credentials: createDeviceCredentials(await createPasswordVerifier(PASSWORD)), sockets: [], devices: [], refreshStatus: 200, ticketStatus: 200, onFrame: () => {}, greeting: { k: "hello", proto: 1 }, clock: 1_000_000, outdated: false, silent: 0 };
 }
 
-function connect(w: World, device = "7", userId = "42"): RelayConnection {
+function relayDeps(w: World, device: string, userId: string): RelayDeps {
   let seq = 0;
   let authed = !(w.needsRefresh ?? w.refreshStatus !== 200);
-  const deps: RelayDeps = {
+  return {
     fetch: (async (input: string | URL | Request) => {
       const url = String(input);
       const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
@@ -128,7 +142,10 @@ function connect(w: World, device = "7", userId = "42"): RelayConnection {
     clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
     now: () => w.clock,
   };
-  const c = new RelayConnection(userId, device, deps);
+}
+
+function connect(w: World, device = "7", userId = "42"): RelayConnection {
+  const c = new RelayConnection(userId, device, relayDeps(w, device, userId));
   open.push(c);
   return c;
 }
@@ -150,6 +167,136 @@ async function pair(c: RelayConnection): Promise<void> {
   c.password(PASSWORD);
   await until(c, "ready");
 }
+
+function viewDom() {
+  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  Object.defineProperty(document, "visibilityState", { value: "visible" });
+  vi.stubGlobal("window", window);
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const doc = document as unknown as Document;
+  const root = createRoot(doc.getElementById("root")!);
+  roots.push(root);
+  return { window, doc, root };
+}
+
+async function waitForView(check: () => void) {
+  await vi.waitFor(async () => {
+    await act(tick);
+    check();
+  }, { interval: 1, timeout: 2000 });
+}
+
+async function startLiveView() {
+  const w = await world();
+  const paired = connect(w);
+  await pair(paired);
+  paired.close();
+  w.onFrame = (m, d) => {
+    if (m.k === "req") {
+      const body = m.path === "/api/info" ? { cwd: childA.cwd }
+        : m.path === "/api/children" ? { children: [childA] }
+        : m.path === "/api/sessions" ? { workspaces: [{ cwd: childA.cwd, sessions: [] }] } : null;
+      void d.say({ k: "res", id: m.id, status: body ? 200 : 404, body });
+    } else if (m.k === "open") {
+      void d.say({ k: "ready", cid: m.cid });
+    } else if (m.k === "frame") {
+      const { id, type } = JSON.parse(m.text) as { id: string; type: string };
+      const data = type === "get_history_page" ? { entries: [] } : {};
+      void d.say({ k: "frame", cid: m.cid, text: JSON.stringify({ id, type: "response", command: type, success: true, data }) });
+    }
+  };
+  const deps = relayDeps(w, "7", "42");
+  const dom = viewDom();
+  vi.stubGlobal("location", deps.origin);
+  vi.stubGlobal("indexedDB", deps.idb);
+  vi.stubGlobal("fetch", deps.fetch);
+  vi.stubGlobal("WebSocket", Object.assign(function (url: string) { return deps.createSocket(url); }, { OPEN: FakeSocket.OPEN }));
+  await act(async () => dom.root.render(createElement(ConnectView, { userId: "42", deviceId: "7" })));
+  await waitForView(() => {
+    expect(dom.doc.querySelector("#composer textarea")).not.toBeNull();
+    expect(w.devices.at(-1)!.seen.some((m) => m.k === "frame" && JSON.parse(m.text).type === "get_history_page")).toBe(true);
+  });
+  return { ...dom, w };
+}
+
+test("a reconnect keeps the live app, draft and paste card mounted, but pauses sending", async () => {
+  const { doc, window, w } = await startLiveView();
+  const app = doc.getElementById("app");
+  const composer = doc.getElementById("composer")!;
+  const area = composer.querySelector("textarea")!;
+  const send = doc.getElementById("send")!;
+  const draft = "Unsaved test draft";
+  await act(async () => {
+    await w.devices.at(-1)!.say({
+      k: "frame",
+      cid: childA.id,
+      text: JSON.stringify({ type: "extension_ui_request", method: "set_editor_text", text: draft }),
+    });
+    await tick();
+  });
+  await waitForView(() => expect(area.value).toBe(draft));
+  const paste = Object.assign(new window.Event("paste", { bubbles: true, cancelable: true }), {
+    clipboardData: { files: [], getData: () => "long clipboard content\n".repeat(12) },
+  });
+  await act(async () => { area.dispatchEvent(paste); });
+  const card = doc.querySelector(".att-paste-preview");
+  expect(card).not.toBeNull();
+  expect(send.hasAttribute("disabled")).toBe(false);
+
+  await act(async () => w.sockets.at(-1)!.drop(4410));
+  expect(doc.querySelector(".connect-banner")?.textContent).toBe(t("connect.reconnecting.banner"));
+  expect(doc.getElementById("app")).toBe(app);
+  expect(doc.querySelector("#composer textarea")).toBe(area);
+  expect(doc.querySelector(".att-paste-preview")).toBe(card);
+  expect(send.hasAttribute("disabled")).toBe(true);
+  await act(async () => { composer.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); });
+  expect(area.value).toBe(draft);
+
+  await act(async () => { window.dispatchEvent(new window.Event("online")); });
+  await waitForView(() => expect(doc.querySelector(".connect-banner")).toBeNull());
+  expect(doc.getElementById("composer")).toBe(composer);
+  expect(area.value).toBe(draft);
+  expect(doc.querySelector(".att-paste-preview")).toBe(card);
+  expect(send.hasAttribute("disabled")).toBe(false);
+
+  await act(async () => w.sockets.at(-1)!.drop(4401));
+  expect(doc.getElementById("app")).toBeNull();
+  expect(doc.querySelector(".connect-card h1")?.textContent).toBe(t("connect.login.title"));
+});
+
+test("a revoked saved browser returns a previously live app to the gate", async () => {
+  const { doc, window, w } = await startLiveView();
+  w.credentials = revokeBrowser(w.credentials, w.credentials.browsers[0]!.id);
+  await act(async () => {
+    w.sockets.at(-1)!.drop(1006);
+    window.dispatchEvent(new window.Event("online"));
+  });
+  await waitForView(() => expect(doc.querySelector(".connect-card h1")?.textContent).toBe(t("connect.revoked.title")));
+  expect(doc.getElementById("app")).toBeNull();
+});
+
+test("the gate switches language and light/dark theme without leaving the page", async () => {
+  const { doc, root } = viewDom();
+  setLocale("en");
+  setTheme("light");
+  await act(async () => root.render(createElement(MissingPage)));
+  const card = doc.querySelector(".connect-card");
+  const lang = doc.querySelector<HTMLButtonElement>(".connect-controls .lang")!;
+  const theme = doc.querySelector<HTMLButtonElement>(".connect-theme")!;
+  expect(lang.textContent).toBe("中");
+  expect(card?.querySelector("h1")?.textContent).toBe(t("connect.missing.title"));
+  await act(async () => lang.click());
+  expect(doc.documentElement.lang).toBe("zh-CN");
+  expect(lang.textContent).toBe("EN");
+  expect(card?.querySelector("h1")?.textContent).toBe(t("connect.missing.title"));
+  expect(theme.getAttribute("aria-label")).toBe(t("connect.theme.toggle"));
+  await act(async () => theme.click());
+  expect(doc.documentElement.dataset.theme).toBe("dark");
+  await act(async () => theme.click());
+  expect(doc.documentElement.dataset.theme).toBe("light");
+  expect(doc.querySelector(".connect-card")).toBe(card);
+});
 
 test("first connection: fingerprint to confirm, then the password, then the host API works end to end", async () => {
   const w = await world();

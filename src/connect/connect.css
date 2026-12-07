@@ -9,21 +9,33 @@
 }
 
 .connect-page {
-  min-height: 100vh;
-  min-height: 100dvh;
+  height: 100%;
+  height: var(--vvh, 100dvh);
   display: flex;
-  align-items: center;
-  justify-content: center;
   padding: max(24px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
-  box-sizing: border-box;
+  overflow-y: auto;
+  background: var(--bg);
 }
 
 .connect-card {
   width: 100%;
-  max-width: 440px;
+  max-width: 480px;
+  margin: auto;
+  padding: clamp(18px, 5vw, 28px);
   display: flex;
   flex-direction: column;
   gap: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow, 0 18px 48px rgb(0 0 0 / 12%));
+}
+
+.connect-card-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .connect-brand {
@@ -34,34 +46,89 @@
   color: var(--text);
 }
 
+.connect-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+
+.connect-controls button {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  color: var(--muted);
+}
+
+.connect-controls button:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.connect-theme {
+  font-size: 18px;
+}
+
 .connect-card h1 {
   margin: 4px 0 0;
-  font-size: 18px;
-  font-weight: 600;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.3;
 }
 
 .connect-card .muted {
   color: var(--muted);
   margin: 0;
-  line-height: 1.5;
-}
-
-.connect-card .small {
-  font-size: 12.5px;
+  font-size: 14px;
+  line-height: 1.6;
 }
 
 .connect-card .warn {
-  color: var(--text);
-  border-left: 3px solid #c77700;
-  padding: 6px 10px;
   margin: 0;
-  background: rgba(199, 119, 0, 0.08);
+  padding: 8px 12px;
+  border-inline-start: 3px solid var(--warning);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface));
 }
 
 .connect-actions {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.connect-actions button,
+.connect-banner button {
+  min-height: 34px;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  font-weight: 600;
+}
+
+.connect-banner button:hover {
+  background: var(--hover);
+}
+
+.connect-actions .primary {
+  background: var(--btn);
+  color: var(--on-btn);
+  border-color: transparent;
+}
+
+.connect-actions .primary:hover:not(:disabled) {
+  background: var(--btn-hover);
+}
+
+.connect-actions button:disabled {
+  opacity: .5;
+}
+
+.connect-card :is(button, input):focus-visible,
+.connect-banner button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .connect-form {
@@ -79,10 +146,9 @@
 
 .connect-form input {
   width: 100%;
-  box-sizing: border-box;
-  padding: 8px 10px;
+  padding: 9px 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 9px;
   font: inherit;
   color: var(--text);
   background: var(--bg);
@@ -104,7 +170,10 @@
   gap: 2px;
   padding: 8px 4px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 10px;
+  background: var(--surface2);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .fp-emoji {
@@ -138,12 +207,13 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
   padding: 6px 14px;
   font-size: 13px;
   color: var(--text);
   border-bottom: 1px solid var(--line);
-  background: rgba(199, 119, 0, 0.1);
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface));
 }
 
 .connect-app {
@@ -151,6 +221,21 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+.connect-transport {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.connect-transport span {
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
 }
 
 .connect-app > #app {

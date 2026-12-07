@@ -64,7 +64,7 @@ input, textarea, select { font: inherit; color: inherit; }
 .ws-head .pin .i { width: 13px; height: 13px; }
 .ws-head .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws.current > .ws-head { color: var(--text); font-weight: 600; }
-.ws.aimed > .ws-head { color: var(--text); }
+.ws.aimed > .ws-head { color: var(--text); background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 2px 0 var(--accent); }
 .sess { display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; padding: 0 10px 0 30px; border-radius: 9px; text-align: left; }
 .sess:hover { background: var(--hover); }
 .sess.active { background: var(--active); }

@@ -1,12 +1,11 @@
-// The page side of the desktop image preview (ADR 0071): a tiny bridge and one shared trigger. Nothing here loads the preview
-// page or its UI; the main process owns that window, the PWA bundle never sees this code path light up.
+// One shared trigger for the native preview window (ADR 0071) and the browser's DOM lightbox (ADR 0091).
 import { ZoomIn } from "lucide-react";
 import type { ReactNode } from "react";
 import type { ImagePreviewItem } from "../desktop/protocol";
 import { useT } from "../i18n";
 import type { ImageRef } from "../core/types";
 import { desktop } from "./desktop";
-import { FEATURES } from "./features";
+import { openDomImageLightbox } from "./ImageLightbox";
 
 /** The sources the native window accepts: inline raster/SVG data URLs and blobs (ADR 0071 §2). */
 const SAFE_SRC = /^data:image\/(png|jpe?g|gif|webp|svg\+xml)(?:;[^,]*)?,/i;
@@ -33,17 +32,19 @@ export function previewItemsFromRefs(images: readonly ImageRef[], title?: (index
 }
 
 /**
- * Opens (or reuses) the preview window. Only safe items travel, and the clicked item keeps its place after filtering; a browser
- * or the PWA simply does nothing, which is the whole point of `FEATURES.imagePreview`.
+ * Only safe items reach either viewer. Filtering must not change which image was clicked.
  */
 export function openImagePreview(items: readonly ImagePreviewItem[], index: number): void {
-  if (!FEATURES.imagePreview) return;
   const wanted = items[index];
   if (!wanted || !previewableSrc(wanted.src)) return;
-  const safe = items.filter((item) => previewableSrc(item.src));
-  const at = safe.indexOf(wanted);
-  if (at < 0) return;
-  void desktop?.imagePreview?.open({ items: safe, index: at }).catch(() => {});
+  const safe: ImagePreviewItem[] = [];
+  let at = 0;
+  for (const [i, item] of items.entries()) {
+    if (i === index) at = safe.length;
+    if (previewableSrc(item.src)) safe.push(item);
+  }
+  if (desktop === undefined) openDomImageLightbox(safe, at);
+  else void desktop.imagePreview?.open({ items: safe, index: at }).catch(() => {});
 }
 
 /**
@@ -65,7 +66,7 @@ export function ImageZoom({
 }) {
   const t = useT();
   const item = items[index];
-  if (!FEATURES.imagePreview || !item || !previewableSrc(item.src)) return <>{children}</>;
+  if (!item || !previewableSrc(item.src)) return <>{children}</>;
   const label = title ?? t("preview.open");
   const open = () => openImagePreview(items, index);
   return (

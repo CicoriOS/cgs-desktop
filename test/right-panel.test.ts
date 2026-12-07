@@ -1,10 +1,53 @@
-import { expect, test } from "vitest";
+import { parseHTML } from "linkedom";
+import { act, createElement, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, test, vi } from "vitest";
 import { turnsFromMessages } from "../src/core/history";
+import { initialState } from "../src/core/reducer";
+import type { Client } from "../src/core/types";
 import { assistantMessage, call, diffLines, text, toolResultMessage } from "../src/demo/log";
 import { unifiedPatch } from "../src/demo/patch";
 import { demoWorkspace, editDemoFile } from "../src/demo/workspace";
+import { t } from "../src/i18n";
+import { ClientProvider } from "../src/ui/client-context";
+import { RightPanel } from "../src/ui/right/RightPanel";
 import { taskChanges } from "../src/ui/right/task-changes";
 import { parseUnified } from "../src/ui/right/patch";
+
+test("the drawer's scrim and its labelled close button both dismiss the panel", async () => {
+  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  vi.stubGlobal("window", window);
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("localStorage", { getItem: () => null });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const state = initialState();
+  state.loading = true; // a nonempty view while history is being loaded
+  const client = { getState: () => state, subscribe: () => () => {}, actions: { loadBtw: async () => {} } } as unknown as Client;
+  function Harness() {
+    const [open, setOpen] = useState(true);
+    return open ? createElement(RightPanel, { onClose: () => setOpen(false) }) :
+      createElement("button", { id: "reopen", onClick: () => setOpen(true) });
+  }
+  const root = createRoot(document.querySelector("#root") as unknown as HTMLElement);
+  const click = async (selector: string) => {
+    const el = document.querySelector(selector) as unknown as HTMLElement | null;
+    expect(el).not.toBeNull();
+    await act(async () => el!.click());
+  };
+  try {
+    await act(async () => root.render(createElement(ClientProvider, { client, children: createElement(Harness) })));
+    expect(document.querySelector(".right-tabs > :last-child")?.getAttribute("aria-label")).toBe(t("dock.close"));
+    await click(".right-scrim");
+    expect(document.querySelector(".right-panel")).toBeNull();
+    expect(document.querySelector(".right-scrim")).toBeNull();
+    await click("#reopen");
+    await click(".right-close");
+    expect(document.querySelector(".right-panel")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
 
 test("a git patch is numbered by the new file for added and context lines, by the old file for removed ones", () => {
   const patch = unifiedPatch("a.ts", "one\ntwo\nthree\nfour\n", "one\n2\nthree\nfour\nfive\n");

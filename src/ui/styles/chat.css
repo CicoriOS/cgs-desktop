@@ -13,6 +13,9 @@
 /* copy / fork under a reply; shown while the pointer is near the message */
 .actions { height: 28px; display: flex; align-items: center; gap: 2px; opacity: 0; transition: opacity .15s; }
 .msg.asst:hover .actions, .actions:focus-within { opacity: 1; }
+@media (hover: none) {
+  .actions { opacity: 1; }
+}
 .act-btn { width: 28px; height: 24px; display: grid; place-items: center; border-radius: 7px; color: var(--faint); }
 .act-btn:hover { background: var(--hover); color: var(--text); }
 .act-btn .i { width: 15px; height: 15px; }

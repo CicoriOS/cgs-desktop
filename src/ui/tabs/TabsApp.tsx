@@ -13,6 +13,7 @@ import { TrashSessionDialog, type TrashSessionRequest } from "../../desktop/Tras
 import { ClientProvider, useClientState } from "../client-context";
 import { desktop } from "../desktop";
 import { cx, plainTitle } from "../format";
+import { ImageLightbox } from "../ImageLightbox";
 import { tabRing } from "../ring";
 import { Sidebar, type SidebarTabs } from "../Sidebar";
 import { Toast } from "../Toast";
@@ -339,6 +340,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
                         dialogActive={isActive && !overlayOpen}
                         tab={tab}
                         ui={uiOf(tab)}
+                        onClose={() => patchUi(tab.id, { right: false })}
                       />
                     </ClientProvider>
                   </TabDraftContext.Provider>
@@ -446,6 +448,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
         />
       )}
       <Toast />
+      {desktop === undefined && <ImageLightbox />}
       <Suspense fallback={null}>
         <DesktopEffects
           onOpenSession={(sessionPath, cwd) => void runtime.openSession(sessionPath, cwd)}

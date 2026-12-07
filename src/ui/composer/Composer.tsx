@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Client, ImageRef } from "../../core/types";
 import { useT } from "../../i18n";
 import { FRAME_BUDGET_CHARS, imageFiles, MAX_IMAGES, MIN_IMAGE_CHARS, prepareImage } from "../attachments";
-import { useActions, useClient, useClientState, useReadOnly } from "../client-context";
+import { useActions, useClient, useClientState, useReadOnly, useReconnecting } from "../client-context";
 import { desktop } from "../desktop";
 import { WORKSPACE_DROP } from "../drop";
 import { FEATURES } from "../features";
@@ -68,6 +68,7 @@ export function Composer() {
   const client = useClient();
   const actions = useActions();
   const readOnly = useReadOnly();
+  const reconnecting = useReconnecting();
   const ready = useClientState((s) => s.connection === "ready");
   const streaming = useClientState((s) => s.run.streaming);
   const queue = useClientState((s) => s.queue);
@@ -175,7 +176,7 @@ export function Composer() {
   const hasInput = !!draft || images.length > 0 || refs.length > 0 || pastes.length > 0;
   const previews = previewItemsFromRefs(images, (i) => t("preview.image", { n: i + 1 }));
   const mode = streaming ? (hasInput ? "steer" : queue.length ? "deliver" : "stop") : "send";
-  const blocked = readOnly || (!!control && !control.you);
+  const blocked = readOnly || reconnecting || (!!control && !control.you);
   const canInject = streaming && ready && !blocked;
   const firstQueued = queue[0];
 
