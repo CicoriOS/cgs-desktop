@@ -309,8 +309,9 @@ static DWORD run_sandbox(HANDLE parent, PSID sid, PCWSTR bun, PCWSTR plugin, PCW
     if (error) goto done;
 
     operation = "create AppContainer process";
+    /* Detach from the console without affecting redirected stdio. CREATE_NO_WINDOW can fail during LPAC child initialization. */
     if (!CreateProcessW(bun, line, NULL, NULL, TRUE,
-                        EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+                        EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
                         environment, plugin, &startup.StartupInfo, &process)) goto failed_win32;
     error = verify_child(process.hProcess, job, sid, &operation);
     if (error) goto done;

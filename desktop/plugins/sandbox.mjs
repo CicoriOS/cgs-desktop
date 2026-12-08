@@ -234,25 +234,39 @@ function macBackend(bun, runtimeDir) {
         (version 1)
         (deny default)
         (deny file-read* file-write* (subpath "/Users") (subpath (param "HOST_HOME")))
-        (allow file-read-metadata ${parents.join(" ")})
+        (allow file-read-metadata file-test-existence
+          (literal "/etc") (literal "/tmp") (literal "/var")
+          (literal "/System/Volumes") (literal "/System/Volumes/Data")
+          ${parents.join(" ")})
         ; dyld opens the root directory as an openat anchor, not just for metadata.
         (allow file-read-data (literal "/"))
-        (allow file-read* file-map-executable
+        (allow file-read* file-test-existence file-map-executable
           (subpath "/System/Library") (subpath "/usr/lib") (subpath "/Library/Apple/System/Library")
           (subpath "/System/Cryptexes/OS/usr/lib")
           (subpath "/System/Cryptexes/OS/System/Library")
           (subpath "/System/Volumes/Preboot/Cryptexes/OS/usr/lib")
           (subpath "/System/Volumes/Preboot/Cryptexes/OS/System/Library")
           (literal (param "BUN")))
-        (allow file-read*
+        ; Read only the system locale and timezone data, not their parent trees.
+        (allow file-read* file-test-existence
+          (literal "/private/etc/localtime") (subpath "/private/var/db/timezone")
+          (subpath "/usr/share/icu") (subpath "/usr/share/locale") (subpath "/usr/share/zoneinfo.default"))
+        (allow file-read* file-test-existence
           (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom")
           (literal (param "RUNTIME")) ${files.join(" ")}
           (subpath (param "BUNDLE")) (subpath (param "DATA")))
+        ; Bun may open /dev/null read-write to initialize stdio.
+        (allow file-write-data (require-all (literal "/dev/null") (vnode-type CHARACTER-DEVICE)))
         (allow file-write* (subpath (param "DATA")))
+        ; JavaScriptCore's JIT maps anonymous memory, not additional executable files.
+        (allow dynamic-code-generation)
+        (allow process-info-pidinfo (target self))
+        (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
         (allow sysctl-read
           (sysctl-name "kern.osrelease") (sysctl-name "kern.osversion") (sysctl-name "kern.ostype")
           (sysctl-name "kern.osproductversion") (sysctl-name "kern.version") (sysctl-name "kern.boottime")
-          (sysctl-name-regex #"^hw[.]"))
+          (sysctl-name "kern.osvariant_status") (sysctl-name "kern.maxfilesperproc")
+          (sysctl-name "sysctl.proc_cputype") (sysctl-name-prefix "hw."))
         (deny network*)
         (deny process-fork)
         (allow process-exec (literal (param "BUN")))
@@ -320,7 +334,10 @@ async function probeBackend(backend, stateDir) {
     const spec = backend.launch(bundle, dataDir, [path.join(backend.bundle ?? bundle, "probe.mjs"), JSON.stringify(probe)]);
     const result = await runProcess({ ...spec, timeoutMs: 8_000 });
     if (result.code !== 0 || result.stdout.trim() !== PROBE_OK) {
-      throw new Error(result.stderr.trim() || "Isolation probe did not complete");
+      const status = result.timedOut ? "timed out" : result.error ? `could not start: ${result.error}`
+        : result.signal ? `terminated by ${result.signal}` : `exited with status ${result.code} without confirming isolation`;
+      const stderr = result.stderr.trim();
+      throw new Error(`Isolation probe ${status}${stderr ? `\n${stderr}` : ""}`);
     }
     if (fs.readFileSync(output, "utf8") !== "ok") throw new Error("Probe data directory was not writable");
   } finally {
@@ -366,6 +383,8 @@ export function createPluginSandbox(runtimeDir, resolveBun, { stateDir = os.tmpd
         return await pending;
       } catch (error) {
         if (cached?.pending === pending) cached = undefined;
+        // Renderer IPC retains the error code, not its diagnostic cause.
+        if (platform === "darwin") console.error("macOS plugin sandbox probe failed:", error);
         throw error;
       }
     } catch (error) {
