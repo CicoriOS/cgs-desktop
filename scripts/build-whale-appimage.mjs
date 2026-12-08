@@ -12,7 +12,7 @@ if (process.platform !== "linux" || process.arch !== "x64") {
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const source = process.env.CGS_WHALE_DIR ? path.resolve(process.env.CGS_WHALE_DIR) : path.resolve(root, "../cgs-whale-musume");
-const baseUrl = "https://api.cicori.com";
+const baseUrl = "https://ai.cicori.com";
 const bun = await fs.realpath(process.execPath);
 const staging = await fs.mkdtemp(path.join(os.tmpdir(), "cgs-whale-appimage-"));
 const plugin = path.join(staging, "whale-musume");
@@ -46,7 +46,7 @@ try {
     publish: "never",
     config: {
       directories: { output: "dist-desktop/whale" },
-      extraMetadata: { cgsBaseUrl: baseUrl },
+      // Omit extraMetadata.cgsBaseUrl so cgsconnect uses dynamic /cgi/domains discovery & Cloudflare preferred IP.
       linux: {
         artifactName: "CGS-Desktop-Whale-${version}-${arch}.${ext}",
         extraResources: [
