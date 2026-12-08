@@ -104,7 +104,7 @@ test("the desktop sidebar keeps its shared wallet and quotas when switching to a
     providerQuotas: [
       { providerId: "openai-codex", displayName: "Codex", stale: false, fetchedAt: 0, windows: [{ id: "5h", label: "5h", usedPercent: 85, remainingPercent: 15 }] },
     ],
-    onNavigate: vi.fn(), onNewTab: vi.fn(), onOpenSession: vi.fn(), onAddWorkspace: vi.fn(),
+    onNavigate: vi.fn(), onNewTab: vi.fn(), onOpenWorkspace: vi.fn(), onOpenSession: vi.fn(), onAddWorkspace: vi.fn(),
     onIncognito: vi.fn(), onOpenArchive: vi.fn(), onPinWorkspace: vi.fn(), onRemoveWorkspace: vi.fn(),
   };
   const root = createRoot(document.getElementById("root") as unknown as HTMLElement);

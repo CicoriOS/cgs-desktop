@@ -181,16 +181,13 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
   }, [forgetUi, runtime]);
 
   const openArchive = useCallback(() => setArchive(true), []);
-  const addWorkspace = useCallback(() => {
-    // A workspace is added through a normal conversation: never let the incognito tab's client navigate away.
-    if (runtime.active?.incognito) runtime.create({ cwd: runtime.workspaces[0]?.cwd ?? "", mode: runtime.workspaces[0] ? "new" : "auto" });
-    setWorkspaceDialog(true);
-  }, [runtime]);
+  const addWorkspace = useCallback(() => setWorkspaceDialog(true), []);
 
   const addWorkspaceTab = useCallback(async (cwd: string, home?: HomeChoice) => {
     try {
-      await runtime.addWorkspaceTab(cwd, home);
+      const tab = await runtime.addWorkspaceTab(cwd, home);
       setHomeChoice(undefined);
+      return tab?.draft;
     } catch (error) {
       if (error instanceof Error && error.message === "home_choice_required") {
         setHomeChoice(cwd);
@@ -300,6 +297,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
     onNewTab: (cwd) => {
       if (!runtime.newTab(cwd)) setWorkspaceDialog(true);
     },
+    onOpenWorkspace: (cwd) => runtime.openWorkspace(cwd),
     onOpenSession: (sessionPath, cwd) => void runtime.openSession(sessionPath, cwd),
     onAddWorkspace: addWorkspace,
     onIncognito: () => runtime.openIncognito(),

@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useActions } from "./client-context";
 import { desktop } from "./desktop";
 import { dirName } from "./right/paths";
+import type { DraftController } from "./tabs/draft";
 
 export interface DroppedItem {
   path: string;
@@ -36,7 +37,7 @@ const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).inclu
 const isOnSidebar = (e: DragEvent) => e.target instanceof Element && e.target.closest(`[data-drop="${WORKSPACE_DROP}"]`) !== null;
 
 /** Desktop only: files and folders dropped on the window become workspaces and references (the browser has no paths to offer). */
-export function useFileDrop(enabled = true, onAddWorkspace?: (cwd: string) => Promise<void>) {
+export function useFileDrop(enabled = true, onAddWorkspace?: (cwd: string) => Promise<DraftController | undefined>) {
   const actions = useActions();
   useEffect(() => {
     const shell = desktop;
@@ -59,11 +60,19 @@ export function useFileDrop(enabled = true, onAddWorkspace?: (cwd: string) => Pr
       const onSidebar = isOnSidebar(e);
       void shell.inspectDrop(files).then(async (paths) => {
         const plan = planDrop(paths.map((p, i) => ({ ...p, image: files[i]!.type.startsWith("image/") })), onSidebar);
+        let draft: DraftController | undefined;
         for (const dir of plan.workspaces) {
-          if (onAddWorkspace) await onAddWorkspace(dir);
+          if (onAddWorkspace) draft = await onAddWorkspace(dir) ?? draft;
           else await actions.addWorkspace(dir);
         }
-        if (plan.refs.length) actions.restoreDraft("", undefined, plan.refs);
+        if (plan.refs.length) {
+          if (draft) {
+            const refs = draft.state.refs;
+            draft.set("refs", [...refs, ...plan.refs.filter((path) => !refs.includes(path))]);
+          } else {
+            actions.restoreDraft("", undefined, plan.refs);
+          }
+        }
       });
     };
     document.addEventListener("dragover", over);

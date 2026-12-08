@@ -78,6 +78,8 @@ export class TabSession {
   /** A background tab finished something or awaits attention since it was last looked at. */
   unseen = false;
   #wasStreaming = false;
+  #started: boolean;
+  #openedBlank: boolean;
   suspended = false;
 
   constructor(init: TabInit, deps: TabRuntimeDeps) {
@@ -85,6 +87,8 @@ export class TabSession {
     this.incognito = init.incognito === true;
     this.cwd = init.cwd;
     this.sessionPath = init.sessionPath;
+    this.#started = Boolean(init.sessionPath);
+    this.#openedBlank = !init.sessionPath && (init.mode === "new" || init.mode === "restore");
     this.scrollTop = init.scrollTop ?? 0;
     this.autoFollow = init.autoFollow ?? true;
     this.rightOpen = init.right ?? false;
@@ -125,6 +129,21 @@ export class TabSession {
     const state = this.state;
     if (state.activeCwd) this.cwd = state.activeCwd;
     if (state.sessionFile) this.sessionPath = state.sessionFile;
+    if (state.turns.length) this.#started = true;
+  }
+
+  /** The host can report a reserved session path before the first message is sent. */
+  retargetDraft(cwd: string, workspaces: readonly Workspace[]): boolean {
+    const state = this.state;
+    if (this.incognito || this.#started || state.turns.length || this.busy()) return false;
+    const path = this.sessionPath;
+    if (path && !this.#openedBlank && (state.loading || workspaces.some((ws) => ws.sessions.some((session) => session.path === path)))) return false;
+    if (state.activeCwd !== cwd || state.connection === "closed") {
+      this.#openedBlank = true;
+      this.sessionPath = undefined;
+      void this.client.actions.newSession(cwd);
+    }
+    return true;
   }
   busy(): boolean {
     const s = this.state;
@@ -351,11 +370,17 @@ export class AppRuntime {
     return this.create({ cwd: target, mode: "new" });
   }
 
-  /** Register a workspace and open it in its own tab instead of navigating the current conversation. */
-  async addWorkspaceTab(cwd: string, home?: HomeChoice): Promise<void> {
+  /** Workspace selection can retarget a draft, but never a saved, started or incognito conversation. */
+  openWorkspace(cwd: string): TabSession {
+    const tab = this.active;
+    if (tab?.retargetDraft(cwd, this.#workspaces)) return tab;
+    return this.create({ cwd, mode: "new" });
+  }
+
+  async addWorkspaceTab(cwd: string, home?: HomeChoice): Promise<TabSession | undefined> {
     const added = await this.#rawHost.addWorkspace(cwd, home);
     await this.refreshSessions();
-    this.create({ cwd: added.cwd, mode: "new" });
+    if (!this.#disposed) return this.openWorkspace(added.cwd);
   }
 
   /** The sidebar's incognito entry: the host runs it in the system temporary directory and never writes a session file. */

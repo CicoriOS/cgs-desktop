@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import type { Workspace } from "../../src/core/types";
 import type { PluginActivityReporter } from "../../src/desktop/plugin-activity";
-import { fakeHost, fakeTransport } from "../core/fake";
+import { childA, fakeHost, fakeTransport, tick } from "../core/fake";
 import { AppRuntime } from "../../src/ui/tabs/runtime";
 
 test("the tab runtime attaches, selects and releases the activity reporter with the active tab", () => {
@@ -41,21 +41,43 @@ test("the tab runtime attaches, selects and releases the activity reporter with 
   expect(calls.at(-1)).toBe("dispose");
 });
 
-test("adding a workspace opens it in a new tab without navigating the active blank tab", async () => {
-  const addWorkspace = vi.fn(async (cwd: string) => ({ cwd }));
+test.each(["open", "add"] as const)("%s workspace reuses the active new tab and keeps its draft", async (entry) => {
   const runtime = new AppRuntime({
     connect: () => fakeTransport().transport,
-    host: { ...fakeHost, addWorkspace },
+    host: {
+      ...fakeHost,
+      openChild: async (cwd) => ({ ...childA, cwd, sessionPath: `${cwd}/reserved.jsonl` }),
+      addWorkspace: async (cwd) => ({ cwd: `${cwd}-resolved` }),
+    },
   });
   try {
-    runtime.start();
-    const original = runtime.active!;
-    await runtime.addWorkspaceTab("/new-workspace");
-    expect(addWorkspace).toHaveBeenCalledWith("/new-workspace", undefined);
+    const original = runtime.newTab("/original")!;
+    original.draft.set("text", "unsent draft");
+    await tick();
+    expect(original.state.sessionFile).toBe("/original/reserved.jsonl");
+    if (entry === "add") await runtime.addWorkspaceTab("/target");
+    else runtime.openWorkspace("/target");
+    await tick();
+    expect(runtime.tabs).toEqual([original]);
+    expect(runtime.activeId).toBe(original.id);
+    expect(original.state.activeCwd).toBe(entry === "add" ? "/target-resolved" : "/target");
+    expect(original.draft.state.text).toBe("unsent draft");
+  } finally {
+    runtime.dispose();
+  }
+});
+
+test.each(["session", "incognito"] as const)("opening a workspace does not replace a %s tab", (mode) => {
+  const runtime = new AppRuntime({ connect: () => fakeTransport().transport, host: fakeHost });
+  try {
+    const original = mode === "session"
+      ? runtime.create({ cwd: "/original", sessionPath: "/previous.jsonl", mode })
+      : runtime.openIncognito();
+    runtime.openWorkspace("/target");
     expect(runtime.tabs).toHaveLength(2);
-    expect(runtime.active).not.toBe(original);
-    expect(runtime.active?.cwd).toBe("/new-workspace");
-    expect(original.state.activeCwd).not.toBe("/new-workspace");
+    expect(runtime.tabs[0]).toBe(original);
+    expect(runtime.active?.state.activeCwd).toBe("/target");
+    if (mode === "session") expect(original.state.sessionFile).toBe("/previous.jsonl");
   } finally {
     runtime.dispose();
   }

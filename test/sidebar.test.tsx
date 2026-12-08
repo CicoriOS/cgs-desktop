@@ -102,7 +102,7 @@ const childrenStatus = (cwd: string, status?: Partial<ChildStatus>): ChildStatus
 function sidebarTabs(workspaces: readonly Workspace[]): SidebarTabs {
   return {
     workspaces, children: [], liveSessions: new Map(), activeCwd: "/a", sessionFile: "/a/s.jsonl", title: "/a",
-    onNavigate: vi.fn(), onNewTab: vi.fn(), onOpenSession: vi.fn(), onAddWorkspace: vi.fn(),
+    onNavigate: vi.fn(), onNewTab: vi.fn(), onOpenWorkspace: vi.fn(), onOpenSession: vi.fn(), onAddWorkspace: vi.fn(),
     onIncognito: vi.fn(), onOpenArchive: vi.fn(), onPinWorkspace: vi.fn(), onRemoveWorkspace: vi.fn(),
   };
 }
@@ -125,10 +125,11 @@ test("current and automatically opened folders stay open, and only the arrow tog
 
     await act(async () => arrow("/b").click());
     expect(open("/b")).toBe("false");
-    expect(tabs.onNewTab).not.toHaveBeenCalled();
+    expect(tabs.onOpenWorkspace).not.toHaveBeenCalled();
     await render({ ...tabs, activeCwd: "/b", sessionFile: "/b/s.jsonl", children: [childrenStatus("/b", { unseen: true })] });
     await act(async () => head("/b").click());
-    expect(tabs.onNewTab).toHaveBeenCalledWith("/b");
+    expect(tabs.onOpenWorkspace).toHaveBeenCalledWith("/b");
+    expect(tabs.onNewTab).not.toHaveBeenCalled();
     expect(open("/b")).toBe("false");
     await act(async () => arrow("/b").click());
     expect(open("/b")).toBe("true");

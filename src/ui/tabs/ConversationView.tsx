@@ -17,6 +17,7 @@ import { RightPanel } from "../right/RightPanel";
 import { activateSubagentTab, closeSubagentTab, NO_SUBAGENT_TABS, openSubagentTab, pruneSubagentTabs, SubagentTab, SubTabs, type SubagentTabsState } from "../SubagentWindow";
 import { Transcript } from "../transcript/Transcript";
 import { WorkspacePicker } from "../WorkspaceDialog";
+import type { DraftController } from "./draft";
 import type { TabSession } from "./runtime";
 
 const NEAR_BOTTOM_PX = 48;
@@ -38,7 +39,7 @@ export function ConversationView({ active = true, dialogActive, tab, ui, onClose
   tab?: TabSession;
   ui: ViewUi;
   onClose?: () => void;
-  onAddWorkspace?: (cwd: string) => Promise<void>;
+  onAddWorkspace?: (cwd: string) => Promise<DraftController | undefined>;
 }) {
   const t = useT();
   const empty = useClientState((s) => s.turns.length === 0 && !s.loading); // while a history loads the page is not "new"
@@ -295,7 +296,7 @@ export function ConversationView({ active = true, dialogActive, tab, ui, onClose
           )}
           <Dock active={active} onOpenSubagent={openSubagent} />
           {!readOnly && <DialogHost active={dialogActive ?? active} />}
-          {noWorkspace ? <div className="ws-first"><WorkspacePicker onAddWorkspace={onAddWorkspace ? (cwd) => void onAddWorkspace(cwd) : undefined} /></div> : (!readOnly || reconnecting) && !workspacesPending && <Composer />}
+          {noWorkspace ? <div className="ws-first"><WorkspacePicker onAddWorkspace={onAddWorkspace} /></div> : (!readOnly || reconnecting) && !workspacesPending && <Composer />}
         </div>
         {showWorkspaceHint && (
           <div className="composer-ws" title={displayCwd} aria-label={t("composer.workspaceDir", { dir: displayCwd })}>

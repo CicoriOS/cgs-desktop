@@ -40,6 +40,7 @@ export interface SidebarTabs extends Pick<ClientState, "account" | "providerQuot
   /** Clicks leave the sidebar (mobile drawer closes). */
   onNavigate(): void;
   onNewTab(cwd?: string): void;
+  onOpenWorkspace(cwd: string): void;
   onOpenSession(sessionPath: string, cwd: string): void;
   onAddWorkspace(): void;
   onIncognito(): void;
@@ -209,9 +210,8 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
                 title={w.cwd}
                 onClick={() => {
                   if (tabs) {
-                    // ADR 0066 §3.2: the row body opens a blank conversation in this workspace; only the arrow expands.
                     navigate();
-                    tabs.onNewTab(w.cwd);
+                    tabs.onOpenWorkspace(w.cwd);
                     return;
                   }
                   // A workspace with no conversation has nothing else to click: it starts one, so it never needs to be dropped in again.
