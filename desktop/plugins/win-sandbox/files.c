@@ -100,7 +100,7 @@ static DWORD grant(HANDLE entry, PSID sid, DWORD rights, DWORD inheritance)
         if (!GetAce(dacl, i, &raw)) break;
         const ACCESS_ALLOWED_ACE *ace = raw;
         if (ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
-            (ace->Header.AceFlags & ~INHERITED_ACE) == inheritance && ace->Mask == rights &&
+            (ace->Header.AceFlags & ~(DWORD)INHERITED_ACE) == inheritance && ace->Mask == rights &&
             EqualSid(sid, (PSID)&ace->SidStart)) {
             LocalFree(desc);
             return ERROR_SUCCESS;

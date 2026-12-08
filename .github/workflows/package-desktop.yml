@@ -32,7 +32,7 @@ jobs:
               dist-desktop/*.exe.blockmap
               dist-desktop/latest.yml
           - target: macos-arm64
-            runner: macos-14
+            runner: macos-latest
             script: dist:mac
             files: dist-desktop/*.dmg
     steps:
