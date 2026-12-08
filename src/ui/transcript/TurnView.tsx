@@ -1,6 +1,8 @@
-import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { RingState, ToolCall, Turn } from "../../core/types";
+import { streamReportContext } from "../../desktop/report";
 import { useActions, useClientState, useReadOnly } from "../client-context";
+import { desktop } from "../desktop";
 import { formatDuration } from "../format";
 import { compactModeName, useCompactBusy } from "../CompactButton";
 import { getCompactMode, useCompactMode } from "../compact-mode";
@@ -16,6 +18,8 @@ import { useInSubagent, useRunScope } from "./scope";
 import { AskCard } from "./tools/AskCard";
 import { ToolCard } from "./tools/ToolCard";
 import { useT } from "../../i18n";
+
+const StreamReportButton = import.meta.env.MODE === "connect" ? undefined : lazy(() => import("../../desktop/StreamReportButton").then((m) => ({ default: m.StreamReportButton })));
 
 function CopyButton({ text }: { text: string }) {
   const t = useT();
@@ -130,6 +134,7 @@ export const TurnView = memo(function TurnView({ turn, index, isLast, tools }: {
   const interrupted = turn.state === "interrupted" || turn.state === "failed";
   const lastMessage = turn.assistant.at(-1);
   const errorText = lastMessage?.stopReason === "error" && lastMessage.errorMessage ? lastMessage.errorMessage : turn.errorText;
+  const reportContext = !readOnly && interrupted && desktop?.report && StreamReportButton ? streamReportContext(errorText) : undefined;
   const showAssistant = live || turn.assistant.length > 0 || !!errorText;
   const canFork = !streaming && turn.state === "done" && turn.assistant.length > 0;
   const userImages = (turn.user.images ?? []).map((image, i) => ({
@@ -276,7 +281,12 @@ export const TurnView = memo(function TurnView({ turn, index, isLast, tools }: {
                 </div>
               );
             })}
-            {errorText && <div className="errline">{errorText}</div>}
+            {errorText && <div className={reportContext ? "errline errline-report" : "errline"}>
+              <span>{errorText}</span>
+              {reportContext && desktop?.report && StreamReportButton && <Suspense fallback={null}>
+                <StreamReportButton report={desktop.report} context={reportContext} />
+              </Suspense>}
+            </div>}
           </div>
         </div>
       )}

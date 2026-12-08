@@ -168,7 +168,7 @@ export function prepareLocalHost() {
  * Status is delivered by polling `STATUS` on subscribe (which survives a reload) and by broadcasts on change; the
  * revision counter keeps an older poll answer from overwriting a newer broadcast.
  */
-export function startLocalHost({ env = process.env, cgs, guardModule, confirmTakeover, onStatus, onEvent } = {}) {
+export function startLocalHost({ env = process.env, cgs, guardModule, confirmTakeover, onStatus, onEvent, onCrash } = {}) {
   ensureHostIpc();
   let sidecar;
 
@@ -225,6 +225,7 @@ export function startLocalHost({ env = process.env, cgs, guardModule, confirmTak
             confirmTakeover,
           },
     );
+    if (onCrash) sidecar.on("crash", onCrash);
     sidecar.on("status", (status, detail) => {
       if (status === "down" || status === "upgrade") settleMainRequests(new Error("link_down"));
       onStatus?.(status);

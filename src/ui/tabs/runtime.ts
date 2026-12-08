@@ -6,6 +6,7 @@ import type { ChildStatus, ChildTiming, ClientState, DeviceAccountSnapshot, Dial
 import { createAutoArchiver } from "../../desktop/auto-archive";
 import type { DesktopTabs, TabWindowPayload } from "../../desktop/protocol";
 import type { PluginActivityReporter, SessionControlCommand } from "../../desktop/plugin-activity";
+import { desktop } from "../desktop";
 import { DraftController, type TabDraft } from "./draft";
 
 /** A background tab that stays idle this long gives its omp child back (`suspend`). */
@@ -96,6 +97,7 @@ export class TabSession {
     const options: ClientOptions = {
       draftFirst: true,
       rawLog: false,
+      reportStreamErrors: !this.incognito && !!desktop?.report,
       ...(this.incognito ? { incognito: true } : {}),
       ...(deps.autoCompact ? { autoCompact: deps.autoCompact } : {}),
       ...(deps.safeguardLanguage ? { safeguardLanguage: deps.safeguardLanguage } : {}),

@@ -7,6 +7,7 @@ import { buildStats, type SessionTotals, type StatsView, type SubagentSnapshot, 
 import { mergeSubagents, reconcileRoster, subagentsFromSnapshot } from "./subagents";
 import { parsePhases } from "./todos";
 import type { Actions, BtwRecord, ChildStatus, ClientState, DeviceAccountSnapshot, DialogAnswer, HistoryWindow, HomeChoice, HostApi, ImageRef, ModelPicker, ModelRef, RawLog, RingState, RpcTransport, SessionClient, SubagentTranscript, ThinkingLevel, ToolCall, Turn } from "./types";
+import { streamReportContext } from "../desktop/report";
 import { getLocale, subscribeLocale, t } from "../i18n";
 
 const RAW_CAP = 500;
@@ -36,6 +37,8 @@ export interface ClientOptions {
   cache?: HistoryCache;
   draftFirst?: boolean;
   incognito?: boolean;
+  /** Keep an error card for a Desktop-reportable transport failure even when no model output arrived. */
+  reportStreamErrors?: boolean;
   /** Desktop-only Safeguard prompt language channel (ADR 0084); web/PWA omits this. */
   safeguardLanguage?: {
     get(): string | null;
@@ -405,6 +408,10 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       const started = t.assistant.some((a) => a.items.some((i) => i.kind !== "notice"));
       if (!started) {
         restore = { text: t.user.text, images: t.user.images };
+        const terminal = t.assistant.at(-1)?.errorMessage ?? message;
+        if (opts.reportStreamErrors && status === "error" && streamReportContext(terminal)) {
+          out.push({ ...t, user: { text: "" }, pending: false, state: "failed", errorText: terminal });
+        }
         continue;
       }
       out.push({ ...t, pending: false, state: status === "error" ? "failed" : "interrupted", errorText: message });

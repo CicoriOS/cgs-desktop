@@ -20,6 +20,7 @@
     "dist:linux:whale": "bun scripts/build-whale-appimage.mjs",
     "dist:mac": "bun run build:desktop && electron-builder --mac dmg --arm64 --publish never",
     "dist:win": "node scripts/fetch-win-bundle.mjs && node scripts/build-win-sandbox.mjs && bun run build:desktop && electron-builder --win --x64 --publish never",
+    "build:crash-reporter": "cargo build --manifest-path crash-reporter/Cargo.toml --release",
     "smoke:desktop": "xvfb-run -a electron test/desktop/smoke/main.mjs --no-sandbox",
     "smoke:desktop-plugins": "xvfb-run -a electron test/desktop/plugins-smoke.mjs --no-sandbox",
     "e2e:desktop": "bun run build:desktop && xvfb-run -a electron test/e2e/main.mjs --no-sandbox"
@@ -117,7 +118,13 @@
       ],
       "category": "Development",
       "artifactName": "CGS-Desktop-${version}-${arch}.${ext}",
-      "icon": "assets/icon.png"
+      "icon": "assets/icon.png",
+      "extraResources": [
+        {
+          "from": "crash-reporter/target/release/cgs-crash-reporter",
+          "to": "cgs-crash-reporter"
+        }
+      ]
     },
     "mac": {
       "target": [
@@ -132,7 +139,13 @@
       "artifactName": "CGS-Desktop-${version}-${arch}.${ext}",
       "icon": "assets/icon.icns",
       "identity": null,
-      "notarize": false
+      "notarize": false,
+      "extraResources": [
+        {
+          "from": "crash-reporter/target/release/cgs-crash-reporter",
+          "to": "cgs-crash-reporter"
+        }
+      ]
     },
     "win": {
       "target": [
@@ -165,6 +178,10 @@
         {
           "from": "build/win-sandbox/cgs-plugin-sandbox.exe",
           "to": "tools/cgs-plugin-sandbox.exe"
+        },
+        {
+          "from": "crash-reporter/target/release/cgs-crash-reporter.exe",
+          "to": "cgs-crash-reporter.exe"
         }
       ]
     },

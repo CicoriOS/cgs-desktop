@@ -27,6 +27,7 @@ export function createSidecar(options = {}) {
  * - `status` (status, detail) — `connecting | ready | down | upgrade`, detail is `{ error?, log?, protocol?, cli? }`
  * - `message` (object) — one outbound MuxMessage from the sidecar, already parsed
  * - `event` (name, data) — the sidecar's own pushes (`state`, `account`, …)
+ * - `crash` ({ code, signal }) — an unplanned nonzero or signalled process exit, after stderr has closed
  */
 export class Sidecar extends EventEmitter {
   #command;
@@ -340,6 +341,9 @@ export class Sidecar extends EventEmitter {
     const error = this.#reason?.error ?? (info.spawnError ? "spawn_failed" : "sidecar_exited");
     if (!info.spawnError && info.code !== undefined) this.#record(`sidecar exited (code ${String(info.code)}${info.signal ? `, signal ${info.signal}` : ""})`);
     this.#setStatus("down", { error });
+    if (!this.#reason && !info.spawnError && ((Number.isInteger(info.code) && info.code !== 0) || info.signal)) {
+      this.emit("crash", { code: info.code, signal: info.signal });
+    }
     this.#scheduleRestart();
   }
 

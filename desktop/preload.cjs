@@ -1,6 +1,12 @@
 // The smallest bridge the renderer gets: what the shell is and what its window can do (host features arrive as the client needs them).
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
+async function reportCall(action, payload) {
+  const result = await ipcRenderer.invoke(`cgs:report:${action}`, payload);
+  if (!result.ok) throw new Error(result.error);
+  return result.value;
+}
+
 contextBridge.exposeInMainWorld("cgsDesktop", {
   platform: process.platform,
   systemLocale: process.argv.find((arg) => arg.startsWith("--cgs-system-locale="))?.slice("--cgs-system-locale=".length),
@@ -27,6 +33,12 @@ contextBridge.exposeInMainWorld("cgsDesktop", {
   /** The standalone image preview window (ADR 0071); one child window, reused for every later request. */
   imagePreview: {
     open: (payload) => ipcRenderer.invoke("cgs:image-preview:open", payload),
+  },
+  report: {
+    captureScreenshot: () => reportCall("capture-screenshot"),
+    prepare: (target) => reportCall("prepare", target),
+    submit: (report) => reportCall("submit", report),
+    discard: (id) => reportCall("discard", id),
   },
   ...(process.argv.includes("--cgs-desktop-plugins") && {
     plugins: (() => {

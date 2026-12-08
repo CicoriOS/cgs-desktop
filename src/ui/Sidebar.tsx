@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ChildStatus, ClientState, Workspace } from "../core/types";
+import type { ReportTarget } from "../desktop/report";
 import { AccountFooter } from "./AccountFooter";
 import { desktop } from "./desktop";
 import { WORKSPACE_DROP } from "./drop";
@@ -14,6 +15,7 @@ import { useT } from "../i18n";
 const DesktopAccountFooter = import.meta.env.MODE === "connect" ? undefined : lazy(() => import("../desktop/AccountFooter"));
 // ADR 0069's session menu is desktop-only; the PWA build has no such route at all.
 const DesktopSessionMenu = import.meta.env.MODE === "connect" ? undefined : lazy(() => import("../desktop/ContextMenu").then((m) => ({ default: m.SessionContextMenu })));
+const ReportIssueModal = import.meta.env.MODE === "connect" ? undefined : lazy(() => import("../desktop/ReportIssueModal").then((m) => ({ default: m.ReportIssueModal })));
 
 const REFRESH_AGE_MS = 30_000;
 
@@ -107,7 +109,8 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
   const [expanded, setExpanded] = useState(() => new Map<string, boolean>());
   const [workspaceOrder, setWorkspaceOrder] = useState(() => new Map<string, number>());
   const [menu, setMenu] = useState<{ cwd: string; pinned: boolean; x: number; y: number }>();
-  const [sessionMenu, setSessionMenu] = useState<{ x: number; y: number; sessionPath: string; cwd: string; title: string }>();
+  const [sessionMenu, setSessionMenu] = useState<{ x: number; y: number; sessionId?: string; sessionPath: string; cwd: string; title: string }>();
+  const [reportTarget, setReportTarget] = useState<ReportTarget>();
   /** The workspace the user last clicked: "New chat" starts there. Opening any conversation makes its own workspace the target again. */
   const [picked, setPicked] = useState<string>();
   useEffect(() => setPicked(undefined), [activeCwd]);
@@ -256,9 +259,9 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
                           title={plainTitle(s.title)}
                           aria-current={active ? "true" : undefined}
                           onClick={() => (navigate(), openSession(s.path, w.cwd))}
-                          onContextMenu={tabs && desktop ? (event) => {
+                          onContextMenu={desktop && DesktopSessionMenu && (tabs || desktop.report) ? (event) => {
                             event.preventDefault();
-                            setSessionMenu({ x: event.clientX, y: event.clientY, sessionPath: s.path, cwd: w.cwd, title: s.title });
+                            setSessionMenu({ x: event.clientX, y: event.clientY, sessionPath: s.path, sessionId: s.id || undefined, cwd: w.cwd, title: s.title });
                           } : undefined}
                         >
                           <span className="t">{plainTitle(active && title ? title : s.title)}</span>
@@ -289,7 +292,7 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
           </span>
         </div>
       )}
-      {sessionMenu && tabs && DesktopSessionMenu && (
+      {sessionMenu && DesktopSessionMenu && (
         <Suspense fallback={null}>
           <DesktopSessionMenu
             x={sessionMenu.x}
@@ -298,9 +301,9 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
             onClose={() => setSessionMenu(undefined)}
             onOpenTab={() => {
               setSessionMenu(undefined);
-              tabs.onOpenSession(sessionMenu.sessionPath, sessionMenu.cwd);
+              openSession(sessionMenu.sessionPath, sessionMenu.cwd);
             }}
-            onOpenWindow={tabs.onOpenWindow ? () => {
+            onOpenWindow={tabs?.onOpenWindow ? () => {
               setSessionMenu(undefined);
               tabs.onOpenWindow!(sessionMenu.sessionPath, sessionMenu.cwd);
             } : undefined}
@@ -308,15 +311,24 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
               setSessionMenu(undefined);
               void navigator.clipboard?.writeText(sessionMenu.sessionPath).catch(() => {});
             }}
-            onArchive={tabs.onArchiveSession ? () => {
+            onReportIssue={desktop?.report ? () => {
+              setReportTarget({ sessionPath: sessionMenu.sessionPath, sessionId: sessionMenu.sessionId });
+              setSessionMenu(undefined);
+            } : undefined}
+            onArchive={tabs?.onArchiveSession ? () => {
               setSessionMenu(undefined);
               tabs.onArchiveSession!(sessionMenu.sessionPath, sessionMenu.cwd, sessionMenu.title);
             } : undefined}
-            onTrash={tabs.onTrashSession ? () => {
+            onTrash={tabs?.onTrashSession ? () => {
               setSessionMenu(undefined);
               tabs.onTrashSession!(sessionMenu.sessionPath, sessionMenu.cwd, sessionMenu.title);
             } : undefined}
           />
+        </Suspense>
+      )}
+      {reportTarget && desktop?.report && ReportIssueModal && (
+        <Suspense fallback={null}>
+          <ReportIssueModal report={desktop.report} target={reportTarget} onClose={() => setReportTarget(undefined)} />
         </Suspense>
       )}
       {menu && (

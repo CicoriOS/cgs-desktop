@@ -138,19 +138,21 @@ export interface SessionContextMenuProps {
   onOpenWindow?: () => void;
   onRename?: () => void;
   onCopyPath?: () => void;
+  onReportIssue?: () => void;
   /** Archive (`archived` false) or restore (`archived` true). */
   onArchive?: () => void;
   onTrash?: () => void;
 }
 
 /** Right-click menu of a sidebar session row (ADR 0069 §4). */
-export function SessionContextMenu({ x, y, session, archived = false, onClose, onOpenTab, onOpenWindow, onRename, onCopyPath, onArchive, onTrash }: SessionContextMenuProps) {
+export function SessionContextMenu({ x, y, session, archived = false, onClose, onOpenTab, onOpenWindow, onRename, onCopyPath, onReportIssue, onArchive, onTrash }: SessionContextMenuProps) {
   const t = useT();
   const items: ContextMenuItem[] = [];
   if (onOpenTab) items.push({ key: "open-tab", group: 0, label: t("menu.openTab"), onSelect: onOpenTab });
   if (onOpenWindow) items.push({ key: "open-window", group: 0, label: t("menu.openWindow"), onSelect: onOpenWindow });
   if (onRename) items.push({ key: "rename", group: 0, label: t("menu.rename"), onSelect: onRename });
   if (onCopyPath) items.push({ key: "copy-path", group: 1, label: t("menu.copyPath"), onSelect: onCopyPath });
+  if (onReportIssue) items.push({ key: "report-issue", group: 1, label: t("report.issue"), onSelect: onReportIssue });
   if (onArchive) items.push({ key: "archive", group: 2, label: t(archived ? "menu.unarchive" : "menu.archive"), onSelect: onArchive });
   if (onTrash) items.push({ key: "trash", group: 2, label: t("menu.trash"), danger: true, onSelect: onTrash });
   return <ContextMenu x={x} y={y} items={items} label={session.title || session.sessionPath} onClose={onClose} />;

@@ -53,6 +53,7 @@ async function launchMac(bundle, { packaged = true, resolved = bundle } = {}) {
     getAppPath: () => `${bundle}/Contents/Resources/app.asar`,
     getVersion: () => "1.0.0",
     getPreferredSystemLanguages: () => ["en"],
+    getGPUInfo: async () => ({}),
     requestSingleInstanceLock: vi.fn(() => true),
     whenReady: async () => {},
     quit: vi.fn(),
@@ -61,6 +62,7 @@ async function launchMac(bundle, { packaged = true, resolved = bundle } = {}) {
   const showErrorBox = vi.fn();
   vi.doMock("electron", () => ({
     app, BrowserWindow, ipcMain, dialog: { showErrorBox },
+    crashReporter: { start() {} },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     Menu: { buildFromTemplate() {}, setApplicationMenu() {} },
     ClipboardItem: undefined, clipboard: undefined, nativeImage: undefined, net: undefined,

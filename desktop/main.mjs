@@ -5,12 +5,13 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, screen, session, shell, Tray } from "electron";
+import { app, BrowserWindow, ClipboardItem, clipboard, crashReporter, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, screen, session, shell, Tray } from "electron";
 import packageMetadata from "../package.json" with { type: "json" };
 import { APP_URL, handleAppRequests, registerAppScheme } from "./app-protocol.mjs";
 import { registerArchiveIpc } from "./archive.mjs";
 import { SHELL_SYNC, createCliSync, registerCliSyncIpc, restartConfirmer } from "./cli-sync.mjs";
 import { CORE_CHANNELS, createCoreUpdate, registerCoreUpdateIpc } from "./core-update.mjs";
+import { startDesktopCrashReporter } from "./crash-reporter.mjs";
 import { prepareLocalHost, requestHost, shutdownLocalHost, startLocalHost } from "./host-ipc.mjs";
 import { createImagePreview } from "./image-preview.mjs";
 import { resolveBun, withAppendedPath } from "./platform.mjs";
@@ -18,6 +19,7 @@ import { bundledToolsDir } from "./toolchain/paths.mjs";
 import { startDesktopPlugins } from "./plugins/desktop.mjs";
 import { pluginScheme } from "./plugins/surfaces.mjs";
 import { createTabWindows } from "./tab-windows.mjs";
+import { registerReportIpc } from "./report-ipc.mjs";
 import { startResident } from "./resident.mjs";
 import { safeSend, trackWebContents } from "./safe-send.mjs";
 import { createUpdater, registerUpdaterIpc } from "./updater.mjs";
@@ -72,13 +74,20 @@ if (process.platform === "win32" || (process.platform === "linux" && !process.en
   }
 }
 
+const ownsInstance = admitted && app.requestSingleInstanceLock();
 if (admitted) {
-  if (!app.requestSingleInstanceLock()) app.exit(0);
+  if (!ownsInstance) app.exit(0);
   if (app.isPackaged) registerAppScheme(protocol, demo ? [] : [pluginScheme]);
   else if (!demo) protocol.registerSchemesAsPrivileged([pluginScheme]);
 }
 
 let plugins;
+const crashReports = ownsInstance && !demo
+  ? startDesktopCrashReporter({
+      app, crashReporter,
+      quit: () => { resident.allowQuit(); app.quit(); },
+    })
+  : undefined;
 const mainWindows = new Set();
 const unresponsiveWindows = new Set();
 const rendererCrashes = new WeakMap();
@@ -141,6 +150,7 @@ function startHostFromSync(state) {
     confirmTakeover: (daemon, opts) => confirmRestart({ takeover: true, daemon, ...opts }),
     onStatus: (status) => plugins?.hostStatus(status),
     onEvent: (name, data) => plugins?.hostEvent(name, data),
+    onCrash: (details) => void crashReports?.sidecar(details),
   });
   void plugins?.start().catch((error) => console.error("Desktop plugins:", error));
 }
@@ -299,6 +309,15 @@ ipcMain.handle("fs:areDirectories", (_event, paths) =>
 registerWorkspaceIpc(ipcMain);
 // Session archive/trash (ADR 0069): the host validates and main moves the file to the OS trash; the page never names a file.
 registerArchiveIpc(ipcMain, { shell, requestHost });
+if (!demo) {
+  registerReportIpc({
+    ipcMain,
+    BrowserWindow,
+    app,
+    pageUrl: url,
+    getRuntime: () => ({ env: sync?.sidecarEnvironment() ?? process.env, cgs: sync?.state().cgs }),
+  });
+}
 
 function createWindow({ full = false, tabWindow = false, initialPayload } = {}) {
   const glass = glassOptions();
@@ -342,10 +361,11 @@ function createWindow({ full = false, tabWindow = false, initialPayload } = {}) 
   win.webContents.on("did-start-loading", () => {
     unresponsiveWindows.delete(win);
   });
-  win.webContents.on("render-process-gone", (_event, details) => {
+  win.webContents.on("render-process-gone", async (_event, details) => {
     unresponsiveWindows.delete(win);
     if (details?.reason === "clean-exit" || win.isDestroyed()) return;
     console.error("[desktop] renderer gone:", details);
+    if (await crashReports?.renderer(details) || win.isDestroyed()) return;
     const now = Date.now();
     const recent = (rendererCrashes.get(win) ?? []).filter((at) => now - at < 30_000);
     recent.push(now);
@@ -414,7 +434,7 @@ function createWindow({ full = false, tabWindow = false, initialPayload } = {}) 
   return win;
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (!admitted) {
     const zh = /^zh(?:[-_]|$)/i.test(app.getPreferredSystemLanguages()[0] ?? app.getLocale());
     dialog.showErrorBox(
@@ -426,8 +446,18 @@ app.whenReady().then(() => {
     app.quit();
     return;
   }
+  if (!ownsInstance) return;
   if (app.isPackaged) handleAppRequests({ protocol, root: distRoot });
   if (!demo) prepareLocalHost();
+  if (crashReports) app.on("will-quit", crashReports.gracefulQuit);
+  if (await crashReports?.ready()) return;
+  if (crashReports) {
+    app.on("render-process-gone", (_event, contents, details) => {
+      if (![...mainWindows].some((win) => !win.isDestroyed() && win.webContents === contents)) {
+        void crashReports.renderer(details);
+      }
+    });
+  }
   if (!demo) {
     // The Bun broker reads real files, not Electron's virtual ASAR filesystem.
     plugins = startDesktopPlugins({
