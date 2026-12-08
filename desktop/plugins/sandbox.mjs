@@ -235,8 +235,12 @@ function macBackend(bun, runtimeDir) {
         (deny default)
         (deny file-read* file-write* (subpath "/Users") (subpath (param "HOST_HOME")))
         (allow file-read-metadata ${parents.join(" ")})
+        ; dyld opens the root directory as an openat anchor, not just for metadata.
+        (allow file-read-data (literal "/"))
         (allow file-read* file-map-executable
           (subpath "/System/Library") (subpath "/usr/lib") (subpath "/Library/Apple/System/Library")
+          (subpath "/System/Cryptexes/OS/usr/lib")
+          (subpath "/System/Cryptexes/OS/System/Library")
           (subpath "/System/Volumes/Preboot/Cryptexes/OS/usr/lib")
           (subpath "/System/Volumes/Preboot/Cryptexes/OS/System/Library")
           (literal (param "BUN")))

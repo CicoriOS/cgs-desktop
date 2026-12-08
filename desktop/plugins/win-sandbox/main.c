@@ -74,6 +74,13 @@ static DWORD lock_while_parent_alive(HANDLE mutex, HANDLE parent)
     return wait == WAIT_FAILED ? GetLastError() : ERROR_PROCESS_ABORTED;
 }
 
+static DWORD check_parent_alive(HANDLE parent)
+{
+    DWORD wait = WaitForSingleObject(parent, 0);
+    if (wait == WAIT_TIMEOUT) return ERROR_SUCCESS;
+    return wait == WAIT_FAILED ? GetLastError() : ERROR_PROCESS_ABORTED;
+}
+
 /* Serialize STARTUPINFOEX's mutable command line using Windows argv quoting. */
 static BOOL append(WCHAR **out, size_t *remaining, WCHAR ch, size_t count)
 {
@@ -141,24 +148,90 @@ static DWORD child_environment(PCWSTR data, WCHAR **environment)
     return ERROR_SUCCESS;
 }
 
-static BOOL verify_child(HANDLE process, HANDLE job, PSID sid)
+static DWORD verify_lpac(HANDLE token, const char **operation)
 {
-    BOOL in_job = FALSE;
-    HANDLE token;
-    if (!IsProcessInJob(process, job, &in_job) || !in_job || !OpenProcessToken(process, TOKEN_QUERY, &token)) return FALSE;
+    /* TokenIsLessPrivilegedAppContainer can return ERROR_INVALID_PARAMETER on
+       supported Windows builds. Check the token's effective package access
+       instead: LPAC must match ALL RESTRICTED APPLICATION PACKAGES but not
+       ALL APPLICATION PACKAGES. Everyone supplies the ordinary SID grant. */
+    enum { regular_access = 1, restricted_access = 2 };
+    SID everyone = { SID_REVISION, 1, SECURITY_WORLD_SID_AUTHORITY, { SECURITY_WORLD_RID } };
+    SID system = { SID_REVISION, 1, SECURITY_NT_AUTHORITY, { SECURITY_LOCAL_SYSTEM_RID } };
+    DWORD packages[SECURITY_MAX_SID_SIZE / sizeof(DWORD)], size = sizeof(packages);
+    union {
+        DWORD alignment;
+        ACL acl;
+        BYTE bytes[sizeof(ACL) + 3 * (sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + SECURITY_MAX_SID_SIZE)];
+    } dacl;
+    SECURITY_DESCRIPTOR descriptor;
 
-    DWORD length, lpac = 0;
+    *operation = "build LPAC verification descriptor";
+    if (!CreateWellKnownSid(WinBuiltinAnyPackageSid, NULL, packages, &size) ||
+        !InitializeAcl(&dacl.acl, sizeof(dacl.bytes), ACL_REVISION) ||
+        !AddAccessAllowedAce(&dacl.acl, ACL_REVISION, regular_access | restricted_access, &everyone) ||
+        !AddAccessAllowedAce(&dacl.acl, ACL_REVISION, regular_access, packages)) return GetLastError();
+    /* AddAccessAllowedAce copied the SID; change its final RID for the next ACE. */
+    *GetSidSubAuthority(packages, 1) = SECURITY_BUILTIN_PACKAGE_ANY_RESTRICTED_PACKAGE;
+    if (!AddAccessAllowedAce(&dacl.acl, ACL_REVISION, restricted_access, packages) ||
+        !InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) ||
+        !SetSecurityDescriptorOwner(&descriptor, &system, FALSE) ||
+        !SetSecurityDescriptorGroup(&descriptor, &system, FALSE) ||
+        !SetSecurityDescriptorDacl(&descriptor, TRUE, &dacl.acl, FALSE)) return GetLastError();
+
+    HANDLE identification;
+    *operation = "duplicate Bun token for LPAC access check";
+    if (!DuplicateTokenEx(token, TOKEN_QUERY, NULL, SecurityIdentification, TokenImpersonation,
+                          &identification)) return GetLastError();
+    GENERIC_MAPPING mapping = {0};
+    PRIVILEGE_SET privileges;
+    DWORD privilege_size = sizeof(privileges), granted;
+    BOOL allowed;
+    *operation = "verify Bun LPAC access";
+    DWORD error;
+    if (!AccessCheck(&descriptor, identification, MAXIMUM_ALLOWED, &mapping,
+                     &privileges, &privilege_size, &granted, &allowed)) {
+        error = GetLastError();
+    } else {
+        error = allowed && (granted & (regular_access | restricted_access)) == restricted_access
+                    ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
+    }
+    CloseHandle(identification);
+    return error;
+}
+
+static DWORD verify_child(HANDLE process, HANDLE job, PSID sid, const char **operation)
+{
+    BOOL in_job;
+    *operation = "verify Bun job membership";
+    if (!IsProcessInJob(process, job, &in_job)) return GetLastError();
+    if (!in_job) return ERROR_ACCESS_DENIED;
+
+    HANDLE token;
+    *operation = "open Bun process token";
+    if (!OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &token)) return GetLastError();
+    DWORD length, error;
     TOKEN_GROUPS capabilities;
     union {
         TOKEN_APPCONTAINER_INFORMATION info;
         BYTE buffer[sizeof(TOKEN_APPCONTAINER_INFORMATION) + SECURITY_MAX_SID_SIZE];
     } app;
-    BOOL verified = GetTokenInformation(token, TokenIsLessPrivilegedAppContainer, &lpac, sizeof(lpac), &length) && lpac &&
-        GetTokenInformation(token, TokenAppContainerSid, app.buffer, sizeof(app.buffer), &length) &&
-        app.info.TokenAppContainer && EqualSid(sid, app.info.TokenAppContainer) &&
-        GetTokenInformation(token, TokenCapabilities, &capabilities, sizeof(capabilities), &length) && !capabilities.GroupCount;
+    *operation = "verify Bun AppContainer SID";
+    if (!GetTokenInformation(token, TokenAppContainerSid, app.buffer, sizeof(app.buffer), &length)) {
+        error = GetLastError();
+    } else if (!app.info.TokenAppContainer || !EqualSid(sid, app.info.TokenAppContainer)) {
+        error = ERROR_ACCESS_DENIED;
+    } else {
+        *operation = "verify Bun has no capabilities";
+        if (!GetTokenInformation(token, TokenCapabilities, &capabilities, sizeof(capabilities), &length)) {
+            error = GetLastError();
+        } else if (capabilities.GroupCount) {
+            error = ERROR_ACCESS_DENIED;
+        } else {
+            error = verify_lpac(token, operation);
+        }
+    }
     CloseHandle(token);
-    return verified;
+    return error;
 }
 
 static DWORD run_sandbox(HANDLE parent, PSID sid, PCWSTR bun, PCWSTR plugin, PCWSTR data, int argc, WCHAR **argv)
@@ -231,21 +304,19 @@ static DWORD run_sandbox(HANDLE parent, PSID sid, PCWSTR bun, PCWSTR plugin, PCW
     operation = "build AppContainer environment";
     error = child_environment(data, &environment);
     if (error) goto done;
-    if (WaitForSingleObject(parent, 0) != WAIT_TIMEOUT) {
-        operation = "parent has exited";
-        error = ERROR_PROCESS_ABORTED;
-        goto done;
-    }
+    operation = "check parent before creating Bun";
+    error = check_parent_alive(parent);
+    if (error) goto done;
 
     operation = "create AppContainer process";
     if (!CreateProcessW(bun, line, NULL, NULL, TRUE,
                         EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
                         environment, plugin, &startup.StartupInfo, &process)) goto failed_win32;
-    if (!verify_child(process.hProcess, job, sid) || WaitForSingleObject(parent, 0) != WAIT_TIMEOUT) {
-        operation = "verify AppContainer, job and parent";
-        error = ERROR_ACCESS_DENIED;
-        goto done;
-    }
+    error = verify_child(process.hProcess, job, sid, &operation);
+    if (error) goto done;
+    operation = "check parent before resuming Bun";
+    error = check_parent_alive(parent);
+    if (error) goto done;
     operation = "resume Bun";
     if (ResumeThread(process.hThread) == (DWORD)-1) goto failed_win32;
 

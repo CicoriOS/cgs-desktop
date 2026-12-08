@@ -331,7 +331,10 @@ test("a wrong password asks again and does not save a key", async () => {
   await until(c, "fingerprint");
   c.confirm();
   c.password("not the password");
-  await vi.waitFor(() => expect(c.getSnapshot()).toMatchObject({ phase: "password", problem: expect.any(String) }));
+  // The real Argon2 handshake can exceed waitFor's default timeout on CI.
+  await vi.waitFor(() => expect(c.getSnapshot()).toMatchObject({
+    phase: "password", problem: t("connect.password.wrong"),
+  }), { timeout: 8000 });
   expect(w.credentials.browsers).toEqual([]);
   // The confirmed fingerprint still holds: the next attempt goes straight through, with no second fingerprint.
   c.password(PASSWORD);
