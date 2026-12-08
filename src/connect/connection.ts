@@ -23,6 +23,8 @@ export interface RelayState {
   everLive: boolean;
   reconnecting: boolean;
   transport?: "relay" | "p2p";
+  /** The P2P peer's `ip:port proto`, once the selected ICE pair is known. Part of the state so a late stats read re-renders the panel. */
+  peer?: string;
   /** The device's fingerprint when known: shown once, to confirm it. */
   emoji: readonly DeviceMark[];
   /** What the device lists this browser as, read from the user agent ("Chrome on Linux"). */
@@ -157,8 +159,6 @@ export class RelayConnection {
   #session: BrowserSession | null = null;
   #rtc: RtcUpgrade | null = null;
   #rtcDelivery: RtcDelivery | null = null;
-  /** The P2P peer's remote address while the data channel carries traffic (from the selected ICE pair). */
-  #peer?: string;
   #sid = "";
   #seq = 0;
   #inbound: Promise<void> = Promise.resolve();
@@ -209,7 +209,7 @@ export class RelayConnection {
     return `${url.protocol}//${url.host}${url.pathname}`;
   }
   /** Where P2P traffic actually goes, once known: `ip:port proto`. Undefined over the relay or before ICE stats land. */
-  get peer(): string | undefined { return this.#peer; }
+  get peer(): string | undefined { return this.#state.peer; }
 
   readonly subscribe = (cb: () => void): (() => void) => {
     this.#listeners.add(cb);
@@ -236,7 +236,7 @@ export class RelayConnection {
     const everLive = live || (this.#state.everLive && !denied);
     if (phase !== this.#state.phase) this.#record({ event: "phase", phase });
     this.#state = {
-      emoji: this.#state.emoji, name: this.#state.name, everLive,
+      emoji: this.#state.emoji, name: this.#state.name, everLive, peer: this.#state.peer,
       reconnecting: everLive && (phase === "connecting" || phase === "offline" || phase === "disabled" || phase === "limited"),
       transport: live ? (this.#rtc?.active ? "p2p" : "relay") : undefined,
       ...patch,
@@ -251,7 +251,7 @@ export class RelayConnection {
 
   #setTransport(transport: "relay" | "p2p"): void {
     if (!this.#state.transport || this.#state.transport === transport) return;
-    this.#state = { ...this.#state, transport };
+    this.#state = { ...this.#state, transport, ...(transport === "relay" ? { peer: undefined } : {}) };
     this.#notify();
   }
 
@@ -485,7 +485,6 @@ export class RelayConnection {
     this.#clearProbe();
     this.#rtc?.close();
     this.#rtc = null;
-    this.#peer = undefined;
     this.#rtcDelivery?.close();
     this.#rtcDelivery = null;
     const socket = this.#socket;
@@ -746,13 +745,12 @@ export class RelayConnection {
       }),
       receive: (message) => this.#message(message),
       ended: () => {
-        this.#peer = undefined;
         this.#enqueue((s, generation) => this.#replayRtc(s, generation));
         this.#setTransport("relay");
       },
       peer: (address) => {
-        if (this.#peer === address) return;
-        this.#peer = address;
+        if (this.#state.peer === address) return;
+        this.#state = { ...this.#state, peer: address };
         this.#notify();
       },
       diagnostic: (event, reason) => this.#record({ event, epoch, ...(reason ? { reason } : {}) }),

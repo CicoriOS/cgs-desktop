@@ -2,6 +2,9 @@ import { encodeMessage, encodeRtcChunks, FrameDecoder, RtcChunkReassembler, type
 
 const UPGRADE_MS = 10_000;
 const BARRIER_MS = 500;
+/** ICE stats: the selected pair can be nominated after the channel opens, and WebKit needs a beat to fill it in. */
+const PEER_POLL_MS = 500;
+const PEER_POLL_TRIES = 20;
 const ICE_SERVERS: RTCIceServer[] = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }];
 
 export interface RtcDeps {
@@ -53,6 +56,9 @@ export class RtcUpgrade {
   #end?: RtcEnd;
   /** Remote address of the selected candidate pair; read once the pair is nominated, for the Connection panel. */
   #peer?: string;
+  #peerTimer?: unknown;
+  #peerTries = 0;
+  #peerReading = false;
 
   constructor(
     readonly epoch: number,
@@ -75,7 +81,10 @@ export class RtcUpgrade {
       this.#upgradeTimer = this.deps.setTimeout(() => this.#stop("timeout"), this.deps.upgradeTimeoutMs ?? UPGRADE_MS);
       pc.oniceconnectionstatechange = () => {
         if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed") this.#stop("ice_failed");
-        if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") void this.#readPeer();
+        if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") this.#pollPeer();
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "connected") this.#pollPeer();
       };
       pc.onicecandidate = ({ candidate }) => {
         if (this.#stopped || !candidate) return;
@@ -199,37 +208,68 @@ export class RtcUpgrade {
     if (!this.#offered || this.#probed || this.#stopped) return;
     this.#probed = true;
     void this.send({ k: "rtc_switch", epoch: this.epoch, target: "p2p" });
-    void this.#readPeer();
+    this.#pollPeer();
   }
 
-  /** The nominated candidate pair's remote address, from the browser's stats: what the Connection panel shows instead of the relay URL. */
-  async #readPeer(): Promise<void> {
+  /** Retries the stats read until a selected pair with an address shows up; each attempt is one getStats(), and it stops at the first hit. */
+  #pollPeer(): void {
+    if (this.#stopped || this.#peer !== undefined || this.#peerReading || this.#peerTimer !== undefined) return;
+    this.#peerReading = true;
+    void this.#readPeer().then((found) => {
+      this.#peerReading = false;
+      if (found || this.#stopped || this.#peerTries >= PEER_POLL_TRIES) return;
+      this.#peerTries++;
+      this.#peerTimer = this.deps.setTimeout(() => {
+        this.#peerTimer = undefined;
+        this.#pollPeer();
+      }, PEER_POLL_MS);
+    });
+  }
+
+  /**
+   * The selected candidate pair's remote address, from the browser's stats: what the Connection panel shows instead of
+   * the relay URL. Pair selection covers Chrome's transport stat, WebKit's `selected` flag and the spec's nominated pair,
+   * and the address is read from either `address` (spec) or `ip` (older WebKit).
+   */
+  async #readPeer(): Promise<boolean> {
     const pc = this.#pc;
-    if (!pc || this.#stopped) return;
+    if (!pc || this.#stopped) return false;
     try {
       const report = await pc.getStats();
-      if (this.#stopped) return;
-      const candidates = new Map<string, { address?: string; ip?: string; port?: number; protocol?: string }>();
-      let selected: string | undefined;
+      if (this.#stopped) return false;
+      type CandidateStat = { address?: string; ip?: string; port?: number; protocol?: string };
+      const candidates = new Map<string, CandidateStat>();
+      const pairs: RTCIceCandidatePairStats[] = [];
+      let selectedPairId: string | undefined;
       report.forEach((stat) => {
-        if (stat.type === "transport") selected = (stat as RTCTransportStats).selectedCandidatePairId;
-        else if (stat.type === "candidate") candidates.set(stat.id, stat as unknown as { address?: string; ip?: string; port?: number; protocol?: string });
+        if (stat.type === "transport") {
+          if ("selectedCandidatePairId" in stat && typeof stat.selectedCandidatePairId === "string") selectedPairId = stat.selectedCandidatePairId;
+        } else if (stat.type === "candidate") {
+          candidates.set(stat.id, {
+            address: "address" in stat && typeof stat.address === "string" ? stat.address : undefined,
+            ip: "ip" in stat && typeof stat.ip === "string" ? stat.ip : undefined,
+            port: "port" in stat && typeof stat.port === "number" ? stat.port : undefined,
+            protocol: "protocol" in stat && typeof stat.protocol === "string" ? stat.protocol : undefined,
+          });
+        } else if (stat.type === "candidate-pair") {
+          pairs.push(stat as RTCIceCandidatePairStats);
+        }
       });
-      let pair: RTCIceCandidatePairStats | undefined;
-      report.forEach((stat) => {
-        if (stat.type !== "candidate-pair" || this.#stopped) return;
-        const candidate = stat as RTCIceCandidatePairStats;
-        if (selected ? candidate.id === selected : candidate.state === "succeeded" && candidate.nominated) pair ??= candidate;
-      });
-      const remote = pair ? candidates.get(pair.remoteCandidateId) : undefined;
-      const address = remote?.address ?? remote?.ip;
-      if (!address || typeof remote?.port !== "number") return;
+      const pair = pairs.find((p) => p.id === selectedPairId)
+        ?? pairs.find((p) => "selected" in p && p.selected === true)
+        ?? pairs.find((p) => p.nominated && p.state === "succeeded")
+        ?? pairs.find((p) => p.state === "succeeded");
+      if (!pair) return false;
+      const remote = candidates.get(pair.remoteCandidateId);
+      const address = remote?.address || remote?.ip;
+      if (!address || typeof remote?.port !== "number") return false;
       const next = `${address}:${remote.port}${remote.protocol ? ` ${remote.protocol}` : ""}`;
-      if (next === this.#peer) return;
+      if (next === this.#peer) return true;
       this.#peer = next;
       this.hooks.peer?.(next);
+      return true;
     } catch {
-      /* stats are best effort: the panel keeps showing "unknown" rather than failing the upgrade */
+      return false; // stats are best effort: the panel keeps showing "unknown" rather than failing the upgrade
     }
   }
 
@@ -278,6 +318,8 @@ export class RtcUpgrade {
     this.#stopped = true;
     this.#active = false;
     this.deps.clearTimeout(this.#upgradeTimer);
+    this.deps.clearTimeout(this.#peerTimer);
+    this.#peerTimer = undefined;
     if (notifyPeer && this.#offered) this.#end = { k: "rtc_end", epoch: this.epoch, reason };
     if (reason !== "teardown") this.hooks.diagnostic(reason === "timeout" ? "rtc_timeout" : "rtc_fallback", reason);
     this.hooks.diagnostic("rtc_end", reason);

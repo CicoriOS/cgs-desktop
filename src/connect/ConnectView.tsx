@@ -60,7 +60,11 @@ function ConnectedSession({ relay, state, client }: { relay: RelayConnection; st
   const reconnecting = state.reconnecting || (state.phase === "ready" && waitingForConversation);
   // Errors that do not gate access still stop writes and need a manual retry.
   const failed = state.phase === "error";
-  const link: LinkSnapshot = { mode: state.transport, address: state.transport === "p2p" ? relay.peer : relay.address, fingerprint: state.emoji };
+  const link: LinkSnapshot = {
+    mode: state.transport,
+    address: state.transport === "p2p" ? relay.peer : state.transport === "relay" ? relay.address : undefined,
+    fingerprint: state.emoji,
+  };
   return (
     <ClientProvider client={client} readOnly={readOnly} reconnecting={reconnecting || failed}>
       <LinkProvider link={link}>

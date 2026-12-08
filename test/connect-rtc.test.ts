@@ -323,7 +323,8 @@ test("Relay is live before RTC, then the switch barrier orders inbound frames an
 
   peer.dc.open();
   await until(() => expect(c.getSnapshot().transport).toBe("p2p"));
-  await until(() => expect(c.peer).toBe("203.0.113.7:41000 udp"));
+  await until(() => expect(c.getSnapshot().peer).toBe("203.0.113.7:41000 udp"));
+  expect(c.peer).toBe("203.0.113.7:41000 udp");
   await link.sayRtc({ k: "frame", cid: childA.id, text: "first P2P" });
   await link.sayRelay({ k: "frame", cid: childA.id, text: "last relay" });
   await until(() => expect(received).toEqual(["last relay"]));
@@ -360,7 +361,8 @@ test("a throw after the first chunk replays the whole message and sends queued t
   await until(() => expect(peer.remoteDescription?.sdp).toBe(ANSWER));
   peer.dc.open();
   await until(() => expect(c.getSnapshot().transport).toBe("p2p"));
-  await until(() => expect(c.peer).toBe("203.0.113.7:41000 udp"));
+  await until(() => expect(c.getSnapshot().peer).toBe("203.0.113.7:41000 udp"));
+  expect(c.peer).toBe("203.0.113.7:41000 udp");
   const stream = c.transport(childA.id);
   const received: string[] = [];
   stream.onFrame((text) => received.push(text));
@@ -393,7 +395,8 @@ test.each(["close", "delivery timeout"] as const)("DataChannel %s replays queued
   await until(() => expect(peer.remoteDescription?.sdp).toBe(ANSWER));
   peer.dc.open();
   await until(() => expect(c.getSnapshot().transport).toBe("p2p"));
-  await until(() => expect(c.peer).toBe("203.0.113.7:41000 udp"));
+  await until(() => expect(c.getSnapshot().peer).toBe("203.0.113.7:41000 udp"));
+  expect(c.peer).toBe("203.0.113.7:41000 udp");
   const stream = c.transport(childA.id);
   const received: string[] = [];
   stream.onFrame((text) => received.push(text));
@@ -429,7 +432,8 @@ test("an overdue Relay marker triggers ordered replay without delivering buffere
   await until(() => expect(peer.remoteDescription?.sdp).toBe(ANSWER));
   peer.dc.open();
   await until(() => expect(c.getSnapshot().transport).toBe("p2p"));
-  await until(() => expect(c.peer).toBe("203.0.113.7:41000 udp"));
+  await until(() => expect(c.getSnapshot().peer).toBe("203.0.113.7:41000 udp"));
+  expect(c.peer).toBe("203.0.113.7:41000 udp");
   await link.sayRtc({ k: "frame", cid: childA.id, text: "first P2P" });
   expect(received).toEqual([]);
   await link.sayRelay({ k: "frame", cid: childA.id, text: "last Relay" });
