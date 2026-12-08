@@ -223,21 +223,6 @@
   flex-direction: column;
 }
 
-.connect-transport {
-  flex: none;
-  display: flex;
-  justify-content: flex-end;
-  padding: 2px 12px;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.connect-transport span {
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-}
-
 .connect-app > #app {
   flex: 1;
   min-height: 0;

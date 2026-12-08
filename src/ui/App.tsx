@@ -1,12 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SettingsApi } from "../core/settings";
 import { useT } from "../i18n";
-import { useClientState, useReadOnly } from "./client-context";
+import { useClientState } from "./client-context";
 import { desktop } from "./desktop";
 import { FEATURES } from "./features";
 import { cx } from "./format";
 import { ImageLightbox } from "./ImageLightbox";
-import { RpcDrawer } from "./RpcDrawer";
 import { Sidebar } from "./Sidebar";
 import { Toast } from "./Toast";
 import { Topbar } from "./Topbar";
@@ -29,10 +28,8 @@ export function App({ profileUrl, settingsApi }: { profileUrl?: string; settings
   const [side, setSide] = useState(() => !isMobile()); // a drawer on narrow screens: closed until asked for
   const [ui, setUi] = useState<ViewUi>(INITIAL_VIEW_UI);
   const [workspaceDialog, setWorkspaceDialog] = useState(false);
-  const [rpc, setRpc] = useState(false);
   const [settings, setSettings] = useState(false);
   const settingsOpener = useRef<HTMLElement>(null);
-  const readOnly = useReadOnly();
   const openSettings = useCallback(() => {
     settingsOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setSettings(true);
@@ -78,8 +75,6 @@ export function App({ profileUrl, settingsApi }: { profileUrl?: string; settings
           </div>
         </div>
         {workspaceDialog && !noWorkspace && <WorkspaceDialog onClose={() => setWorkspaceDialog(false)} />}
-        {!readOnly && !desktop && <button type="button" id="rpc-pill" title={t("rpc.pill")} onClick={() => setRpc((v) => !v)}>RPC</button>}
-        {rpc && !readOnly && !desktop && <RpcDrawer onClose={() => setRpc(false)} />}
       </div>
       {settings && SettingsPage && (
         <Suspense fallback={null}>

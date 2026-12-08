@@ -1,8 +1,9 @@
-import { ChevronsDownUp, FilePenLine, Folder, Gauge, GitBranch, MessageSquare, RefreshCw, X } from "lucide-react";
+import { ChevronsDownUp, FilePenLine, Folder, Gauge, GitBranch, MessageSquare, Plug, RefreshCw, X } from "lucide-react";
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useT } from "../../i18n";
 import { BtwPanel } from "../BtwPanel";
 import { useClientState } from "../client-context";
+import { useLink } from "../link-context";
 import { FEATURES } from "../features";
 import { cx } from "../format";
 import { StatsPanel } from "../StatsPanel";
@@ -10,12 +11,13 @@ import { TaskPane } from "./Changes";
 import { taskChangeCount } from "./task-changes";
 import { FilePreview } from "./FilePreview";
 import { FileTree } from "./FileTree";
+import { LinkPane } from "./LinkPane";
 import { GitPane } from "./git/GitPane";
 import { pathCount } from "./git/model";
 import { useWorkspaceTick } from "./live";
 import { type GitState, useGit } from "./useGit";
 
-export type RightTab = "task" | "git" | "files" | "btw" | "stats";
+export type RightTab = "task" | "git" | "files" | "link" | "btw" | "stats";
 
 const WIDTH_KEY = "cgs.rightWidth";
 const DEFAULT_WIDTH = 400;
@@ -43,6 +45,7 @@ export function RightPanel({ active = true, onClose }: { active?: boolean; onClo
   const [drafts, setDrafts] = useState<Record<string, string>>({}); // commit messages, one per workspace, kept while the tab is away
   const [collapse, setCollapse] = useState(0);
   const [width, setWidth] = useState(storedWidth);
+  const link = useLink();
 
   const tabsMeta: { id: RightTab; label: string; icon: typeof Folder }[] = [
     ...(FEATURES.rightPanel
@@ -52,6 +55,7 @@ export function RightPanel({ active = true, onClose }: { active?: boolean; onClo
           { id: "files" as const, label: t("right.tab.files"), icon: Folder },
         ]
       : []),
+    ...(link ? [{ id: "link" as const, label: t("right.tab.link"), icon: Plug }] : []),
     ...(!empty
       ? [
           { id: "btw" as const, label: t("btw.open"), icon: MessageSquare },
@@ -136,6 +140,7 @@ function RightPanelShell({
   const t = useT();
   const cwd = useClientState((s) => s.activeCwd);
   const btwCount = useClientState((s) => s.btw.length);
+  const link = useLink();
 
   useEffect(() => setFile(undefined), [cwd, setFile]);
 
@@ -162,6 +167,7 @@ function RightPanelShell({
     task: taskCount,
     git: pathCount(git.files),
     files: 0,
+    link: 0,
     btw: btwCount,
     stats: 0,
   };
@@ -209,6 +215,7 @@ function RightPanelShell({
         {activeTab === "task" && <TaskPane cwd={cwd} />}
         {activeTab === "git" && <GitPane git={git} cwd={cwd} draft={drafts[cwd] ?? ""} setDraft={(text) => setDrafts((d) => ({ ...d, [cwd]: text }))} onChanged={onRefresh} />}
         {activeTab === "files" && (file ? <FilePreview cwd={cwd} path={file} reload={reload} onBack={() => setFile(undefined)} /> : <FileTree cwd={cwd} git={git} reload={reload} collapse={collapse} onOpen={setFile} />)}
+        {activeTab === "link" && link && <LinkPane link={link} />}
         {activeTab === "btw" && <BtwPanel />}
         {activeTab === "stats" && <StatsPanel active={active} />}
       </div>

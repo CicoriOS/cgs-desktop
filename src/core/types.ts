@@ -361,9 +361,6 @@ export interface Actions {
   loadStats(): Promise<StatsView>;
   /** The transcript of a subagent (`get_subagent_messages`); rejects when omp cannot give it (the process restarted). */
   subagentTranscript(id: string, fromByte?: number): Promise<SubagentTranscript>;
-  /** Sends a hand-written frame (RPC drawer). */
-  sendRaw(json: string): void;
-  clearRaw(): void;
   refreshSessions(): Promise<void>;
   /** Fetches the account snapshot now (the client also refreshes it every few minutes). */
   refreshAccount(): Promise<void>;

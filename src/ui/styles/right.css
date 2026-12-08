@@ -17,6 +17,33 @@
 .right-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .right-note { padding: 20px 16px; color: var(--faint); font-size: 13px; text-align: center; }
 
+/* Connection tab (Connect page only): mode, relay address, device fingerprint, raw RPC frames on demand. */
+.link-pane { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; }
+.link-rows { display: flex; flex-direction: column; gap: 12px; margin: 0 0 10px; }
+.link-row { display: flex; flex-direction: column; gap: 4px; }
+.link-row dt { color: var(--muted); font-size: 12px; }
+.link-row dd { margin: 0; font-size: 13px; word-break: break-all; }
+.link-mode { display: inline-block; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 12px; }
+.link-mode.p2p { border-color: var(--add-fg); color: var(--add-fg); }
+.link-address { font-family: var(--mono); font-size: 12px; color: var(--ink2); }
+.link-fp { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px 4px; }
+.link-fp div { text-align: center; }
+.link-fp .g { font-size: 19px; line-height: 1.15; }
+.link-fp .n { color: var(--faint); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-rpc-toggle { display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px 8px; border-radius: 8px; color: var(--muted); font-size: 13px; }
+.link-rpc-toggle:hover { background: var(--hover); }
+.link-rpc-toggle .i { width: 14px; height: 14px; transition: transform .15s; }
+.link-rpc-toggle .i.open { transform: rotate(90deg); }
+.link-rpc-count { padding: 2px 0 4px; color: var(--faint); font-size: 11px; }
+.link-rpc-log { font: 12px/1.5 var(--mono); }
+.link-frame { border-left: 3px solid var(--line2); padding-left: 8px; margin: 1px 0; }
+.link-frame.in { border-color: #6fcf97; }
+.link-frame.err { border-color: var(--danger); }
+.link-frame summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.link-frame .t { color: #3b6fb5; }
+.link-frame .p { color: var(--faint); }
+.link-frame pre { margin: 2px 0 6px; white-space: pre-wrap; word-break: break-all; color: var(--ink2); }
+
 /* changed files over the diff of the picked one */
 .chg { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .chg-list { flex: none; max-height: 38%; overflow-y: auto; padding: 6px; border-bottom: 1px solid var(--line); }

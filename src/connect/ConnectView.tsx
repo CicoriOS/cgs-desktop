@@ -4,6 +4,7 @@ import type { Client } from "../core/types";
 import { useT } from "../i18n";
 import { App } from "../ui/App";
 import { ClientProvider } from "../ui/client-context";
+import { LinkProvider, type LinkSnapshot } from "../ui/link-context";
 import { RelayConnection, type RelayState } from "./connection";
 import { StateScreen } from "./screens";
 
@@ -59,31 +60,29 @@ function ConnectedSession({ relay, state, client }: { relay: RelayConnection; st
   const reconnecting = state.reconnecting || (state.phase === "ready" && waitingForConversation);
   // Errors that do not gate access still stop writes and need a manual retry.
   const failed = state.phase === "error";
+  const link: LinkSnapshot = { mode: state.transport, address: relay.address, fingerprint: state.emoji };
   return (
     <ClientProvider client={client} readOnly={readOnly} reconnecting={reconnecting || failed}>
-      <div className="connect-shell">
-        {reconnecting && <div className="connect-banner" role="status">{t("connect.reconnecting.banner")}</div>}
-        {failed && (
-          <div className="connect-banner" role="status">
-            <span>{state.problem ?? t("connect.error.title")}</span>
-            <button type="button" onClick={() => relay.retry()}>{t("connect.retry")}</button>
+      <LinkProvider link={link}>
+        <div className="connect-shell" data-transport={state.transport}>
+          {reconnecting && <div className="connect-banner" role="status">{t("connect.reconnecting.banner")}</div>}
+          {failed && (
+            <div className="connect-banner" role="status">
+              <span>{state.problem ?? t("connect.error.title")}</span>
+              <button type="button" onClick={() => relay.retry()}>{t("connect.retry")}</button>
+            </div>
+          )}
+          {readOnly && (
+            <div className="connect-banner" role="status">
+              <span>{state.by ? t("connect.readonly.bannerBy", { by: state.by }) : t("connect.readonly.banner")}</span>
+              <button type="button" onClick={() => relay.takeover()}>{t("connect.readonly.takeover")}</button>
+            </div>
+          )}
+          <div className="connect-app">
+            <App profileUrl="/profile" />
           </div>
-        )}
-        {readOnly && (
-          <div className="connect-banner" role="status">
-            <span>{state.by ? t("connect.readonly.bannerBy", { by: state.by }) : t("connect.readonly.banner")}</span>
-            <button type="button" onClick={() => relay.takeover()}>{t("connect.readonly.takeover")}</button>
-          </div>
-        )}
-        {state.transport && (
-          <div className="connect-transport" role="status" data-transport={state.transport}>
-            <span>{t(state.transport === "p2p" ? "connect.transport.p2p" : "connect.transport.relay")}</span>
-          </div>
-        )}
-        <div className="connect-app">
-          <App profileUrl="/profile" />
         </div>
-      </div>
+      </LinkProvider>
     </ClientProvider>
   );
 }

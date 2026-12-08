@@ -1328,8 +1328,6 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       });
       return statsInFlight;
     },
-    sendRaw: (json) => void sendFrame(json),
-    clearRaw: clearRawStorage,
     refreshSessions,
     refreshAccount,
     takeControl: () =>

@@ -326,22 +326,6 @@ input, textarea, select { font: inherit; color: inherit; }
 .btw-item .a { margin-top: 4px; font-size: 14px; }
 .btw-item .inline-math { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; }
 .btw-item .st { color: var(--faint); font-size: 12px; }
-#rpc-pill { position: fixed; right: 14px; bottom: 12px; z-index: 30; padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 12px; }
-#rpc-pill:hover { background: var(--hover); }
-#rpc { position: fixed; left: 0; right: 0; bottom: 0; height: 46vh; z-index: 40; background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -6px 24px rgba(0, 0, 0, .1); display: flex; flex-direction: column; }
-.rpc-bar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
-.rpc-bar button { padding: 1px 9px; border: 1px solid var(--line); border-radius: 7px; font-size: 12.5px; }
-.rpc-bar .icon { border: 0; }
-#rpc-log { flex: 1; overflow: auto; padding: 4px 12px; font: 12px/1.45 var(--mono); }
-#rpc-log details { border-left: 3px solid var(--line2); padding-left: 8px; margin: 1px 0; }
-#rpc-log details.in { border-color: #6fcf97; }
-#rpc-log details.err { border-color: var(--danger); }
-#rpc-log summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#rpc-log summary .t { color: #3b6fb5; }
-#rpc-log summary .p { color: var(--faint); }
-#rpc-log pre { margin: 2px 0 6px; white-space: pre-wrap; word-break: break-all; color: var(--ink2); }
-#rpc-form { padding: 6px 12px; border-top: 1px solid var(--line); }
-#rpc-form input { width: 100%; padding: 5px 9px; border: 1px solid var(--line); border-radius: 8px; font: 12px var(--mono); outline: 0; }
 #toast { position: fixed; left: 50%; top: 16px; transform: translateX(-50%); background: var(--toast); color: #fff; padding: 8px 16px; border-radius: 10px; font-size: 13.5px; z-index: 100; max-width: 70vw; }
 
 /* ---- narrow screens: the sidebar is a drawer over the conversation, starting below the top bar so its toggle stays reachable ---- */

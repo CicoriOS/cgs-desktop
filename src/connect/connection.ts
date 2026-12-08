@@ -200,6 +200,12 @@ export class RelayConnection {
 
   get host(): HostApi { return this.#mux.host; }
   get transport(): (childId: string) => RpcTransport { return this.#mux.transport; }
+  /** The relay endpoint this page dials, shown in the right side bar's Connection tab. */
+  get address(): string {
+    const url = new URL("/cgi/relay", this.#deps.origin);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    return `${url.protocol}//${url.host}${url.pathname}`;
+  }
 
   readonly subscribe = (cb: () => void): (() => void) => {
     this.#listeners.add(cb);

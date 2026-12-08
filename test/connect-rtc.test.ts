@@ -472,12 +472,12 @@ function viewUntil(check: () => void) {
   }, { interval: 2, timeout: 3000 });
 }
 
-test("the live App and composer stay mounted as the badge upgrades and immediately falls back on channel close", async () => {
+test("the live App and composer stay mounted as the transport upgrades and immediately falls back on channel close", async () => {
   const w = await setup();
   const doc = await mount(w, true);
-  const badge = () => doc.querySelector(".connect-transport")?.getAttribute("data-transport");
+  const transport = () => doc.querySelector(".connect-shell")?.getAttribute("data-transport");
   await viewUntil(() => {
-    expect(badge()).toBe("relay");
+    expect(transport()).toBe("relay");
     expect(doc.querySelector("#composer textarea")).not.toBeNull();
     expect(w.peer()?.remoteDescription?.sdp).toBe(ANSWER);
   });
@@ -485,13 +485,13 @@ test("the live App and composer stay mounted as the badge upgrades and immediate
   const area = doc.querySelector<HTMLTextAreaElement>("#composer textarea")!;
   const link = w.link();
   await act(async () => w.peer().dc.open());
-  await viewUntil(() => expect(badge()).toBe("p2p"));
+  await viewUntil(() => expect(transport()).toBe("p2p"));
   await act(async () => {
     await link.sayRtc({ k: "frame", cid: childA.id, text: JSON.stringify({ type: "extension_ui_request", method: "set_editor_text", text: "unsaved draft" }) });
   });
   await viewUntil(() => expect(area.value).toBe("unsaved draft"));
   await act(async () => w.peer().dc.close());
-  expect(badge()).toBe("relay");
+  expect(transport()).toBe("relay");
   expect(doc.querySelector(".connect-banner")).toBeNull();
   expect(doc.getElementById("app")).toBe(app);
   expect(doc.querySelector("#composer textarea")).toBe(area);
@@ -505,7 +505,7 @@ test("a browser without RTCPeerConnection shows a silent, usable Relay session",
   const w = await setup();
   const doc = await mount(w, false);
   await viewUntil(() => {
-    expect(doc.querySelector(".connect-transport")?.getAttribute("data-transport")).toBe("relay");
+    expect(doc.querySelector(".connect-shell")?.getAttribute("data-transport")).toBe("relay");
     expect(doc.querySelector("#composer textarea")).not.toBeNull();
   });
   expect(w.peer()).toBeUndefined();
