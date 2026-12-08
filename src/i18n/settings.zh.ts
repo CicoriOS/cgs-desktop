@@ -332,6 +332,8 @@ export const settingsZh = {
 
   "set.row.autoResume": "自动恢复会话",
   "set.row.autoResume.d": "启动后继续上次未完成的会话",
+  "set.row.autoArchive": "自动归档会话",
+  "set.row.autoArchive.d": "自动归档超过 7 天未更新的会话。已打开或手动恢复的会话会保留。",
   "set.row.crossSession": "允许读取其他会话",
   "set.row.crossSession.d": "智能体可以查阅你的历史会话",
   "set.row.ghWrites": "无需确认的 GitHub 写操作",

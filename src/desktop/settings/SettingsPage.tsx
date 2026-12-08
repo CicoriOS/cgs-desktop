@@ -1,5 +1,5 @@
 import { ArrowLeft, ChevronLeft, ExternalLink, Puzzle, Search, UserRound } from "lucide-react";
-import { Fragment, useLayoutEffect, useRef, useState, type ComponentType } from "react";
+import { Fragment, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import type { SettingsApi } from "../../core/settings";
 import { getLocale, useT } from "../../i18n";
 import { AccountAvatar } from "../../ui/AccountAvatar";
@@ -8,6 +8,7 @@ import { desktop } from "../../ui/desktop";
 import { cx } from "../../ui/format";
 import { isMobile } from "../../ui/viewport";
 import { WindowControls } from "../../ui/WindowControls";
+import { autoArchiveEnabled, setAutoArchiveEnabled, subscribeAutoArchive } from "../auto-archive";
 import { setSmartCompactEnabled, smartCompactEnabled } from "../smart-compact";
 import { SettingRow } from "./controls";
 import { AgentsPanel } from "./AgentsPanel";
@@ -40,6 +41,7 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api, p
   const [{ id: pageId, pluginId }, setPage] = useState<{ id: PageId | "desktop-plugins"; pluginId?: string }>({ id: "general" });
   const [query, setQuery] = useState("");
   const [values, setValues] = useState(defaultValues);
+  const autoArchive = useSyncExternalStore(subscribeAutoArchive, autoArchiveEnabled, autoArchiveEnabled);
   const [navOpen, setNavOpen] = useState(isMobile); // on a narrow screen the list and the page take turns
   const back = useRef<HTMLButtonElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -68,8 +70,12 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api, p
   };
   const press = () => actions.notify(t("set.dummy"));
   const renderRow = (row: Row) => <SettingRow key={row.id} row={row}
-    value={row.id === "set.row.autoCompact" ? smartCompactEnabled() : values[row.id]}
+    value={row.id === "set.row.autoArchive" ? autoArchive : row.id === "set.row.autoCompact" ? smartCompactEnabled() : values[row.id]}
     onChange={(v: Value) => {
+      if (row.id === "set.row.autoArchive") {
+        setAutoArchiveEnabled(v === true);
+        return;
+      }
       if (row.id === "set.row.autoCompact") {
         try { setSmartCompactEnabled(v === true); } catch { actions.notify(t("set.ui.compactSaveFailed")); return; }
       }

@@ -332,6 +332,8 @@ export const settingsEn: Record<keyof typeof settingsZh, string> = {
 
   "set.row.autoResume": "Resume sessions automatically",
   "set.row.autoResume.d": "Continue the unfinished session from last time at launch",
+  "set.row.autoArchive": "Auto-archive conversations",
+  "set.row.autoArchive.d": "Archive conversations inactive for more than 7 days. Open and manually restored conversations are kept.",
   "set.row.crossSession": "Allow reading other sessions",
   "set.row.crossSession.d": "The agent may look through your past sessions",
   "set.row.ghWrites": "GitHub writes without asking",

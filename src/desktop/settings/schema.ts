@@ -15,7 +15,6 @@ export type Value = boolean | number | string;
 /** A choice is a translated `set.opt.*` key, or text shown as it is (model names, "100%"). */
 export const isOpt = (choice: string): choice is OptId => choice in settingsZh;
 
-/** Language, theme and the dock auto-close switch are live preferences; other values only preview the control. */
 export type Control =
   | { kind: "toggle"; value: boolean }
   | { kind: "select"; value: string; options: string[] }
@@ -202,7 +201,10 @@ export const PAGES: Page[] = [
     group: "system",
     icon: RefreshCw,
     sections: [
-      { title: "set.sec.session", rows: [toggle("set.row.autoResume", true), toggle("set.row.crossSession", false)] },
+      {
+        title: "set.sec.session",
+        rows: [toggle("set.row.autoResume", true), toggle("set.row.autoArchive", true), toggle("set.row.crossSession", false)],
+      },
       {
         title: "set.sec.github",
         rows: [toggle("set.row.ghWrites", false), select("set.row.ghDispatch", "set.opt.ask", ASK), select("set.row.ghCancel", "set.opt.ask", ASK), select("set.row.ghRerun", "set.opt.ask", ASK)],

@@ -40,6 +40,18 @@ input, textarea, select { font: inherit; color: inherit; }
 .pad { padding: 8px 10px; }
 .i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
+@media (hover: hover) {
+  /* Keep specificity low so strips can still hide their scrollbars. */
+  *::-webkit-scrollbar { width: 5px; height: 5px; }
+  *::-webkit-scrollbar-track,
+  *::-webkit-scrollbar-corner { background: transparent; }
+  *::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+  *::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
+  *:hover::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text) 22%, transparent); }
+  *::-webkit-scrollbar-thumb:hover,
+  *::-webkit-scrollbar-thumb:active { background: color-mix(in srgb, var(--text) 42%, transparent); }
+}
+
 #app { display: flex; height: 100%; }
 .app-workspace { display: contents; }
 
