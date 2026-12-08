@@ -9,7 +9,7 @@ import { WorkspacePicker } from "../src/ui/WorkspaceDialog";
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function render(listing: Record<string, string[]>) {
+async function render(listing: Record<string, string[]>, onAddWorkspace?: (cwd: string) => void) {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   vi.stubGlobal("window", window);
   vi.stubGlobal("document", document);
@@ -18,7 +18,7 @@ async function render(listing: Record<string, string[]>) {
   const addWorkspace = vi.fn(async () => {});
   const client = { getState: () => initialState(), subscribe: () => () => {}, actions: { completePath, addWorkspace } as unknown as Actions } as unknown as Client;
   const root = createRoot(document.getElementById("root") as unknown as HTMLElement);
-  await act(async () => root.render(<ClientProvider client={client}><WorkspacePicker /></ClientProvider>));
+  await act(async () => root.render(<ClientProvider client={client}><WorkspacePicker onAddWorkspace={onAddWorkspace} /></ClientProvider>));
   const doc = document as unknown as Document;
   return { doc, completePath, addWorkspace, rows: () => Array.from(doc.querySelectorAll(".ws-row")) as HTMLElement[] };
 }
@@ -40,4 +40,13 @@ test("the box starts empty with the drives listed by name; a click goes into a d
   expect((doc.querySelector(".ws-go") as HTMLButtonElement).disabled).toBe(false);
   await act(async () => (doc.querySelector(".ws-go") as HTMLButtonElement).click());
   expect(addWorkspace).toHaveBeenCalledWith("C:\\Users");
+});
+
+test("a desktop workspace picker delegates the selected path to its tab-opening handler", async () => {
+  const onAddWorkspace = vi.fn();
+  const { doc, addWorkspace, rows } = await render({ "/": ["/work"] }, onAddWorkspace);
+  await act(async () => rows()[0]!.click());
+  await act(async () => (doc.querySelector(".ws-go") as HTMLButtonElement).click());
+  expect(onAddWorkspace).toHaveBeenCalledWith("/work");
+  expect(addWorkspace).not.toHaveBeenCalled();
 });

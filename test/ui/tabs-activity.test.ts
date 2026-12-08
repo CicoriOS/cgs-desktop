@@ -41,6 +41,26 @@ test("the tab runtime attaches, selects and releases the activity reporter with 
   expect(calls.at(-1)).toBe("dispose");
 });
 
+test("adding a workspace opens it in a new tab without navigating the active blank tab", async () => {
+  const addWorkspace = vi.fn(async (cwd: string) => ({ cwd }));
+  const runtime = new AppRuntime({
+    connect: () => fakeTransport().transport,
+    host: { ...fakeHost, addWorkspace },
+  });
+  try {
+    runtime.start();
+    const original = runtime.active!;
+    await runtime.addWorkspaceTab("/new-workspace");
+    expect(addWorkspace).toHaveBeenCalledWith("/new-workspace", undefined);
+    expect(runtime.tabs).toHaveLength(2);
+    expect(runtime.active).not.toBe(original);
+    expect(runtime.active?.cwd).toBe("/new-workspace");
+    expect(original.state.activeCwd).not.toBe("/new-workspace");
+  } finally {
+    runtime.dispose();
+  }
+});
+
 test("an import notification refreshes the sidebar even while the previous poll is in flight", async () => {
   const stale = Promise.withResolvers<Workspace[]>();
   const imported = [{ cwd: "/w", sessions: [{ id: "imported", path: "/s1.jsonl", title: "Imported", updatedAt: 1 }] }];

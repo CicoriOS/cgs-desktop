@@ -20,10 +20,10 @@ function trimDir(p: string): string {
 const intoDir = (dir: string) => (/[\\/]$/.test(dir) ? dir : `${dir}${dir.includes("\\") ? "\\" : "/"}`);
 
 /** The "add workspace" box in its own overlay: opened from the sidebar. */
-export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
+export function WorkspaceDialog({ onClose, onAddWorkspace }: { onClose: () => void; onAddWorkspace?: (cwd: string) => void }) {
   return (
     <div id="ws-dialog" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <WorkspacePicker onClose={onClose} />
+      <WorkspacePicker onClose={onClose} onAddWorkspace={onAddWorkspace} />
     </div>
   );
 }
@@ -32,7 +32,7 @@ export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
  * Spotlight-style box that suggests directories while an absolute path is typed. `onClose` is both what Escape does and what runs
  * after a workspace is added; without it (the first-run page, where this box replaces the message box) neither does anything.
  */
-export function WorkspacePicker({ onClose }: { onClose?: () => void }) {
+export function WorkspacePicker({ onClose, onAddWorkspace }: { onClose?: () => void; onAddWorkspace?: (cwd: string) => void }) {
   const t = useT();
   const actions = useActions();
   const [value, setValue] = useState("");
@@ -63,7 +63,8 @@ export function WorkspacePicker({ onClose }: { onClose?: () => void }) {
     const cwd = trimDir(p);
     if (!isAbsolutePath(cwd)) return;
     onClose?.();
-    void actions.addWorkspace(cwd);
+    if (onAddWorkspace) onAddWorkspace(cwd);
+    else void actions.addWorkspace(cwd);
   };
 
   /** Goes into a directory: the box then shows what is inside it; nothing is added. */

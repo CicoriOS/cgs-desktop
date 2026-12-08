@@ -36,7 +36,7 @@ const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).inclu
 const isOnSidebar = (e: DragEvent) => e.target instanceof Element && e.target.closest(`[data-drop="${WORKSPACE_DROP}"]`) !== null;
 
 /** Desktop only: files and folders dropped on the window become workspaces and references (the browser has no paths to offer). */
-export function useFileDrop(enabled = true) {
+export function useFileDrop(enabled = true, onAddWorkspace?: (cwd: string) => Promise<void>) {
   const actions = useActions();
   useEffect(() => {
     const shell = desktop;
@@ -59,7 +59,10 @@ export function useFileDrop(enabled = true) {
       const onSidebar = isOnSidebar(e);
       void shell.inspectDrop(files).then(async (paths) => {
         const plan = planDrop(paths.map((p, i) => ({ ...p, image: files[i]!.type.startsWith("image/") })), onSidebar);
-        for (const dir of plan.workspaces) await actions.addWorkspace(dir);
+        for (const dir of plan.workspaces) {
+          if (onAddWorkspace) await onAddWorkspace(dir);
+          else await actions.addWorkspace(dir);
+        }
         if (plan.refs.length) actions.restoreDraft("", undefined, plan.refs);
       });
     };
@@ -72,5 +75,5 @@ export function useFileDrop(enabled = true) {
       document.removeEventListener("drop", drop);
       setTarget(false);
     };
-  }, [actions, enabled]);
+  }, [actions, enabled, onAddWorkspace]);
 }

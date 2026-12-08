@@ -32,12 +32,13 @@ export const INITIAL_VIEW_UI: ViewUi = { right: false };
  * `active` is false for a background tab: its DOM stays mounted but hidden, and global drop handling belongs to the
  * visible tab only. `tab` is absent in the PWA, where there is no TabSession.
  */
-export function ConversationView({ active = true, dialogActive, tab, ui, onClose }: {
+export function ConversationView({ active = true, dialogActive, tab, ui, onClose, onAddWorkspace }: {
   active?: boolean;
   dialogActive?: boolean;
   tab?: TabSession;
   ui: ViewUi;
   onClose?: () => void;
+  onAddWorkspace?: (cwd: string) => Promise<void>;
 }) {
   const t = useT();
   const empty = useClientState((s) => s.turns.length === 0 && !s.loading); // while a history loads the page is not "new"
@@ -155,7 +156,7 @@ export function ConversationView({ active = true, dialogActive, tab, ui, onClose
     });
   }, [session, historyLoading, subagentList]);
 
-  useFileDrop(active);
+  useFileDrop(active, onAddWorkspace);
 
   // Track scroll position, free upward drag, COT manual toggle detach, and window resize anchoring (ADR 0083 §2).
   useEffect(() => {
@@ -294,7 +295,7 @@ export function ConversationView({ active = true, dialogActive, tab, ui, onClose
           )}
           <Dock active={active} onOpenSubagent={openSubagent} />
           {!readOnly && <DialogHost active={dialogActive ?? active} />}
-          {noWorkspace ? <div className="ws-first"><WorkspacePicker /></div> : (!readOnly || reconnecting) && !workspacesPending && <Composer />}
+          {noWorkspace ? <div className="ws-first"><WorkspacePicker onAddWorkspace={onAddWorkspace ? (cwd) => void onAddWorkspace(cwd) : undefined} /></div> : (!readOnly || reconnecting) && !workspacesPending && <Composer />}
         </div>
         {showWorkspaceHint && (
           <div className="composer-ws" title={displayCwd} aria-label={t("composer.workspaceDir", { dir: displayCwd })}>

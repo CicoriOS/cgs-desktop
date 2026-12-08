@@ -3,11 +3,12 @@
 // when `window.cgsDesktop` is present, so the web product keeps its single-conversation structure.
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ClientOptions } from "../../core/client";
-import type { HostApi, RpcTransport } from "../../core/types";
+import type { HomeChoice, HostApi, RpcTransport } from "../../core/types";
 import type { SettingsApi } from "../../core/settings";
 import { getEffectiveLocaleTag, getLocale, subscribeEffectiveLocale, t as translate, useT } from "../../i18n";
 import { ArchivePanel } from "../../desktop/ArchivePanel";
 import { archiveErrorText, createArchiveApi } from "../../desktop/archive";
+import { clearAutoArchiveExemption, exemptFromAutoArchive } from "../../desktop/auto-archive";
 import { resolveSafeguardLanguage, subscribeSafeguardLanguage } from "../../desktop/safeguard-language";
 import { TrashSessionDialog, type TrashSessionRequest } from "../../desktop/TrashDialog";
 import { ClientProvider, useClientState } from "../client-context";
@@ -144,6 +145,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
   const [side, setSide] = useState(() => !isMobile());
   const [uiByTab, setUiByTab] = useState<Record<string, ViewUi>>({});
   const [workspaceDialog, setWorkspaceDialog] = useState(false);
+  const [homeChoice, setHomeChoice] = useState<string>();
   const [settings, setSettings] = useState(false);
   const [archive, setArchive] = useState(false);
   const [confirmIncognito, setConfirmIncognito] = useState<TabSession>();
@@ -185,12 +187,26 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
     setWorkspaceDialog(true);
   }, [runtime]);
 
+  const addWorkspaceTab = useCallback(async (cwd: string, home?: HomeChoice) => {
+    try {
+      await runtime.addWorkspaceTab(cwd, home);
+      setHomeChoice(undefined);
+    } catch (error) {
+      if (error instanceof Error && error.message === "home_choice_required") {
+        setHomeChoice(cwd);
+      } else {
+        active?.client.actions.notify(error instanceof Error ? error.message : String(error));
+      }
+    }
+  }, [active, runtime]);
+
   const openSettings = useCallback(() => setSettings(true), []);
 
   const archiveNow = useCallback(async (sessionPath: string, cwd: string, tabId?: string) => {
     if (!archiveApi) return;
     try {
       await archiveApi.setArchived(sessionPath, true);
+      clearAutoArchiveExemption(sessionPath);
       if (tabId) {
         forgetUi(tabId);
         runtime.closeTab(tabId);
@@ -300,7 +316,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
       if (archiveApi) setTrashRequest({ sessionPath, cwd, title, active: false });
     },
   };
-  const overlayOpen = settings || archive || workspaceDialog || Boolean(confirmIncognito) || Boolean(busyArchive) || Boolean(trashRequest);
+  const overlayOpen = settings || archive || workspaceDialog || Boolean(homeChoice) || Boolean(confirmIncognito) || Boolean(busyArchive) || Boolean(trashRequest);
 
   return (
     <div id="app" className={cx((empty || active.incognito && !active.state.turns.length) && "empty", !side && !noWorkspace && "side-hidden")}>
@@ -341,6 +357,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
                         tab={tab}
                         ui={uiOf(tab)}
                         onClose={() => patchUi(tab.id, { right: false })}
+                        onAddWorkspace={addWorkspaceTab}
                       />
                     </ClientProvider>
                   </TabDraftContext.Provider>
@@ -349,8 +366,27 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
             })}
           </div>
         </div>
-        {workspaceDialog && <WorkspaceDialog onClose={() => setWorkspaceDialog(false)} />}
+        {workspaceDialog && <WorkspaceDialog onClose={() => setWorkspaceDialog(false)} onAddWorkspace={(cwd) => void addWorkspaceTab(cwd)} />}
       </div>
+      {homeChoice && (
+        <div id="ws-dialog" onMouseDown={(event) => event.target === event.currentTarget && setHomeChoice(undefined)}>
+          <div className="ws-card home-choice" role="alertdialog" aria-label={t("home.title")}>
+            <div className="home-title">{t("home.title")}</div>
+            <p className="home-body">{t("home.body", { dir: homeChoice })}</p>
+            <div className="home-options">
+              <button type="button" onClick={() => void addWorkspaceTab(homeChoice, "temp")}>
+                <b>{t("home.temp")}</b>
+                <small>{t("home.temp.d")}</small>
+              </button>
+              <button type="button" onClick={() => void addWorkspaceTab(homeChoice, "work")}>
+                <b>{t("home.work")}</b>
+                <small>{t("home.work.d")}</small>
+              </button>
+            </div>
+            <div className="dlg-btns"><button type="button" onClick={() => setHomeChoice(undefined)}>{t("dialog.dismiss")}</button></div>
+          </div>
+        </div>
+      )}
       {confirmIncognito && (
         <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setConfirmIncognito(undefined)}>
           <div className="ws-card" role="alertdialog" aria-label={t("tabs.incognito.close.title")}>
@@ -388,6 +424,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
                   const pending = busyArchive;
                   setBusyArchive(undefined);
                   void archiveApi.setArchived(pending.sessionPath, true, true).then(() => {
+                    clearAutoArchiveExemption(pending.sessionPath);
                     if (pending.tabId) {
                       forgetUi(pending.tabId);
                       runtime.closeTab(pending.tabId);
@@ -421,6 +458,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
             void runtime.openSession(sessionPath, cwd);
           }}
           onSessionsChanged={(change) => {
+            if (change.kind === "restore") exemptFromAutoArchive(change.sessionPath, Date.now());
             runtime.refresh();
             if (change.kind === "trash") runtime.closeSessionTabs(change.sessionPath);
           }}

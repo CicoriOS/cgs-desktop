@@ -2,7 +2,8 @@
 // lifecycle rules that keep the host's child limit from being exhausted by idle background tabs. Nothing here is used by
 // the web client or the PWA; the desktop imports this module only.
 import { createClient, type ClientOptions } from "../../core/client";
-import type { ChildStatus, ChildTiming, ClientState, DeviceAccountSnapshot, Dialog, HostApi, RpcTransport, SessionClient, Workspace } from "../../core/types";
+import type { ChildStatus, ChildTiming, ClientState, DeviceAccountSnapshot, Dialog, HomeChoice, HostApi, RpcTransport, SessionClient, Workspace } from "../../core/types";
+import { createAutoArchiver } from "../../desktop/auto-archive";
 import type { DesktopTabs, TabWindowPayload } from "../../desktop/protocol";
 import type { PluginActivityReporter, SessionControlCommand } from "../../desktop/plugin-activity";
 import { DraftController, type TabDraft } from "./draft";
@@ -187,6 +188,9 @@ export class AppRuntime {
   #account?: DeviceAccountSnapshot;
   #device = "";
   #workspacesLoaded = false;
+  #childrenLoaded = false;
+  #autoArchive?: ReturnType<typeof createAutoArchiver>;
+  #autoArchiveRunning = false;
   #info?: { cwd: string; device?: string };
   #childrenAt = 0;
   #sessionsAt = 0;
@@ -221,6 +225,7 @@ export class AppRuntime {
     this.#activity = deps.activity;
     this.#onAttention = deps.onAttention;
     this.tabWindow = deps.tabWindow === true;
+    if (!this.tabWindow && typeof deps.host.archiveSession === "function") this.#autoArchive = createAutoArchiver(deps.host);
     this.host = this.#makeHost();
     this.#stopAccountWatch = deps.host.watchAccount?.((account) => {
       this.#account = account ?? undefined;
@@ -344,6 +349,13 @@ export class AppRuntime {
     const target = cwd || (active && !active.incognito ? active.cwd : "") || this.#workspaces[0]?.cwd;
     if (!target) return undefined;
     return this.create({ cwd: target, mode: "new" });
+  }
+
+  /** Register a workspace and open it in its own tab instead of navigating the current conversation. */
+  async addWorkspaceTab(cwd: string, home?: HomeChoice): Promise<void> {
+    const added = await this.#rawHost.addWorkspace(cwd, home);
+    await this.refreshSessions();
+    this.create({ cwd: added.cwd, mode: "new" });
   }
 
   /** The sidebar's incognito entry: the host runs it in the system temporary directory and never writes a session file. */
@@ -825,6 +837,10 @@ export class AppRuntime {
           this.#children = children;
           this.bump();
         }
+        if (!this.#childrenLoaded) {
+          this.#childrenLoaded = true;
+          if (!this.#sessionsCall) void this.#sweepAutoArchive();
+        }
         return children;
       },
       (error) => {
@@ -852,6 +868,7 @@ export class AppRuntime {
           this.bump();
         }
         if (!this.#lastActiveCwd && workspaces.length > 0) this.touchActiveWorkspace();
+        void this.#sweepAutoArchive();
         return workspaces;
       },
       (error) => {
@@ -862,6 +879,25 @@ export class AppRuntime {
     );
     this.#sessionsCall = call;
     return call;
+  }
+
+  async #sweepAutoArchive(): Promise<void> {
+    if (!this.#autoArchive || this.#disposed || !this.#childrenLoaded || !this.#workspacesLoaded || this.#autoArchiveRunning) return;
+    this.#autoArchiveRunning = true;
+    try {
+      const archived = await this.#autoArchive({
+        workspaces: this.#workspaces,
+        openPaths: this.openPaths(),
+        children: this.#children,
+        skipPaths: this.#opening,
+      }, (path) => !this.#disposed && !this.#opening.has(path)
+        && !this.tabs.some((tab) => tab.sessionPath === path)
+        && !this.#children.some((child) => child.sessionPath === path));
+      // Keep the guard through this refresh so its own snapshot cannot start another sweep.
+      if (archived > 0) await this.refreshSessions();
+    } finally {
+      this.#autoArchiveRunning = false;
+    }
   }
 
   #refreshAccount(): Promise<DeviceAccountSnapshot | undefined> {
