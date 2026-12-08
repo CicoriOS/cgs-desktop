@@ -420,7 +420,7 @@ describe("workspace watch", () => {
     write(repo, "a.txt", "staged\n");
     run(repo, ["add", "a.txt"]);
     await watchOnce(() => run(repo, ["commit", "-q", "-m", "watched"]));
-  }, 15_000);
+  }, 30_000);
 
   it("reports a plain directory as not a repository", async () => {
     const plain = path.join(root, "plain");

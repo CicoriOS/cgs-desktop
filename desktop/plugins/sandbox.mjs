@@ -47,8 +47,8 @@ if (required.size) throw new Error("Missing sandbox environment: " + [...require
 `;
 
 function probeSource(platformChecks, windows) {
-  const tcpDeniedErrors = ["EACCES", "EPERM"];
-  if (!windows) tcpDeniedErrors.push("EADDRNOTAVAIL", "ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED");
+  const tcpDeniedErrors = ["EACCES", "EPERM", "ECONNREFUSED"];
+  if (!windows) tcpDeniedErrors.push("EADDRNOTAVAIL", "ENETUNREACH", "EHOSTUNREACH");
 
   // Winsock can report a successful UDP send even when AppContainer drops the packet.
   return `
@@ -300,8 +300,18 @@ function windowsBackend(command, bun, runtimeDir) {
 
 async function probeBackend(backend, stateDir) {
   // Test against real host resources, but never read or modify any actual user data.
+  const windows = process.platform === "win32";
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "cgs-plugin-probe-"));
-  const server = createServer((socket) => socket.destroy());
+  let acceptedTcp = false;
+  const server = createServer((socket) => {
+    if (windows) {
+      acceptedTcp = true;
+      socket.on("error", () => socket.destroy());
+      socket.destroySoon();
+    } else {
+      socket.destroy();
+    }
+  });
   let host;
   let output;
   try {
@@ -310,7 +320,6 @@ async function probeBackend(backend, stateDir) {
     fs.writeFileSync(hostFile, "host-only", { mode: 0o600 });
     const root = path.join(scratch, "bundle");
     // Reuse one distinct Windows probe SID. A new SID on every boot would grow the Bun/runtime ACLs.
-    const windows = process.platform === "win32";
     const data = windows ? path.join(stateDir, ".sandbox-probe-data") : path.join(scratch, "data");
     fs.mkdirSync(root);
     fs.mkdirSync(data, { recursive: true, mode: 0o700 });
@@ -326,9 +335,24 @@ async function probeBackend(backend, stateDir) {
     });
     const { port } = server.address();
     const nonLoopback = Object.values(os.networkInterfaces()).flat().find((address) => address.family === "IPv4" && !address.internal);
+    const addresses = nonLoopback ? ["127.0.0.1", nonLoopback.address] : ["127.0.0.1"];
+    if (windows) {
+      // Winsock can report ECONNREFUSED for AppContainer isolation. Confirm the listener accepts both host routes.
+      for (const address of addresses) {
+        await new Promise((resolve, reject) => {
+          const socket = connect({ host: address, port });
+          socket.once("error", reject);
+          // The listener's FIN confirms it accepted the connection.
+          socket.once("end", resolve);
+          socket.setTimeout(2_000, () => socket.destroy(new Error(`Host TCP probe timed out for ${address}:${port}`)));
+          socket.resume();
+        });
+      }
+      acceptedTcp = false;
+    }
     const probe = {
       hostFile, port, marker, bun: backend.bun, dataDir: backend.data ?? dataDir, env: backend.envKeys,
-      addresses: nonLoopback ? ["127.0.0.1", nonLoopback.address] : ["127.0.0.1"],
+      addresses,
       namespaces: backend.namespaces,
       appContainerRoot: windows ? path.join(
         process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "Packages", windowsContainerName(dataDir), "AC",
@@ -336,6 +360,7 @@ async function probeBackend(backend, stateDir) {
     };
     const spec = backend.launch(bundle, dataDir, [path.join(backend.bundle ?? bundle, "probe.mjs"), JSON.stringify(probe)]);
     const result = await runProcess({ ...spec, timeoutMs: 8_000 });
+    if (windows && acceptedTcp) throw new Error("Sandbox reached the host TCP listener");
     if (result.code !== 0 || result.stdout.trim() !== PROBE_OK) {
       const status = result.timedOut ? "timed out" : result.error ? `could not start: ${result.error}`
         : result.signal ? `terminated by ${result.signal}` : `exited with status ${result.code} without confirming isolation`;
