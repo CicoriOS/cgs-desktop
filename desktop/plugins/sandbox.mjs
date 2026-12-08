@@ -46,11 +46,14 @@ for (const [name, value] of Object.entries(process.env)) {
 if (required.size) throw new Error("Missing sandbox environment: " + [...required].join(", "));
 `;
 
-function probeSource(platformChecks) {
+function probeSource(platformChecks, windows) {
+  const tcpDeniedErrors = ["EACCES", "EPERM"];
+  if (!windows) tcpDeniedErrors.push("EADDRNOTAVAIL", "ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED");
+
+  // Winsock can report a successful UDP send even when AppContainer drops the packet.
   return `
 import { spawn } from "node:child_process";
-import { createSocket } from "node:dgram";
-import { readFileSync, writeFileSync } from "node:fs";
+${windows ? "" : 'import { createSocket } from "node:dgram";\n'}import { readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import path from "node:path";
 const probe = JSON.parse(process.argv.at(-1));
@@ -73,14 +76,14 @@ for (const host of probe.addresses) {
   await new Promise((resolve, reject) => {
     const socket = connect({ host, port: probe.port });
     socket.once("error", (error) => {
-      if (["EACCES", "EPERM", "EADDRNOTAVAIL", "ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED"].includes(error.code)) resolve();
+      if (${JSON.stringify(tcpDeniedErrors)}.includes(error.code)) resolve();
       else reject(error);
     });
     socket.once("connect", () => {
       socket.destroy();
       reject(new Error("Sandbox established a direct TCP connection"));
     });
-  });
+  });${windows ? "" : `
   await new Promise((resolve, reject) => {
     const socket = createSocket("udp4");
     const finish = (error) => {
@@ -93,7 +96,7 @@ for (const host of probe.addresses) {
     };
     socket.on("error", finish);
     socket.send("probe", probe.port, host, finish);
-  });
+  });`}
 }
 await new Promise((resolve, reject) => {
   // The executable is the running Bun, not a binary that might simply be absent from the sandbox.
@@ -316,7 +319,7 @@ async function probeBackend(backend, stateDir) {
     const bundle = fs.realpathSync.native(root);
     const marker = path.basename(scratch);
     output = path.join(dataDir, marker);
-    fs.writeFileSync(path.join(bundle, "probe.mjs"), probeSource(backend.checks));
+    fs.writeFileSync(path.join(bundle, "probe.mjs"), probeSource(backend.checks, windows));
     await new Promise((resolve, reject) => {
       server.once("error", reject);
       server.listen(0, "0.0.0.0", resolve);
