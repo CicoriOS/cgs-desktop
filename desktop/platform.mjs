@@ -95,6 +95,20 @@ export function withBunPath(env, bun, platform = process.platform) {
   return { ...env, [key]: current ? `${dir}${delimiter}${current}` : dir };
 }
 
+/** Append a fallback directory (e.g. bundled tools) to the end of PATH so user-installed tools still take precedence. */
+export function withAppendedPath(env, dir, platform = process.platform) {
+  if (!dir) return env;
+  const key = platform === "win32" ? Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH" : "PATH";
+  const current = env[key];
+  const delimiter = delimiterOf(platform);
+  if (current) {
+    const entries = current.split(delimiter).filter(Boolean);
+    if (entries.includes(dir)) return env;
+    return { ...env, [key]: `${current}${delimiter}${dir}` };
+  }
+  return { ...env, [key]: dir };
+}
+
 /**
  * `<root>/packages/connect/src/desktop/sidecar.ts` for the resolved `cgs` (the published package keeps this layout).
  * POSIX: `~/.bun/bin/cgs` is a link into the package. Windows: bun installs a `cgs.exe` shim that is not a link, so the

@@ -1,5 +1,6 @@
 // The Electron shell: a window around the web client and nothing else. All UI is the Vite + React app in src/, so every change to the
 // web client shows up here unchanged (architecture.md: the main process only supervises).
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +13,8 @@ import { SHELL_SYNC, createCliSync, registerCliSyncIpc, restartConfirmer } from 
 import { CORE_CHANNELS, createCoreUpdate, registerCoreUpdateIpc } from "./core-update.mjs";
 import { prepareLocalHost, requestHost, shutdownLocalHost, startLocalHost } from "./host-ipc.mjs";
 import { createImagePreview } from "./image-preview.mjs";
-import { resolveBun } from "./platform.mjs";
+import { resolveBun, withAppendedPath } from "./platform.mjs";
+import { bundledToolsDir } from "./toolchain/paths.mjs";
 import { startDesktopPlugins } from "./plugins/desktop.mjs";
 import { pluginScheme } from "./plugins/surfaces.mjs";
 import { createTabWindows } from "./tab-windows.mjs";
@@ -39,6 +41,13 @@ const guardModule = app.isPackaged
 if (app.isPackaged && packageMetadata.cgsBaseUrl && !process.env.CGS_BASE_URL?.trim()) {
   process.env.CGS_BASE_URL = packageMetadata.cgsBaseUrl;
 }
+if (process.platform === "win32" || (process.platform === "linux" && !process.env.APPIMAGE)) {
+  const toolsDir = bundledToolsDir({ env: process.env, resourcesPath: process.resourcesPath });
+  if (fsSync.existsSync(toolsDir)) {
+    Object.assign(process.env, withAppendedPath(process.env, toolsDir, process.platform));
+  }
+}
+
 
 if (!app.requestSingleInstanceLock()) app.exit(0);
 

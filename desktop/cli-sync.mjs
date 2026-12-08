@@ -8,7 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BunInstallError, installBun, installBundledBun, isAppImagePath } from "./bun-install.mjs";
-import { bunCandidates, cgsCandidates, sidecarModuleFor, withBunPath } from "./platform.mjs";
+import { bunCandidates, cgsCandidates, sidecarModuleFor, withAppendedPath, withBunPath } from "./platform.mjs";
+import { bundledToolsDir } from "./toolchain/paths.mjs";
 import { runProcess } from "./run-process.mjs";
 import { createToolchain, ToolchainError } from "./toolchain/install.mjs";
 import { CliReleaseError, latestCliVersion, registriesWithCli } from "./cli-release.mjs";
@@ -426,6 +427,10 @@ export function createCliSync({
       const dirs = (env.PATH ?? "").split(":");
       const stable = dirs.filter((dir) => !isAppImagePath(realpathOf(path.join(dir, "bun"), io), env));
       if (stable.length !== dirs.length) childEnv = { ...env, PATH: stable.join(":") };
+    }
+    if ((resourcesPath || childEnv.CGS_TOOLS_DIR?.trim()) && (platform === "win32" || (platform === "linux" && !env.APPIMAGE))) {
+      const toolsDir = bundledToolsDir({ env: childEnv, resourcesPath });
+      if (io.existsSync(toolsDir)) childEnv = withAppendedPath(childEnv, toolsDir, platform);
     }
     let read = found && await readCgsVersion({ cgs: found.path, spawn, env: childEnv, platform });
     let bun;
