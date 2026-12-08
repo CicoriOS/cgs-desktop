@@ -276,19 +276,14 @@ test("a revoked saved browser returns a previously live app to the gate", async 
   expect(doc.getElementById("app")).toBeNull();
 });
 
-test("the gate switches language and light/dark theme without leaving the page", async () => {
+test("the gate follows the browser language and toggles light/dark theme without leaving the page", async () => {
   const { doc, root } = viewDom();
   setLocale("en");
   setTheme("light");
   await act(async () => root.render(createElement(MissingPage)));
   const card = doc.querySelector(".connect-card");
-  const lang = doc.querySelector<HTMLButtonElement>(".connect-controls .lang")!;
   const theme = doc.querySelector<HTMLButtonElement>(".connect-theme")!;
-  expect(lang.textContent).toBe("中");
-  expect(card?.querySelector("h1")?.textContent).toBe(t("connect.missing.title"));
-  await act(async () => lang.click());
-  expect(doc.documentElement.lang).toBe("zh-CN");
-  expect(lang.textContent).toBe("EN");
+  expect(doc.querySelector(".connect-controls .lang")).toBeNull();
   expect(card?.querySelector("h1")?.textContent).toBe(t("connect.missing.title"));
   expect(theme.getAttribute("aria-label")).toBe(t("connect.theme.toggle"));
   await act(async () => theme.click());

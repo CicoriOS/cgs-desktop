@@ -69,6 +69,14 @@ class LoopbackPeer {
   }
   async setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> { this.remoteDescription = description; }
   async addIceCandidate(candidate: RTCIceCandidateInit): Promise<void> { this.ice.push(candidate); }
+  async getStats(): Promise<RTCStatsReport> {
+    // The browser's view after ICE: one selected pair whose remote side is the device's public address.
+    return new Map(Object.entries({
+      transport: { id: "transport", type: "transport", selectedCandidatePairId: "pair-1" },
+      "pair-1": { id: "pair-1", type: "candidate-pair", state: "succeeded", nominated: true, remoteCandidateId: "remote-1" },
+      "remote-1": { id: "remote-1", type: "candidate", address: "203.0.113.7", port: 41000, protocol: "udp" },
+    })) as unknown as RTCStatsReport;
+  }
   close(): void { this.closed = true; }
 }
 
@@ -315,6 +323,7 @@ test("Relay is live before RTC, then the switch barrier orders inbound frames an
 
   peer.dc.open();
   await until(() => expect(c.getSnapshot().transport).toBe("p2p"));
+  await until(() => expect(c.peer).toBe("203.0.113.7:41000 udp"));
   await link.sayRtc({ k: "frame", cid: childA.id, text: "first P2P" });
   await link.sayRelay({ k: "frame", cid: childA.id, text: "last relay" });
   await until(() => expect(received).toEqual(["last relay"]));
@@ -351,6 +360,7 @@ test("a throw after the first chunk replays the whole message and sends queued t
   await until(() => expect(peer.remoteDescription?.sdp).toBe(ANSWER));
   peer.dc.open();
   await until(() => expect(c.getSnapshot().transport).toBe("p2p"));
+  await until(() => expect(c.peer).toBe("203.0.113.7:41000 udp"));
   const stream = c.transport(childA.id);
   const received: string[] = [];
   stream.onFrame((text) => received.push(text));
@@ -383,6 +393,7 @@ test.each(["close", "delivery timeout"] as const)("DataChannel %s replays queued
   await until(() => expect(peer.remoteDescription?.sdp).toBe(ANSWER));
   peer.dc.open();
   await until(() => expect(c.getSnapshot().transport).toBe("p2p"));
+  await until(() => expect(c.peer).toBe("203.0.113.7:41000 udp"));
   const stream = c.transport(childA.id);
   const received: string[] = [];
   stream.onFrame((text) => received.push(text));
@@ -418,6 +429,7 @@ test("an overdue Relay marker triggers ordered replay without delivering buffere
   await until(() => expect(peer.remoteDescription?.sdp).toBe(ANSWER));
   peer.dc.open();
   await until(() => expect(c.getSnapshot().transport).toBe("p2p"));
+  await until(() => expect(c.peer).toBe("203.0.113.7:41000 udp"));
   await link.sayRtc({ k: "frame", cid: childA.id, text: "first P2P" });
   expect(received).toEqual([]);
   await link.sayRelay({ k: "frame", cid: childA.id, text: "last Relay" });

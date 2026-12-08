@@ -138,8 +138,6 @@ input, textarea, select { font: inherit; color: inherit; }
 .icon:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .icon:disabled { opacity: .45; }
 .icon.small { width: 26px; height: 26px; }
-.lang { height: 28px; min-width: 34px; padding: 0 8px; border-radius: 9px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
-.lang:hover { background: var(--hover); color: var(--text); }
 .scroller { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; position: relative; }
 .transcript { width: 100%; max-width: var(--chat-w); margin: 0 auto; padding: 8px 24px 24px; }
 .empty-hello { font-size: 28px; font-weight: 500; margin-bottom: 26px; text-align: center; }

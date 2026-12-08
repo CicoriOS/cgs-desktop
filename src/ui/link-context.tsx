@@ -11,8 +11,8 @@ export interface LinkMark {
 export interface LinkSnapshot {
   /** The path the session actually uses; undefined before the first ready and while the link is down. */
   mode?: "p2p" | "relay";
-  /** The relay endpoint this page dials, e.g. `wss://host/cgi/relay`. */
-  address: string;
+  /** Where traffic goes: the P2P peer's `ip:port proto` when the path is P2P, the relay endpoint only over the relay. */
+  address?: string;
   /** The device identity the user confirmed; empty until the handshake shows it. */
   fingerprint: readonly LinkMark[];
 }

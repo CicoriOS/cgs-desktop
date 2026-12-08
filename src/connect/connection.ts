@@ -157,6 +157,8 @@ export class RelayConnection {
   #session: BrowserSession | null = null;
   #rtc: RtcUpgrade | null = null;
   #rtcDelivery: RtcDelivery | null = null;
+  /** The P2P peer's remote address while the data channel carries traffic (from the selected ICE pair). */
+  #peer?: string;
   #sid = "";
   #seq = 0;
   #inbound: Promise<void> = Promise.resolve();
@@ -206,6 +208,8 @@ export class RelayConnection {
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     return `${url.protocol}//${url.host}${url.pathname}`;
   }
+  /** Where P2P traffic actually goes, once known: `ip:port proto`. Undefined over the relay or before ICE stats land. */
+  get peer(): string | undefined { return this.#peer; }
 
   readonly subscribe = (cb: () => void): (() => void) => {
     this.#listeners.add(cb);
@@ -481,6 +485,7 @@ export class RelayConnection {
     this.#clearProbe();
     this.#rtc?.close();
     this.#rtc = null;
+    this.#peer = undefined;
     this.#rtcDelivery?.close();
     this.#rtcDelivery = null;
     const socket = this.#socket;
@@ -741,8 +746,14 @@ export class RelayConnection {
       }),
       receive: (message) => this.#message(message),
       ended: () => {
+        this.#peer = undefined;
         this.#enqueue((s, generation) => this.#replayRtc(s, generation));
         this.#setTransport("relay");
+      },
+      peer: (address) => {
+        if (this.#peer === address) return;
+        this.#peer = address;
+        this.#notify();
       },
       diagnostic: (event, reason) => this.#record({ event, epoch, ...(reason ? { reason } : {}) }),
     });

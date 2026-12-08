@@ -52,7 +52,7 @@ export function LinkPane({ link }: { link: LinkSnapshot }) {
         </div>
         <div className="link-row">
           <dt>{t("link.address")}</dt>
-          <dd className="link-address">{link.address}</dd>
+          <dd className="link-address">{link.address ?? t("link.unknown")}</dd>
         </div>
         <div className="link-row">
           <dt>{t("link.fingerprint")}</dt>

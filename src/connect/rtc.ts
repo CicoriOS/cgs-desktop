@@ -23,6 +23,8 @@ interface RtcHooks {
   switchOutbound(): void;
   receive(message: WireMessage): void;
   ended(): void;
+  /** The selected ICE pair's remote address once the data channel is carrying traffic, e.g. "203.0.113.7:41000 udp". */
+  peer?(address: string): void;
   diagnostic(event: RtcDiagnostic, reason?: RtcEndReason): void;
 }
 
@@ -49,6 +51,8 @@ export class RtcUpgrade {
   #stopped = false;
   #disposed = false;
   #end?: RtcEnd;
+  /** Remote address of the selected candidate pair; read once the pair is nominated, for the Connection panel. */
+  #peer?: string;
 
   constructor(
     readonly epoch: number,
@@ -59,6 +63,7 @@ export class RtcUpgrade {
 
   get active(): boolean { return this.#active; }
   get stopping(): boolean { return this.#stopped; }
+  get peer(): string | undefined { return this.#peer; }
 
   async start(): Promise<void> {
     if (this.#stopped) return;
@@ -70,6 +75,7 @@ export class RtcUpgrade {
       this.#upgradeTimer = this.deps.setTimeout(() => this.#stop("timeout"), this.deps.upgradeTimeoutMs ?? UPGRADE_MS);
       pc.oniceconnectionstatechange = () => {
         if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed") this.#stop("ice_failed");
+        if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") void this.#readPeer();
       };
       pc.onicecandidate = ({ candidate }) => {
         if (this.#stopped || !candidate) return;
@@ -193,6 +199,38 @@ export class RtcUpgrade {
     if (!this.#offered || this.#probed || this.#stopped) return;
     this.#probed = true;
     void this.send({ k: "rtc_switch", epoch: this.epoch, target: "p2p" });
+    void this.#readPeer();
+  }
+
+  /** The nominated candidate pair's remote address, from the browser's stats: what the Connection panel shows instead of the relay URL. */
+  async #readPeer(): Promise<void> {
+    const pc = this.#pc;
+    if (!pc || this.#stopped) return;
+    try {
+      const report = await pc.getStats();
+      if (this.#stopped) return;
+      const candidates = new Map<string, { address?: string; ip?: string; port?: number; protocol?: string }>();
+      let selected: string | undefined;
+      report.forEach((stat) => {
+        if (stat.type === "transport") selected = (stat as RTCTransportStats).selectedCandidatePairId;
+        else if (stat.type === "candidate") candidates.set(stat.id, stat as unknown as { address?: string; ip?: string; port?: number; protocol?: string });
+      });
+      let pair: RTCIceCandidatePairStats | undefined;
+      report.forEach((stat) => {
+        if (stat.type !== "candidate-pair" || this.#stopped) return;
+        const candidate = stat as RTCIceCandidatePairStats;
+        if (selected ? candidate.id === selected : candidate.state === "succeeded" && candidate.nominated) pair ??= candidate;
+      });
+      const remote = pair ? candidates.get(pair.remoteCandidateId) : undefined;
+      const address = remote?.address ?? remote?.ip;
+      if (!address || typeof remote?.port !== "number") return;
+      const next = `${address}:${remote.port}${remote.protocol ? ` ${remote.protocol}` : ""}`;
+      if (next === this.#peer) return;
+      this.#peer = next;
+      this.hooks.peer?.(next);
+    } catch {
+      /* stats are best effort: the panel keeps showing "unknown" rather than failing the upgrade */
+    }
   }
 
   async #read(data: unknown): Promise<void> {
@@ -248,6 +286,7 @@ export class RtcUpgrade {
     const pc = this.#pc;
     this.#dc = undefined;
     this.#pc = undefined;
+    this.#peer = undefined;
     this.#localIce = [];
     this.#remoteIce = [];
     if (dc) {

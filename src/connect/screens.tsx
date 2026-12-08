@@ -1,5 +1,5 @@
 import { type FormEvent, type ReactNode, useState } from "react";
-import { setLocale, useLocale, useT } from "../i18n";
+import { useLocale, useT } from "../i18n";
 import { setTheme, useTheme } from "../ui/theme";
 import type { DeviceMark, RelayConnection, RelayState } from "./connection";
 
@@ -23,9 +23,6 @@ export function Page({ children }: { children: ReactNode }) {
             <span>CGS Connect</span>
           </div>
           <div className="connect-controls">
-            <button type="button" className="lang" title={t("lang.switch")} aria-label={t("lang.switch")} onClick={() => setLocale(locale === "zh" ? "en" : "zh")}>
-              {locale === "zh" ? "EN" : "中"}
-            </button>
             <button type="button" className="connect-theme" title={t("connect.theme.toggle")} aria-label={t("connect.theme.toggle")} onClick={toggleTheme}>
               <span aria-hidden="true">◐</span>
             </button>

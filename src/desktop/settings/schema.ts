@@ -22,7 +22,7 @@ export type Control =
   | { kind: "number"; value: number; min: number; max: number; unit?: string }
   | { kind: "area"; value: string; rows: number }
   | { kind: "button"; label: OptId }
-  | { kind: "locale" | "theme" | "dockAutoClose" };
+  | { kind: "theme" | "dockAutoClose" };
 
 export interface Row {
   id: RowId;
@@ -62,7 +62,6 @@ export const PAGES: Page[] = [
       {
         title: "set.sec.interface",
         rows: [
-          { id: "set.row.language", control: { kind: "locale" } },
           toggle("set.row.openUrl", false),
           select("set.row.activeRun", "set.opt.queue", ["set.opt.queue", "set.opt.steer", "set.opt.ask"]),
           toggle("set.row.wordCompletion", true),

@@ -4,7 +4,7 @@ import { FEATURES } from "./features";
 import { desktop } from "./desktop";
 import { plainTitle } from "./format";
 import { SidebarLeftIcon, SidebarRightIcon } from "./icons";
-import { setLocale, useLocale, useT } from "../i18n";
+import { useT } from "../i18n";
 import { WindowControls } from "./WindowControls";
 
 /** Click the title to rename the session: Enter saves through omp's set_session_name, Esc cancels. omp never overwrites a name set this way. */
@@ -46,7 +46,6 @@ function Title() {
 
 export function Topbar({ onToggleSide, onToggleRight, inSession, firstRun }: { onToggleSide: () => void; onToggleRight: () => void; inSession: boolean; /** No workspace yet: no button here has anything to act on. */ firstRun: boolean }) {
   const t = useT();
-  const locale = useLocale();
   const showRightToggle = !firstRun && (FEATURES.rightPanel || inSession);
   return (
     <header id="topbar">
@@ -57,9 +56,6 @@ export function Topbar({ onToggleSide, onToggleRight, inSession, firstRun }: { o
       )}
       <Title />
       <span className="grow" />
-      {!desktop && <button type="button" className="lang" title={t("lang.switch")} onClick={() => setLocale(locale === "zh" ? "en" : "zh")}>
-        {locale === "zh" ? "EN" : "中"}
-      </button>}
       {showRightToggle && (
         <button type="button" className="icon" title={t("side.toggleRight")} onClick={onToggleRight}>
           <SidebarRightIcon />

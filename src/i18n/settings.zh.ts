@@ -207,8 +207,6 @@ export const settingsZh = {
   "set.row.logout": "退出登录",
   "set.row.logout.d": "这台设备上的登录会被撤销",
 
-  "set.row.language": "语言",
-  "set.row.language.d": "界面使用的语言",
   "set.row.openUrl": "自动打开链接",
   "set.row.openUrl.d": "智能体给出网址时直接在浏览器中打开",
   "set.row.activeRun": "运行中发送消息",
