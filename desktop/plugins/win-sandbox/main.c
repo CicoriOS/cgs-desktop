@@ -148,57 +148,6 @@ static DWORD child_environment(PCWSTR data, WCHAR **environment)
     return ERROR_SUCCESS;
 }
 
-static DWORD verify_lpac(HANDLE token, const char **operation)
-{
-    /* TokenIsLessPrivilegedAppContainer can return ERROR_INVALID_PARAMETER on
-       supported Windows builds. Check the token's effective package access
-       instead: LPAC must match ALL RESTRICTED APPLICATION PACKAGES but not
-       ALL APPLICATION PACKAGES. Everyone supplies the ordinary SID grant. */
-    enum { regular_access = 1, restricted_access = 2 };
-    SID everyone = { SID_REVISION, 1, SECURITY_WORLD_SID_AUTHORITY, { SECURITY_WORLD_RID } };
-    SID system = { SID_REVISION, 1, SECURITY_NT_AUTHORITY, { SECURITY_LOCAL_SYSTEM_RID } };
-    DWORD packages[SECURITY_MAX_SID_SIZE / sizeof(DWORD)], size = sizeof(packages);
-    union {
-        DWORD alignment;
-        ACL acl;
-        BYTE bytes[sizeof(ACL) + 3 * (sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + SECURITY_MAX_SID_SIZE)];
-    } dacl;
-    SECURITY_DESCRIPTOR descriptor;
-
-    *operation = "build LPAC verification descriptor";
-    if (!CreateWellKnownSid(WinBuiltinAnyPackageSid, NULL, packages, &size) ||
-        !InitializeAcl(&dacl.acl, sizeof(dacl.bytes), ACL_REVISION) ||
-        !AddAccessAllowedAce(&dacl.acl, ACL_REVISION, regular_access | restricted_access, &everyone) ||
-        !AddAccessAllowedAce(&dacl.acl, ACL_REVISION, regular_access, packages)) return GetLastError();
-    /* AddAccessAllowedAce copied the SID; change its final RID for the next ACE. */
-    *GetSidSubAuthority(packages, 1) = SECURITY_BUILTIN_PACKAGE_ANY_RESTRICTED_PACKAGE;
-    if (!AddAccessAllowedAce(&dacl.acl, ACL_REVISION, restricted_access, packages) ||
-        !InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) ||
-        !SetSecurityDescriptorOwner(&descriptor, &system, FALSE) ||
-        !SetSecurityDescriptorGroup(&descriptor, &system, FALSE) ||
-        !SetSecurityDescriptorDacl(&descriptor, TRUE, &dacl.acl, FALSE)) return GetLastError();
-
-    HANDLE identification;
-    *operation = "duplicate Bun token for LPAC access check";
-    if (!DuplicateTokenEx(token, TOKEN_QUERY, NULL, SecurityIdentification, TokenImpersonation,
-                          &identification)) return GetLastError();
-    GENERIC_MAPPING mapping = {0};
-    PRIVILEGE_SET privileges;
-    DWORD privilege_size = sizeof(privileges), granted;
-    BOOL allowed;
-    *operation = "verify Bun LPAC access";
-    DWORD error;
-    if (!AccessCheck(&descriptor, identification, MAXIMUM_ALLOWED, &mapping,
-                     &privileges, &privilege_size, &granted, &allowed)) {
-        error = GetLastError();
-    } else {
-        error = allowed && (granted & (regular_access | restricted_access)) == restricted_access
-                    ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
-    }
-    CloseHandle(identification);
-    return error;
-}
-
 static DWORD verify_child(HANDLE process, HANDLE job, PSID sid, const char **operation)
 {
     BOOL in_job;
@@ -208,7 +157,7 @@ static DWORD verify_child(HANDLE process, HANDLE job, PSID sid, const char **ope
 
     HANDLE token;
     *operation = "open Bun process token";
-    if (!OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &token)) return GetLastError();
+    if (!OpenProcessToken(process, TOKEN_QUERY, &token)) return GetLastError();
     DWORD length, error;
     TOKEN_GROUPS capabilities;
     union {
@@ -224,10 +173,8 @@ static DWORD verify_child(HANDLE process, HANDLE job, PSID sid, const char **ope
         *operation = "verify Bun has no capabilities";
         if (!GetTokenInformation(token, TokenCapabilities, &capabilities, sizeof(capabilities), &length)) {
             error = GetLastError();
-        } else if (capabilities.GroupCount) {
-            error = ERROR_ACCESS_DENIED;
         } else {
-            error = verify_lpac(token, operation);
+            error = capabilities.GroupCount ? ERROR_ACCESS_DENIED : ERROR_SUCCESS;
         }
     }
     CloseHandle(token);
@@ -272,25 +219,24 @@ static DWORD run_sandbox(HANDLE parent, PSID sid, PCWSTR bun, PCWSTR plugin, PCW
     startup.StartupInfo.hStdError = stdio[2];
 
     operation = "initialize process attributes";
-    InitializeProcThreadAttributeList(NULL, 5, 0, &size);
+    InitializeProcThreadAttributeList(NULL, 4, 0, &size);
     if (!size) goto failed_win32;
     startup.lpAttributeList = malloc(size);
     if (!startup.lpAttributeList) {
         error = ERROR_NOT_ENOUGH_MEMORY;
         goto done;
     }
-    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 5, 0, &size)) goto failed_win32;
+    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 4, 0, &size)) goto failed_win32;
     initialized = TRUE;
+    /* Keep standard AppContainer package access for Winsock initialization without granting any capabilities. */
     SECURITY_CAPABILITIES security = {0};
     security.AppContainerSid = sid;
     DWORD child_policy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
-    DWORD package_policy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
     /* The job is attached during CreateProcess, not after: even a hard kill during launch cannot orphan Bun. */
     if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof(job), NULL, NULL) ||
         !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, stdio, sizeof(stdio), NULL, NULL) ||
         !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &security, sizeof(security), NULL, NULL) ||
-        !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &child_policy, sizeof(child_policy), NULL, NULL) ||
-        !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &package_policy, sizeof(package_policy), NULL, NULL)) goto failed_win32;
+        !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &child_policy, sizeof(child_policy), NULL, NULL)) goto failed_win32;
 
     operation = "build Bun invocation";
     line = malloc(COMMAND_CAPACITY * sizeof(WCHAR));
@@ -309,7 +255,7 @@ static DWORD run_sandbox(HANDLE parent, PSID sid, PCWSTR bun, PCWSTR plugin, PCW
     if (error) goto done;
 
     operation = "create AppContainer process";
-    /* Detach from the console without affecting redirected stdio. CREATE_NO_WINDOW can fail during LPAC child initialization. */
+    /* Detach from the console without affecting redirected stdio. */
     if (!CreateProcessW(bun, line, NULL, NULL, TRUE,
                         EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
                         environment, plugin, &startup.StartupInfo, &process)) goto failed_win32;

@@ -205,7 +205,7 @@ started=$(/bin/ps -p "$worker" -o lstart=) || exit 125
         kill -KILL "$worker" 2>/dev/null
       fi
       exit
-    }
+    fi
     /bin/sleep 1
   done
 ) </dev/null >/dev/null 2>&1 &
