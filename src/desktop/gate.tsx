@@ -1,5 +1,5 @@
 // The signed-out page (ADR 0046 §4, ADR 0060): browser OAuth sign-in, in the app's own visual language.
-// The window has no frame, so the page keeps the same draggable title bar and window buttons as the rest of the shell.
+// The page keeps the same draggable title bar and platform-specific window chrome as the rest of the shell.
 // Every login action goes through `window.cgsDesktop.host` (`login.*`); nothing is fetched from the page.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type MessageKey, useT } from "../i18n";

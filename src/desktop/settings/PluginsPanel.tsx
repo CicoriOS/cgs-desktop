@@ -134,6 +134,7 @@ function PackageManager({ api, back }: { api: DesktopPlugins; back(): void }) {
           <div className="set-desc">{text.reviewFields.source}: {review.source}</div>
           {review.commit && <div className="set-desc">{text.reviewFields.commit}: {review.commit}</div>}
           {review.package?.installed && <div className="set-desc">{text.reviewFields.packageVersion}: {review.package.installed}</div>}
+          <p className="set-note">{text.sandboxReview}</p>
           <div className="set-label">{text.reviewFields.permissions}</div>
         {review.permissions.length === 0 ? (
           <div className="set-desc">{text.reviewFields.noPermissions}</div>

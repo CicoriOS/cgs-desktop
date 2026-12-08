@@ -19,6 +19,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { killChild, spawnOptions } from "../platform.mjs";
 import { inside } from "./files.mjs";
+import { resolvePluginBun } from "./sandbox.mjs";
 
 const MANIFEST = "cgs-plugin.json";
 const INSTALL_META = ".cgs-install.json";
@@ -29,6 +30,8 @@ const MAX_COMMAND_OUTPUT = 256 * 1024;
 const GIT_TIMEOUT_MS = 5 * 60_000;
 const BUN_TIMEOUT_MS = 5 * 60_000;
 const BUILD_TIMEOUT_MS = 2 * 60_000;
+// The Windows AppContainer launcher rejects reparse points and hard links in its ACL scopes.
+const BUN_INSTALL_LAYOUT = process.platform === "win32" ? ["--backend=copyfile", "--linker=hoisted"] : [];
 const DEFAULT_STAGING_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ID = /^(?!(?:aux|con|nul|prn|com[1-9]|lpt[1-9])$)[a-z][a-z0-9-]{0,63}$/;
@@ -383,6 +386,9 @@ async function snapshotTree(root) {
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const file = path.join(dir, entry.name);
       const stats = await fs.lstat(file);
+      if (process.platform === "win32" && (stats.isSymbolicLink() || (stats.isFile() && stats.nlink !== 1))) {
+        throw fail("invalid_manifest", `Windows plugin isolation does not allow linked entries: ${relative}`);
+      }
       if (stats.isSymbolicLink()) {
         digest.update(`L\0${relative}\0${await fs.readlink(file)}\0`);
         files += 1;
@@ -564,7 +570,7 @@ export function createPluginInstaller({
   const cgs = envBase.CGS_HOME?.trim() || path.join(home, envBase.PI_CONFIG_DIR?.trim() || ".cgs");
 
   function bunBinary() {
-    const bun = resolveBun();
+    const bun = resolvePluginBun(resolveBun);
     if (typeof bun !== "string" || !bun.trim()) throw fail("install_failed", "Bun was not found; install it first");
     return bun;
   }
@@ -661,6 +667,7 @@ export function createPluginInstaller({
     progress("Installing plugin dependencies");
     await runBun([
       "install", "--ignore-scripts", "--no-env-file", "--no-progress",
+      ...BUN_INSTALL_LAYOUT,
       `--config=${config.bunfig}`, `--registry=${registryUrl}`, `--cache-dir=${config.cache}`,
     ], { cwd: dir, config, signal, timeoutMs: BUN_TIMEOUT_MS, label: "bun install" });
     return true;
@@ -755,6 +762,7 @@ export function createPluginInstaller({
     progress("Installing the Bun package");
     await runBun([
       "add", parsed.request, "--exact", "--ignore-scripts", "--no-env-file", "--no-progress",
+      ...BUN_INSTALL_LAYOUT,
       `--config=${config.bunfig}`, `--registry=${registryUrl}`, `--cache-dir=${config.cache}`,
     ], { cwd: sourceDir, config, signal, timeoutMs: BUN_TIMEOUT_MS, label: "bun add" });
     throwIfAborted(signal);

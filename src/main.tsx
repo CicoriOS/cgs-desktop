@@ -21,7 +21,10 @@ import "./ui/styles/settings.css";
 import "./ui/styles/desktop.css";
 
 document.documentElement.lang = getLocale() === "zh" ? "zh-CN" : "en";
-if (desktop) document.documentElement.dataset.shell = "desktop";
+if (desktop) {
+  document.documentElement.dataset.shell = "desktop";
+  document.documentElement.dataset.platform = desktop.platform;
+}
 if (desktop?.glass) document.documentElement.dataset.glass = "";
 
 type Connect = (childId: string) => RpcTransport;

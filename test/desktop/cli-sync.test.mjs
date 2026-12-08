@@ -1,10 +1,12 @@
 // CLI bootstrap (ADR 0052): shadow detection, the install plan, and the real install path against fake
 // bun/cgs shell scripts in a temporary PATH. Nothing here touches the machine's real bun install or ~/.cgs.
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { deflateRawSync } from "node:zlib";
 import { afterEach, expect, test, vi } from "vitest";
 import { bunAssetName, readZipEntry } from "../../desktop/bun-install.mjs";
@@ -161,6 +163,68 @@ test("AppImage does not download Bun when installation is declined", async () =>
     fetch: () => { throw new Error("must not download without consent"); },
   });
   expect(await sync.start()).toMatchObject({ phase: "error", code: "bun_missing" });
+});
+
+function spawnReply(code, stdout = "") {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  queueMicrotask(() => {
+    child.stdout.end(stdout);
+    child.emit("close", code);
+  });
+  return child;
+}
+
+test.each([undefined, "/opt/homebrew/bin/zsh"])("macOS reuses Bun and the CLI found via zsh (SHELL=%s)", async (SHELL) => {
+  const home = "/Users/test";
+  const bin = path.join(home, "shell bin");
+  const bun = path.join(bin, "bun");
+  const cgs = path.join(bin, "cgs");
+  const spawn = vi.fn()
+    .mockImplementationOnce(() => spawnReply(0, `Welcome!\n${bun}\n`))
+    .mockImplementationOnce(() => spawnReply(0, "cgs/19.2.1-cgs.5.4\n"));
+  const chooseBun = vi.fn();
+  const sync = createCliSync({
+    app, home, platform: "darwin", env: { PATH: "", SHELL }, spawn, chooseBun, fs: fakeFs({ files: [bun, cgs] }),
+  });
+  expect(await sync.start()).toMatchObject({ phase: "ready", cgs, managed: false });
+  expect(spawn.mock.calls.map(([command, args]) => [command, args])).toEqual([
+    ["/bin/zsh", ["-ilc", "command -v bun"]],
+    [cgs, ["--version"]],
+  ]);
+  expect(spawn.mock.calls[0][2].env.HOME).toBe(home);
+  expect(sync.sidecarEnvironment().PATH.split(":")[0]).toBe(bin);
+  expect(chooseBun).not.toHaveBeenCalled();
+});
+
+test("macOS uses BUN_INSTALL before probing zsh", async () => {
+  const home = "/Users/test";
+  const bun = path.join(home, "bun install", "bin", "bun");
+  const spawn = vi.fn(() => spawnReply(1));
+  const chooseBun = vi.fn();
+  const sync = createCliSync({
+    app, home, platform: "darwin", env: { BUN_INSTALL: path.dirname(path.dirname(bun)), PATH: "" },
+    spawn, chooseBun, fs: fakeFs({ files: [bun] }),
+  });
+  expect(await sync.start()).toMatchObject({ phase: "error", code: "install_failed" });
+  expect(spawn).toHaveBeenCalledExactlyOnceWith(bun, ["add", "-g", "@cicori/cgs"], expect.anything());
+  expect(chooseBun).not.toHaveBeenCalled();
+});
+
+test("macOS neither uses bundled Bun nor downloads it without consent", async () => {
+  const home = "/Users/test";
+  const resourcesPath = path.join(home, "Resources");
+  const spawn = vi.fn(() => spawnReply(0, "bun is an alias\n"));
+  const chooseBun = vi.fn();
+  const fetch = vi.fn();
+  const sync = createCliSync({
+    app, home, platform: "darwin", resourcesPath, env: { PATH: "" }, spawn, chooseBun, fetch,
+    fs: fakeFs({ files: [path.join(resourcesPath, "tools", "bun")] }),
+  });
+  expect(await sync.start()).toMatchObject({ phase: "error", code: "bun_missing" });
+  expect(spawn).toHaveBeenCalledExactlyOnceWith("/bin/zsh", ["-ilc", "command -v bun"], expect.anything());
+  expect(chooseBun).toHaveBeenCalledOnce();
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 test("a missing CLI is installed with bun and the marker is written", async () => {
@@ -454,6 +518,64 @@ function world({ api = (tag) => reply(200, JSON.stringify({ tag_name: tag, draft
   };
   return { fetch, urls };
 }
+
+test.each([
+  ["cgs.exe", "user"],
+  ["cgs.cmd", "bundled"],
+])("Windows: %s is bypassed by %s Bun for version reads and daemon handoff", async (shim, runtime) => {
+  const home = realpathSync(tempDir());
+  const bunRoot = path.join(home, ".bun");
+  const bin = path.join(bunRoot, "bin");
+  const resourcesPath = path.join(home, "app resources");
+  const bun = path.join(runtime === "user" ? bin : path.join(resourcesPath, "tools"), "bun.exe");
+  const cgs = path.join(bin, shim);
+  const root = path.join(bunRoot, "install", "global", "node_modules", "@cicori", "cgs");
+  const entry = path.join(root, "scripts", "cgs.ts");
+  const desktop = path.join(root, "packages", "connect", "src", "desktop");
+  const control = path.join(desktop, "daemon-control.ts");
+  for (const file of [bun, cgs, entry, path.join(desktop, "sidecar.ts"), control]) {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "");
+  }
+  const previous = "19.2.1-cgs.5.4";
+  const version = "19.2.1-cgs.5.5";
+  const daemon = { pid: 42, build: previous, startedAt: 1000 };
+  const replies = [`cgs/${previous}`, JSON.stringify({ daemon }), "", "{}", "{}", "", `cgs/${version}`];
+  const spawn = vi.fn(() => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    queueMicrotask(() => {
+      child.stdout.end(replies.shift());
+      child.stderr.end();
+      child.emit("close", 0);
+    });
+    return child;
+  });
+  const guardModule = path.join(home, "guarded-worker.mjs");
+  const confirmRestart = vi.fn(async () => true);
+  const sync = createCliSync({
+    app, env: { PATH: "" }, platform: "win32", home, resourcesPath, guardModule, spawn, confirmRestart,
+    toolchain: stubToolchain, fetch: world().fetch,
+  });
+  expect(await sync.start()).toMatchObject({ phase: "ready", cgs, version: previous, managed: true });
+  expect(await sync.upgrade({ version })).toMatchObject({ phase: "ready", cgs, version, managed: true });
+  expect(confirmRestart).toHaveBeenCalledWith({ daemon });
+  const worker = [entry, "__cgs_worker_module", guardModule, "control", control];
+  expect(spawn.mock.calls.map(([command, args]) => [command, args])).toEqual([
+    [bun, [entry, "--version"]],
+    [bun, [...worker, "status"]],
+    [bun, [...worker, "shutdown", JSON.stringify(daemon)]],
+    [bun, [...worker, "status"]],
+    [bun, [...worker, "status"]],
+    [bun, ["add", "-g", `@cicori/cgs@${version}`]],
+    [bun, [entry, "--version"]],
+  ]);
+  for (const [, , options] of spawn.mock.calls) {
+    expect(options.windowsHide).toBe(true);
+    expect(options.shell).not.toBe(true);
+  }
+});
 
 test("Windows: the newest release's version is installed, from a registry that has it even if its latest tag is stale", async () => {
   const fake = installWinFake();

@@ -4,12 +4,12 @@ import { useT } from "../i18n";
 import { desktop } from "./desktop";
 
 /**
- * Minimize, maximize and close at the right end of our own title bar (desktop shell only: the window has no frame of its own).
+ * Minimize, maximize and close for frameless desktop windows. macOS provides its own window buttons.
  * The screens before the workspace (install, sign-in, errors) pass `maximizable={false}`: their window is compact and cannot be maximized.
  */
 export function WindowControls({ maximizable = true }: { maximizable?: boolean } = {}) {
   const t = useT();
-  const win = desktop?.window;
+  const win = desktop?.platform === "darwin" ? undefined : desktop?.window;
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
     if (!win) return;

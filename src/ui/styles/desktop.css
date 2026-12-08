@@ -1,11 +1,27 @@
-/* Desktop shell only: nothing here applies in a browser (no `data-glass`). */
+/* Desktop shell chrome and effects. */
 
-/* The window has no frame: the top bar and the brand row are what you drag, everything clickable in them is not. */
+/* The top bar and the brand row are draggable; their interactive controls are not. */
 html[data-shell="desktop"] :is(#topbar, .brand, .set-top, .tab-bar) { -webkit-app-region: drag; }
 html[data-shell="desktop"] :is(#topbar, .brand, .set-top) :is(button, input, #title) { -webkit-app-region: no-drag; }
 html[data-shell="desktop"] .tab-bar :is(.tab, .tab-new, .tab-title-edit) { -webkit-app-region: no-drag; }
 html[data-shell="desktop"] .set-back { -webkit-app-region: no-drag; }
-html[data-shell="desktop"] #topbar { padding-right: 0; }
+html[data-shell="desktop"]:not([data-platform="darwin"]) #topbar { padding-right: 0; }
+
+/* Keep the native macOS buttons clear and use the same title bar height in every view. */
+html[data-shell="desktop"][data-platform="darwin"] { --traffic-light-inset: 88px; }
+html[data-shell="desktop"][data-platform="darwin"] #app { --topbar-h: inherit; }
+html[data-shell="desktop"][data-platform="darwin"] #topbar { padding-right: 12px; }
+html[data-shell="desktop"][data-platform="darwin"] #app.side-hidden #topbar,
+html[data-shell="desktop"][data-platform="darwin"] .set-top { padding-left: var(--traffic-light-inset); }
+@media (width > 760px) {
+  html[data-shell="desktop"][data-platform="darwin"] #sidebar .brand {
+    min-height: var(--topbar-h); padding: 0 16px 0 var(--traffic-light-inset);
+  }
+}
+@media (max-width: 760px) {
+  /* The sidebar drawer starts below the title bar; the top bar spans the window even when the drawer is open. */
+  html[data-shell="desktop"][data-platform="darwin"] #topbar { padding-left: var(--traffic-light-inset); }
+}
 
 .win-controls { display: flex; align-self: stretch; margin-left: 6px; }
 .win-controls button { width: 46px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); -webkit-app-region: no-drag; }

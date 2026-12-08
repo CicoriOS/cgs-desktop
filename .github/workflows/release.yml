@@ -1,6 +1,5 @@
-# A pushed tag v<version> builds the Windows installer and the Linux AppImage on their native runners, then publishes
-# them with the electron-updater metadata (latest.yml, latest-linux.yml, blockmap) as the GitHub release that packaged
-# apps update from (docs: desktop/release.md). Unsigned; the build steps are the ones Package Desktop runs.
+# A pushed tag v<version> builds the Windows installer, Linux AppImage and unsigned macOS arm64 DMG on native
+# runners. The GitHub release also carries the Windows/Linux electron-updater metadata (docs: desktop/release.md).
 name: Release
 
 on:
@@ -31,6 +30,10 @@ jobs:
               dist-desktop/*.exe
               dist-desktop/*.exe.blockmap
               dist-desktop/latest.yml
+          - target: macos-arm64
+            runner: macos-14
+            script: dist:mac
+            files: dist-desktop/*.dmg
     steps:
       - uses: actions/checkout@v4
       - name: Tag matches package.json version
@@ -51,9 +54,35 @@ jobs:
       - run: bun install --frozen-lockfile
         working-directory: cgscli
       - run: bun install --frozen-lockfile
+      - name: Typecheck (macOS arm64)
+        if: matrix.target == 'macos-arm64'
+        run: |
+          # tsconfig.json resolves @cgs/wire from the sibling checkout.
+          ln -s "$GITHUB_WORKSPACE/cgscli" ../cgscli
+          bun --bun run typecheck
+      - name: Unit tests (macOS arm64)
+        if: matrix.target == 'macos-arm64'
+        run: bun --bun run test
       - run: bun run ${{ matrix.script }}
         env:
           CGSCLI_DIR: cgscli
+      # dist:win compiles the launcher before this probe runs. Electron is not involved in either probe.
+      - name: Require the native plugin sandbox probe and host regression
+        if: matrix.target == 'macos-arm64' || matrix.target == 'windows-x64'
+        env:
+          CGS_TEST_REQUIRE_PLUGIN_SANDBOX: "1"
+        run: npm test -- test/desktop/plugin-installer.test.mjs -t "isolated worker|failed sandbox|broker refuses"
+      - name: Capture macOS layout smoke screenshots
+        if: matrix.target == 'macos-arm64'
+        timeout-minutes: 2
+        run: node node_modules/electron/cli.js test/desktop/smoke/macos-capture.mjs
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'macos-arm64'
+        with:
+          name: macos-smoke-screenshots
+          path: dist-desktop/macos-smoke/*.png
+          if-no-files-found: error
+          compression-level: 0
       - uses: actions/upload-artifact@v4
         with:
           name: cgs-desktop-${{ matrix.target }}
@@ -67,6 +96,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: cgs-desktop-*
           path: out
           merge-multiple: true
       - name: Publish GitHub release

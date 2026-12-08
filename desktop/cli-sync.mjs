@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BunInstallError, installBun, installBundledBun, isAppImagePath } from "./bun-install.mjs";
-import { bunCandidates, cgsCandidates, sidecarModuleFor, withAppendedPath, withBunPath } from "./platform.mjs";
+import { bunCandidates, cgsCandidates, realpathOf, resolveCgsLauncher, sidecarModuleFor, withAppendedPath, withBunPath } from "./platform.mjs";
 import { bundledToolsDir } from "./toolchain/paths.mjs";
 import { runProcess } from "./run-process.mjs";
 import { createToolchain, ToolchainError } from "./toolchain/install.mjs";
@@ -65,14 +65,6 @@ function isFile(candidate, io, platform) {
   }
 }
 
-function realpathOf(candidate, io) {
-  try {
-    return io.realpathSync(candidate);
-  } catch {
-    return candidate;
-  }
-}
-
 function isInside(real, root, platform) {
   const [a, b] = platform === "win32" ? [real.toLowerCase(), root.toLowerCase()] : [real, root];
   return a === b || a.startsWith(b.endsWith(path.sep) ? b : `${b}${path.sep}`);
@@ -126,9 +118,12 @@ export function classifyInstallFailure(text) {
 }
 
 /** An executable CLI is authoritative. Only a launcher error explicitly naming Bun triggers runtime discovery. */
-export async function readCgsVersion({ cgs, spawn, env, platform, timeoutMs = VERSION_TIMEOUT_MS }) {
+export async function readCgsVersion({
+  cgs, spawn, env = process.env, platform = process.platform, home, resourcesPath, fs, timeoutMs = VERSION_TIMEOUT_MS,
+}) {
   const probeEnv = platform === "win32" ? env : { ...env, LC_ALL: "C", LANG: "C", LANGUAGE: "C" };
-  const result = await runProcess({ spawn, command: cgs, args: ["--version"], env: probeEnv, platform, timeoutMs });
+  const { command, args } = resolveCgsLauncher(cgs, { env, platform, home, resourcesPath, fs });
+  const result = await runProcess({ spawn, command, args: [...args, "--version"], env: probeEnv, platform, timeoutMs });
   const version = result.code === 0 ? parseVersionOutput(result.stdout) ?? parseVersionOutput(result.stderr) : undefined;
   const log = [result.stdout.trim(), result.stderr.trim(), result.error].filter(Boolean).join("\n");
   return { version, log, needsBun: !version && /(?:\benv:.*\bbun\b.*(?:no such file|not found)|['"]?bun(?:\.exe)?['"]? is not recognized)/i.test(log) };
@@ -171,10 +166,6 @@ function probeSocket(socket, platform = process.platform, timeoutMs = 500) {
   });
 }
 
-function daemonControlPath(cgs, { platform, exists }) {
-  return path.join(path.dirname(sidecarModuleFor(cgs, { platform, exists })), "daemon-control.ts");
-}
-
 async function probeDaemonViaControl(runControl) {
   const status = await runControl("status");
   if (status.code !== 0) return { ok: false, error: status.stderr || status.error || "daemon_status_failed" };
@@ -188,12 +179,11 @@ async function probeDaemonViaControl(runControl) {
 }
 
 /** Probe without upgrading; shutdown targets only the daemon generation approved by the user. */
-function controlDaemon({ cgs, env, spawn, platform, guardModule, exists, args }) {
-  const control = path.join(path.dirname(sidecarModuleFor(cgs, { platform, exists })), "daemon-control.ts");
+function controlDaemon({ launch, control, env, spawn, platform, guardModule, args }) {
   return runProcess({
     spawn,
-    command: cgs,
-    args: ["__cgs_worker_module", guardModule, "control", control, ...args],
+    command: launch.command,
+    args: [...launch.args, "__cgs_worker_module", guardModule, "control", control, ...args],
     env,
     platform,
     timeoutMs: DAEMON_STOP_TIMEOUT_MS,
@@ -319,6 +309,8 @@ export function createCliSync({
   guardModule = fileURLToPath(new URL("./runtime/guarded-worker.mjs", import.meta.url)),
 } = {}) {
   const io = { ...REAL_FS, ...fsOverride };
+  const launchOptions = { platform, home, resourcesPath, fs: io };
+  const readVersion = (cgs, env) => readCgsVersion({ ...launchOptions, cgs, env, spawn });
   const pin = bunPin ?? packageField("bunInstall");
   let state = { phase: "checking", progress: [] };
   // Never broadcast a child environment to the renderer as part of the sync state.
@@ -432,20 +424,20 @@ export function createCliSync({
       const toolsDir = bundledToolsDir({ env: childEnv, resourcesPath });
       if (io.existsSync(toolsDir)) childEnv = withAppendedPath(childEnv, toolsDir, platform);
     }
-    let read = found && await readCgsVersion({ cgs: found.path, spawn, env: childEnv, platform });
+    let read = found && await readVersion(found.path, childEnv);
     let bun;
     if (!found || read.needsBun) {
       const prepared = await prepareBun(childEnv);
       if (prepared.failure) return fail(...prepared.failure);
       bun = prepared.bun;
       childEnv = withBunPath(childEnv, bun, platform);
-      if (!found && platform === "linux" && env.APPIMAGE) {
+      if (!found && (platform === "darwin" || (platform === "linux" && env.APPIMAGE))) {
         const recovered = inspectInstall({ env: childEnv, platform, home, fs: io });
         found = recovered.winner;
         common.cgs = found?.path;
         common.shadowed = recovered.shadowed;
       }
-      if (found) read = await readCgsVersion({ cgs: found.path, spawn, env: childEnv, platform });
+      if (found) read = await readVersion(found.path, childEnv);
     }
     if (found) {
       if (!read.version) return fail("version_unreadable", `Could not read the version of ${found.path}.`, read.log);
@@ -474,15 +466,20 @@ export function createCliSync({
         bundled ??= real;
       }
       if (toolchain?.bun && io.existsSync(toolchain.bun)) return { bun: toolchain.bun };
-      if (platform === "linux" && env.APPIMAGE) {
+      if (platform === "darwin" || (platform === "linux" && env.APPIMAGE)) {
         const usable = (file) => path.isAbsolute(file) && isFile(file, io, platform)
-          && !isAppImagePath(realpathOf(file, io), env);
-        const shell = await runProcess({
-          spawn, command: "/bin/bash", args: ["--noprofile", "-ic", "type -P bun"],
-          env: { ...childEnv, HOME: home }, platform, timeoutMs: 2000,
-        });
-        const candidate = (shell.stdout ?? "").trimEnd().split("\n").at(-1);
-        if (shell.code === 0 && usable(candidate)) return { bun: candidate };
+          && (platform === "darwin" || !isAppImagePath(realpathOf(file, io), env));
+        const shell = platform === "darwin" ? path.basename(childEnv.SHELL?.trim() || "zsh") : "bash";
+        if (shell === "zsh" || shell === "bash") {
+          const result = await runProcess({
+            spawn,
+            command: shell === "zsh" ? "/bin/zsh" : "/bin/bash",
+            args: shell === "zsh" ? ["-ilc", "command -v bun"] : ["--noprofile", "-ic", "type -P bun"],
+            env: { ...childEnv, HOME: home }, platform, timeoutMs: 2000,
+          });
+          const candidate = result.stdout.trimEnd().split("\n").at(-1);
+          if (result.code === 0 && usable(candidate)) return { bun: candidate };
+        }
         if (!bundled) {
           const choice = await chooseBun?.();
           if (choice?.file && usable(choice.file) && path.basename(choice.file) === "bun") return { bun: choice.file };
@@ -545,7 +542,7 @@ export function createCliSync({
   /** Reads the version of what was just installed and records the desktop marker; the state becomes `ready` with it. */
   async function finishInstall({ childEnv, common }) {
     const after = inspectInstall({ env, platform, home, fs: io });
-    const read = after.winner ? await readCgsVersion({ cgs: after.winner.path, spawn, env: childEnv, platform }) : { version: undefined, log: "cgs not found after install" };
+    const read = after.winner ? await readVersion(after.winner.path, childEnv) : { version: undefined, log: "cgs not found after install" };
     if (!read.version) {
       return set({
         ...common,
@@ -588,8 +585,11 @@ export function createCliSync({
       const inspection = inspectInstall({ env, platform, home, fs: io });
       const cgs = inspection.winner?.path;
       if (!cgs || cgs !== state.cgs) return fail("daemon_handoff_failed", "The CLI changed before the upgrade.");
-      const runControl = (...args) => controlDaemon({ cgs, env: sidecarEnvironment, spawn, platform, guardModule, exists: io.existsSync, args });
-      const hasControl = io.existsSync(daemonControlPath(cgs, { platform, exists: io.existsSync }));
+      const launch = resolveCgsLauncher(cgs, { ...launchOptions, env: sidecarEnvironment });
+      const module = launch.module ?? sidecarModuleFor(cgs, { platform, exists: io.existsSync });
+      const control = path.join(path.dirname(module), "daemon-control.ts");
+      const runControl = (...args) => controlDaemon({ launch, control, env: sidecarEnvironment, spawn, platform, guardModule, args });
+      const hasControl = io.existsSync(control);
       let daemon;
       let usedControlProbe = false;
       if (hasControl) {

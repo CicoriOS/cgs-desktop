@@ -14,6 +14,8 @@ export const CLOSE_BEHAVIORS = ["ask", "background", "quit"];
 export const DEFAULT_SETTINGS = { closeBehavior: "ask", autoCheck: true };
 /** A 16x16 PNG so the tray works without shipping an icon file (the packaged app has no `public/`). */
 const TRAY_ICON = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAI0lEQVR42mNgoAZQ6v7/nxw8nA2ouYIdjxpATwNGYkqkBAAA8ZUh9xSKAPAAAAAASUVORK5CYII=";
+/** The same mark as a black-and-transparent mask for the macOS menu bar. */
+const TRAY_TEMPLATE = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAM0lEQVQ4y2NgoBAwQun/5OpnotQFA28ACy6/4RDHCKuB98IwMABXLBCdMgfeCxQbQDEAANLrAx/0v+58AAAAAElFTkSuQmCC";
 const POLL_INTERVAL_MS = 4000;
 
 const REAL_IO = {
@@ -210,9 +212,11 @@ export function startResident({
   fs: fsOverride,
   platform = process.platform,
   createWindow,
+  getWindows,
   windowFromSender,
   isWindowUnresponsive,
 } = {}) {
+  const mac = platform === "darwin";
   const settingsFile = desktopSettingsFile(app);
   const io = { ...REAL_IO, ...fsOverride };
   let settings = readSettings(settingsFile, io);
@@ -244,6 +248,7 @@ export function startResident({
   }
 
   const trayAvailable = () => trayState === "available";
+  const canBackground = () => mac || trayAvailable();
 
   function attachWindow(window) {
     detachWindow?.();
@@ -287,6 +292,17 @@ export function startResident({
   function showWindow() {
     focusWindow(win);
   }
+
+  function activateWindow() {
+    let hidden;
+    for (const target of getWindows?.() ?? (win ? [win] : [])) {
+      if (target.isDestroyed()) continue;
+      if (!mac || (target.isVisible() && !target.isMinimized())) return;
+      hidden ??= target;
+    }
+    focusWindow(hidden);
+  }
+
   /** Running work from the host's child list; anything the host cannot answer counts as none. */
   async function runningCount() {
     try {
@@ -412,7 +428,8 @@ export function startResident({
   function onClose(event) {
     if (quitting) return;
     event.preventDefault();
-    const action = decideClose({ behavior: settings.closeBehavior, trayAvailable: trayAvailable() });
+    // The Dock can recover a hidden window even if there is no tray.
+    const action = decideClose({ behavior: settings.closeBehavior, trayAvailable: canBackground() });
     if (action === "quit") {
       app.quit();
       return;
@@ -427,7 +444,7 @@ export function startResident({
     }
     if (!canSend(win?.webContents) || isWindowUnresponsive?.(win)) {
       promptOpen = false;
-      if (trayAvailable()) win?.hide();
+      if (canBackground()) win?.hide();
       else app.quit();
       return;
     }
@@ -435,7 +452,7 @@ export function startResident({
     promptOpen = true;
     if (!send("cgs:shell:close-prompt")) {
       promptOpen = false;
-      if (trayAvailable()) win?.hide();
+      if (canBackground()) win?.hide();
       else app.quit();
       return;
     }
@@ -446,13 +463,13 @@ export function startResident({
   }
 
   async function createTray() {
-    const probed = await probe({ env, platform });
-    if (probed === false) {
-      trayState = "unavailable";
-      return;
-    }
     try {
-      const image = nativeImage?.createFromDataURL?.(`data:image/png;base64,${TRAY_ICON}`);
+      if (await probe({ env, platform }) === false) {
+        trayState = "unavailable";
+        return;
+      }
+      const image = nativeImage?.createFromDataURL?.(`data:image/png;base64,${mac ? TRAY_TEMPLATE : TRAY_ICON}`);
+      if (mac) image?.setTemplateImage(true);
       tray = new Tray(image);
       tray.setToolTip("CGS Desktop");
       tray.setContextMenu(Menu.buildFromTemplate([
@@ -469,7 +486,23 @@ export function startResident({
     }
   }
 
-  const menu = () => Menu.buildFromTemplate([
+  const menu = () => Menu.buildFromTemplate(mac ? [
+    {
+      role: "appMenu",
+      submenu: [
+        { role: "about" },
+        { type: "separator" },
+        { label: texts.trayShow, click: showWindow },
+        { role: "hide" },
+        { role: "hideOthers" },
+        { role: "unhide" },
+        { type: "separator" },
+        { role: "quit" },
+      ],
+    },
+    { role: "editMenu" },
+    { role: "windowMenu", submenu: [{ role: "minimize" }, { role: "zoom" }] },
+  ] : [
     {
       label: "CGS Desktop",
       submenu: [
@@ -487,6 +520,7 @@ export function startResident({
       await app.whenReady();
       ipcMain.on("cgs:shell:close-answer", (_event, answer) => answerClose(answer));
       ipcMain.on("cgs:shell:notify-attention", (event, payload) => notifyAttention(event?.sender, payload));
+      app.on("activate", activateWindow);
       Menu.setApplicationMenu(menu());
       await createTray();
     },
@@ -498,10 +532,8 @@ export function startResident({
     allowQuit() {
       quitting = true;
     },
-    /** A window was closed for real (crash/reload gap): stay alive while the tray is there. */
-    stayResident() {
-      return trayAvailable();
-    },
+    /** A window was closed for real: stay alive if the Dock or tray can reopen it. */
+    stayResident: canBackground,
     showWindow,
     quit: () => app.quit(),
     trayAvailable,

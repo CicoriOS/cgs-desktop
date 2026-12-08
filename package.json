@@ -18,7 +18,8 @@
     "build:desktop": "vite build --mode desktop --base=./",
     "dist:linux": "bun run build:desktop && electron-builder --linux AppImage --x64 --publish never",
     "dist:linux:whale": "bun scripts/build-whale-appimage.mjs",
-    "dist:win": "node scripts/fetch-win-bundle.mjs && bun run build:desktop && electron-builder --win --x64 --publish never",
+    "dist:mac": "bun run build:desktop && electron-builder --mac dmg --arm64 --publish never",
+    "dist:win": "node scripts/fetch-win-bundle.mjs && node scripts/build-win-sandbox.mjs && bun run build:desktop && electron-builder --win --x64 --publish never",
     "smoke:desktop": "xvfb-run -a electron test/desktop/smoke/main.mjs --no-sandbox",
     "smoke:desktop-plugins": "xvfb-run -a electron test/desktop/plugins-smoke.mjs --no-sandbox",
     "e2e:desktop": "bun run build:desktop && xvfb-run -a electron test/e2e/main.mjs --no-sandbox"
@@ -118,6 +119,21 @@
       "artifactName": "CGS-Desktop-${version}-${arch}.${ext}",
       "icon": "assets/icon.png"
     },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.developer-tools",
+      "artifactName": "CGS-Desktop-${version}-${arch}.${ext}",
+      "icon": "assets/icon.icns",
+      "identity": null,
+      "notarize": false
+    },
     "win": {
       "target": [
         {
@@ -145,6 +161,10 @@
         {
           "from": "build/win-bundle/ARIA2-NOTICE.txt",
           "to": "tools/ARIA2-NOTICE.txt"
+        },
+        {
+          "from": "build/win-sandbox/cgs-plugin-sandbox.exe",
+          "to": "tools/cgs-plugin-sandbox.exe"
         }
       ]
     },

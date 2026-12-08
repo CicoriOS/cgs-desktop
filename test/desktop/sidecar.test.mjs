@@ -1,10 +1,10 @@
 // desktop/sidecar.mjs against a real child process (test/fixtures/fake-sidecar.mjs): handshake, frames, calls, crash and
 // restart, protocol mismatch, shutdown. The fixture speaks the same JSONL the real sidecar will (local-channel.md §2).
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { resolveSidecarCommand, sidecarModuleFor } from "../../desktop/platform.mjs";
 import { createSidecar } from "../../desktop/sidecar.mjs";
 
@@ -146,6 +146,51 @@ test("platform: Windows finds the module in bun's global install, since cgs.exe 
   const onlyInstalled = (p) => p === installed;
   expect(sidecarModuleFor(path.join(bin, "cgs.exe"), { platform: "win32", exists: onlyInstalled })).toBe(installed);
   expect(sidecarModuleFor(path.join(bin, "cgs.exe"), { platform: "linux", exists: onlyInstalled })).not.toBe(installed);
+});
+
+test.each([
+  ["cgs.exe", "user"],
+  ["cgs.cmd", "bundled"],
+  ["cgs.cmd", "missing"],
+  ["cgs.exe", "unmanaged"],
+])("Windows sidecar: %s with %s runtime uses a hidden console", (shim, runtime) => {
+  const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "cgs-platform-test-")));
+  dirs.push(home);
+  const bunRoot = path.join(home, "Bun Install");
+  const resourcesPath = path.join(home, "app resources");
+  const bin = path.join(bunRoot, "bin");
+  const bun = path.join(runtime === "bundled" ? path.join(resourcesPath, "tools") : bin, "bun.exe");
+  const root = path.join(bunRoot, "install", "global", "node_modules", "@cicori", "cgs");
+  const cliRoot = path.join(home, "other cli");
+  const cgs = path.join(runtime === "unmanaged" ? path.join(cliRoot, "bin") : bin, shim);
+  const entry = path.join(root, "scripts", "cgs.ts");
+  const modulePath = path.join("packages", "connect", "src", "desktop", "sidecar.ts");
+  const module = path.join(runtime === "unmanaged" ? cliRoot : root, modulePath);
+  const files = [cgs, entry, module, path.join(bin, "bun.cmd")];
+  if (runtime !== "missing") files.push(bun);
+  for (const file of files) {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "");
+  }
+  const env = { BUN_INSTALL: bunRoot, PATH: "" };
+  const spec = resolveSidecarCommand({ env, platform: "win32", home, resourcesPath, cgs });
+  const direct = runtime === "user" || runtime === "bundled";
+  const command = direct ? bun : cgs;
+  const args = [...(direct ? [entry] : []), "__cgs_worker_module", module];
+  expect(spec).toEqual({ command, args, source: "cgs", cgs, module });
+
+  const spawn = vi.fn(() => { throw new Error("stop after capturing spawn options"); });
+  const sidecar = createSidecar({ ...spec, env, spawn });
+  running.push(sidecar);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  try {
+    sidecar.start();
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
+  expect(spawn).toHaveBeenCalledExactlyOnceWith(command, args, expect.objectContaining({ windowsHide: true }));
+  if (runtime !== "missing") expect(spawn.mock.calls[0][2].shell).not.toBe(true);
 });
 
 test("platform: a resolved cgs gets the P19 entry point; stale or missing installs are error codes", () => {

@@ -33,6 +33,9 @@ class FakeTray {
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const windowControls = (count) => process.platform === "darwin"
+  ? "document.querySelector('.win-controls') === null"
+  : `document.querySelectorAll('.win-controls button').length === ${count}`;
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -103,8 +106,8 @@ async function closeSmoke() {
   console.error("smoke: window created");
   await waitFor(win, "document.querySelector('#app') !== null");
   console.error("smoke: app mounted");
-  // The workspace (the fake sidecar is signed in) draws minimize, maximize and close.
-  await waitFor(win, "document.querySelectorAll('.win-controls button').length === 3");
+  // macOS uses native traffic lights; other platforms draw minimize, maximize and close.
+  await waitFor(win, windowControls(3));
   win.focus();
   win.close();
   await waitFor(win, "document.querySelector('[data-close-prompt]') !== null");
@@ -179,10 +182,9 @@ async function syncErrorSmoke() {
   if (state.phase !== "error" || state.code !== "version_unreadable") throw new Error(`expected an unreadable CLI error, got ${JSON.stringify(state)}`);
   const win = createWindow();
   await waitFor(win, "document.querySelector('[data-host-state=\"sync\"]') !== null");
+  // The compact window draws only minimize and close where native controls are not used.
+  await waitFor(win, windowControls(2));
   await screenshot(win, "/tmp/cgs-cli-sync-error.png");
-  // The compact window before the workspace cannot be maximized: minimize and close only.
-  const buttons = await win.webContents.executeJavaScript("document.querySelectorAll('.win-controls button').length");
-  if (buttons !== 2) throw new Error(`the sync page should draw minimize and close only, found ${buttons} window buttons`);
   console.log("SMOKE sync: unreadable CLI error page, no maximize button: OK");
 }
 

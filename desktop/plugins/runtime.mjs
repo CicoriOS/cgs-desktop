@@ -5,7 +5,7 @@ import { pluginError, toPluginError } from "./errors.mjs";
 import { normalizeLocale } from "./locale.mjs";
 import { EVENT_PERMISSION } from "./plugin-context.mjs";
 import { connectPluginChild } from "./rpc-child.mjs";
-import { createPluginSandbox } from "./sandbox.mjs";
+import { createPluginSandbox, resolvePluginBun } from "./sandbox.mjs";
 
 const grant = (plugin) => JSON.stringify([plugin.version, plugin.mode, plugin.permissions, plugin.fsReadScopes, plugin.network]);
 
@@ -31,7 +31,8 @@ export function createPluginRuntime({
 }) {
   const configFile = path.join(stateDir, "plugin-state.json");
   const grantsFile = path.join(stateDir, "plugin-grants.json");
-  const sandbox = createPluginSandbox(runtimeDir, resolveBun);
+  const bunForPlugins = () => resolvePluginBun(resolveBun);
+  const sandbox = createPluginSandbox(runtimeDir, bunForPlugins, { stateDir });
   const listeners = new Set();
   const settingsListeners = new Set();
   const enabled = new Map();
@@ -125,7 +126,7 @@ export function createPluginRuntime({
         const { id, name, description, i18n, version, entry, permissions, activation, fsReadScopeMap } = plugin;
         descriptors.push({
           id, name, ...(description !== undefined ? { description } : {}), ...(i18n ? { i18n } : {}),
-          version, entry, permissions, activation, dataDir, sandbox: command, locale: currentLocale,
+          version, entry, permissions, activation, dataDir, source: plugin.source, sandbox: command, locale: currentLocale,
           ...(permissions.includes("fs:read") && { fsReadScopeMap }),
         });
       } catch (error) {
@@ -143,7 +144,7 @@ export function createPluginRuntime({
       if (!host?.alive) {
         await stop();
         if (closing) return;
-        const bun = resolveBun();
+        const bun = bunForPlugins();
         if (!bun) throw pluginError("bun_not_found");
         const child = connectPluginChild({
           command: bun, args: ["--no-env-file", path.join(runtimeDir, "host.mjs"), String(idleMs)], cwd: runtimeDir, env: brokerEnv(), log,

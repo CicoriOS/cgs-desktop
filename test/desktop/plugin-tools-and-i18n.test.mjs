@@ -49,6 +49,9 @@ describe("plugin i18n and structured error codes", () => {
     expect(formatPluginError("en", new Error(encoded))).toContain("Missing required permission: session:content");
     expect(formatPluginError("zh", toPluginError(pluginError("bubblewrap_required")))).toContain("Bubblewrap");
     expect(formatPluginError("en", toPluginError(pluginError("sandbox_unsupported_platform")))).toContain("platform");
+    expect(formatPluginError("en", toPluginError(pluginError("sandbox_probe_failed")))).toContain("Installation and execution are blocked");
+    expect(pluginText.zh.sandboxReview).toContain("sandbox-exec");
+    expect(pluginText.en.sandboxReview).toContain("AppContainer on Windows");
   });
 
   test("native dialog messages cover zh and en including sensitive path reasons and permissions", () => {
@@ -58,6 +61,8 @@ describe("plugin i18n and structured error codes", () => {
     expect(formatPluginMessage(en.runTool, { name: '"pet_say"' })).toBe('Run "pet_say"?');
     expect(Object.keys(zh.permissions).sort()).toEqual(Object.keys(en.permissions).sort());
     expect(Object.keys(zh.sensitivePathReasons).sort()).toEqual(Object.keys(en.sensitivePathReasons).sort());
+    expect(zh.requestedPermissions).toContain("经验证的系统沙箱");
+    expect(en.requestedPermissions).toContain("verified system sandbox");
   });
 });
 
@@ -346,7 +351,8 @@ describe("startDesktopPlugins native confirmation dialogs follow app locale", ()
       expect(await invoke("commit")).toBeNull();
       expect(dialogs[0].message).toContain("安装");
       expect(dialogs[0].buttons).toEqual(["取消", "安装"]);
-      expect(dialogs[0].detail).toContain("请求的权限：");
+      expect(dialogs[0].detail).toContain("经验证的系统沙箱");
+      expect(dialogs[0].detail).toContain("请求的宿主代理权限：");
       expect(dialogs[0].detail).toContain("只读目录白名单：");
       expect(dialogs[0].detail).toContain("CGS 数据目录");
       expect(await invoke("list")).toEqual([]);
@@ -359,7 +365,8 @@ describe("startDesktopPlugins native confirmation dialogs follow app locale", ()
       expect(installed).toHaveLength(1);
       expect(dialogs[1].message).toContain("Install");
       expect(dialogs[1].buttons).toEqual(["Cancel", "Install"]);
-      expect(dialogs[1].detail).toContain("Requested permissions:");
+      expect(dialogs[1].detail).toContain("verified system sandbox");
+      expect(dialogs[1].detail).toContain("Requested broker permissions:");
       expect(dialogs[1].detail).toContain("CGS data directory");
 
       // Switch back to Chinese -> uninstall confirm dialog is in Chinese!

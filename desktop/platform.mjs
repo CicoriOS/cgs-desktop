@@ -11,6 +11,7 @@ import { toolchainEnv } from "./toolchain/manifest.mjs";
 
 /** P19 entry, relative to the CLI root: `cgs __cgs_worker_module <absolute path>` (cgsconnect/local-channel.md §1). */
 const SIDECAR_MODULE = path.join("packages", "connect", "src", "desktop", "sidecar.ts");
+const BUN_GLOBAL_CGS = path.join("install", "global", "node_modules", "@cicori", "cgs");
 /** Protocol spoken by this build of the desktop app (`hello.protocol`). */
 export const SIDECAR_PROTOCOL = 1;
 
@@ -25,19 +26,19 @@ function pathDirectories(env, platform) {
   return (env.PATH ?? env.Path ?? "").split(delimiterOf(platform)).filter(Boolean);
 }
 
-function isFile(candidate) {
+function isFile(candidate, io = fs) {
   try {
-    return fs.statSync(candidate).isFile();
+    return io.statSync(candidate).isFile();
   } catch {
     return false;
   }
 }
 
-function isExecutable(candidate, platform) {
-  if (!isFile(candidate)) return false;
+function isExecutable(candidate, platform, io = fs) {
+  if (!isFile(candidate, io)) return false;
   if (platform === "win32") return true;
   try {
-    fs.accessSync(candidate, fs.constants.X_OK);
+    io.accessSync(candidate, fs.constants.X_OK);
     return true;
   } catch {
     return false;
@@ -80,8 +81,9 @@ export function bunCandidates({ env = process.env, platform = process.platform, 
 }
 
 export function resolveBun(options = {}) {
-  const { platform = process.platform } = options;
-  return bunCandidates(options).find((candidate) => isExecutable(candidate, platform));
+  const { platform = process.platform, exeOnly = false, fs: io = fs } = options;
+  return bunCandidates(options).find((candidate) =>
+    (!exeOnly || path.extname(candidate).toLowerCase() === ".exe") && isExecutable(candidate, platform, io));
 }
 
 /** Bun's CLI shims need the selected runtime on PATH even on the first launch, before any shell profile is updated. */
@@ -109,22 +111,44 @@ export function withAppendedPath(env, dir, platform = process.platform) {
   return { ...env, [key]: dir };
 }
 
+export function realpathOf(file, io = fs) {
+  try {
+    return io.realpathSync(file);
+  } catch {
+    return file;
+  }
+}
+
+/** On Windows, start the Bun-managed package entry directly, not the console shim (ADR 0096 §1). */
+export function resolveCgsLauncher(cgs, {
+  env = process.env, platform = process.platform, home = os.homedir(), resourcesPath = process.resourcesPath, fs: io = fs,
+} = {}) {
+  if (platform === "win32") {
+    const bunRoot = path.resolve(realpathOf(env.BUN_INSTALL?.trim() || path.join(home, ".bun"), io));
+    const shim = path.resolve(realpathOf(cgs, io));
+    if (path.dirname(shim).toLowerCase() === path.join(bunRoot, "bin").toLowerCase()
+      && commandNames("cgs", platform).includes(path.basename(shim).toLowerCase())) {
+      const root = path.join(bunRoot, BUN_GLOBAL_CGS);
+      const entry = path.join(root, "scripts", "cgs.ts");
+      if (isFile(entry, io)) {
+        const bun = resolveBun({ env, platform, home, resourcesPath, exeOnly: true, fs: io });
+        if (bun) return { command: path.resolve(bun), args: [entry], module: path.join(root, SIDECAR_MODULE) };
+      }
+    }
+  }
+  return { command: cgs, args: [] };
+}
+
 /**
  * `<root>/packages/connect/src/desktop/sidecar.ts` for the resolved `cgs` (the published package keeps this layout).
  * POSIX: `~/.bun/bin/cgs` is a link into the package. Windows: bun installs a `cgs.exe` shim that is not a link, so the
  * package is found at its global install path next to `bin` (checked on a Windows guest, 2026-11-28).
  */
 export function sidecarModuleFor(cgsPath, { platform = process.platform, exists = fs.existsSync } = {}) {
-  let resolved = cgsPath;
-  try {
-    resolved = fs.realpathSync(cgsPath);
-  } catch {
-    /* not a link, or already gone: resolve from the path as given */
-  }
-  const bin = path.dirname(resolved);
+  const bin = path.dirname(realpathOf(cgsPath));
   const linked = path.resolve(bin, "..", SIDECAR_MODULE);
   if (platform !== "win32") return linked;
-  const installed = path.resolve(bin, "..", "install", "global", "node_modules", "@cicori", "cgs", SIDECAR_MODULE);
+  const installed = path.resolve(bin, "..", BUN_GLOBAL_CGS, SIDECAR_MODULE);
   return exists(linked) || !exists(installed) ? linked : installed;
 }
 
@@ -143,10 +167,13 @@ function commandFromEnv(value) {
 }
 
 /**
- * The command that starts the sidecar: `CGS_SIDECAR` when set, otherwise the resolved `cgs` plus the P19 entry point.
+ * The command that starts the sidecar: `CGS_SIDECAR` when set, otherwise the resolved CLI launcher plus the P19 entry point.
+ * For the CLI, the final argument is the module, which the host may replace with the guarded worker.
  * A missing CLI (or a CLI too old to ship the sidecar module) comes back as an error code for the error page, not a throw.
  */
-export function resolveSidecarCommand({ env = process.env, platform = process.platform, home = os.homedir(), exists = fs.existsSync, cgs } = {}) {
+export function resolveSidecarCommand({
+  env = process.env, platform = process.platform, home = os.homedir(), resourcesPath = process.resourcesPath, exists = fs.existsSync, cgs,
+} = {}) {
   if (env.CGS_SIDECAR) return commandFromEnv(env.CGS_SIDECAR);
   // The CLI sync hands over the copy it validated; resolving again could pick a different one if PATH changed meanwhile.
   const cli = cgs ?? resolveCgs({ env, platform, home });
@@ -154,9 +181,10 @@ export function resolveSidecarCommand({ env = process.env, platform = process.pl
     const checked = cgsCandidates({ env, platform, home });
     return { error: "cgs_not_found", log: `cgs not found; checked:\n${checked.join("\n")}` };
   }
-  const module = sidecarModuleFor(cli, { platform, exists });
+  const launch = resolveCgsLauncher(cli, { env, platform, home, resourcesPath });
+  const module = launch.module ?? sidecarModuleFor(cli, { platform, exists });
   if (!exists(module)) return { error: "sidecar_missing", log: `cgs: ${cli}\nmissing sidecar module: ${module}` };
-  return { command: cli, args: ["__cgs_worker_module", module], source: "cgs", cgs: cli, module };
+  return { command: launch.command, args: [...launch.args, "__cgs_worker_module", module], source: "cgs", cgs: cli, module };
 }
 
 /** Preserve the CLI environment verified by sync. Runtime lookup here would undo that verification. */
@@ -170,8 +198,7 @@ export function sidecarLogFile(app) {
 }
 
 /**
- * How to spawn the sidecar. Windows: a bun-installed `cgs` is a `.cmd` shim, which Node only runs through a shell.
- * POSIX has no such problem; the sidecar is a direct child.
+ * Hide Windows child consoles. Only an explicit batch command (including a fallback shim) needs a shell.
  */
 export function spawnOptions(command, platform = process.platform) {
   if (platform !== "win32") return {};

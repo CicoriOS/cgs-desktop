@@ -14,10 +14,13 @@ import { gzipSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
 import { afterEach, test } from "vitest";
 import { createPluginCapabilities } from "../../desktop/plugins/capabilities.mjs";
+import { toPluginError } from "../../desktop/plugins/errors.mjs";
 import { createPluginInstaller } from "../../desktop/plugins/installer.mjs";
 import { readPluginCatalog, validatePlugin } from "../../desktop/plugins/files.mjs";
 import { registerPluginIpc } from "../../desktop/plugins/ipc.mjs";
+import { connectPluginChild } from "../../desktop/plugins/rpc-child.mjs";
 import { createPluginRuntime } from "../../desktop/plugins/runtime.mjs";
+import { createPluginSandbox } from "../../desktop/plugins/sandbox.mjs";
 import { resolveBun } from "../../desktop/platform.mjs";
 
 const dirs = [];
@@ -412,18 +415,55 @@ test("Bun package: stage, install, upgrade while disabled, re-enable and uninsta
   }
 });
 
+test("a failed sandbox verification never returns a worker command", async () => {
+  const stateDir = await tempDir();
+  const absentBun = path.join(stateDir, process.platform === "win32" ? "bun.exe" : "bun");
+  const sandbox = createPluginSandbox(path.resolve("desktop/plugins"), () => absentBun, { stateDir });
+  const unavailable = (error) => ["sandbox_unsupported_platform", "sandbox_probe_failed"].includes(error.code);
+  await assert.rejects(sandbox.check(), unavailable);
+  await assert.rejects(sandbox.command({ root: stateDir, entry: absentBun }, stateDir, 100), unavailable);
+});
+
+test("the broker refuses an installed descriptor without a sandbox but still activates built-ins", async () => {
+  assert.ok(bun, "Bun is required for the broker test");
+  const dataDir = await tempDir();
+  const entry = path.join(dataDir, "entry.mjs");
+  const marker = path.join(dataDir, "started");
+  await fsp.writeFile(entry, `
+    import { writeFileSync } from "node:fs";
+    export function activate() { writeFileSync(${JSON.stringify(marker)}, String(process.pid)); }
+  `);
+  const broker = connectPluginChild({
+    command: bun, args: ["--no-env-file", path.resolve("desktop/plugins/host.mjs"), "100"], log: () => {},
+  });
+  const descriptor = { id: "fixture", entry, dataDir, permissions: [], activation: "onStartup", initialEvents: [] };
+  try {
+    const [[id, error]] = await broker.request("configure", { descriptors: [{ ...descriptor, source: "installed" }] });
+    assert.equal(id, descriptor.id);
+    assert.equal(toPluginError(error).code, "sandbox_probe_failed");
+    assert.equal(fs.existsSync(marker), false);
+    await broker.request("configure", { descriptors: [] });
+    assert.deepEqual(await broker.request("configure", { descriptors: [{ ...descriptor, source: "builtin" }] }), []);
+    assert.equal(fs.existsSync(marker), true);
+  } finally {
+    await broker.stop();
+  }
+});
+
 test("the approved installer activates in an isolated worker or refuses without publishing", async () => {
   const stateDir = await tempDir();
   const repo = await createGitPlugin(path.join(stateDir, "repo"));
   const outside = path.join(stateDir, "outside");
   await fsp.writeFile(outside, "synthetic private file");
   await fsp.writeFile(path.join(repo, "src", "index.ts"), `
-    import { existsSync, readFileSync } from "node:fs";
+    import { readFileSync } from "node:fs";
     import { value } from "./value.ts";
     export async function activate({ storage, fs }) {
-      await storage.set("fixture", { value, outside: existsSync(${JSON.stringify(outside)}), cwd: process.cwd(),
+      let outside = false;
+      try { readFileSync(${JSON.stringify(outside)}); outside = true; } catch {}
+      await storage.set("fixture", { value, outside, cwd: process.cwd(),
         scopes: fs.scopes, frozenScopes: Object.isFrozen(fs.scopes),
-        hasCapabilities: !/^CapEff:\\s+0+$/m.test(readFileSync("/proc/self/status", "utf8")) });
+        hasCapabilities: process.platform === "linux" && !/^CapEff:\\s+0+$/m.test(readFileSync("/proc/self/status", "utf8")) });
     }
   `);
   git(repo, ["add", "-A"]);
@@ -433,13 +473,14 @@ test("the approved installer activates in an isolated worker or refuses without 
   const runtime = createPluginRuntime({ runtimeDir: path.resolve("desktop/plugins"), bundledDir: path.join(stateDir, "empty-bundled"), stateDir, installedDir, resolveBun: () => bun });
   const prepared = await install.prepare({ kind: "git", source: pathToFileURL(repo).href });
   try {
-    const isolated = await Promise.resolve().then(runtime.checkInstall).then(() => true, (error) => {
+    const isolationError = await Promise.resolve().then(runtime.checkInstall).then(() => null, (error) => {
       if (process.env.CGS_TEST_REQUIRE_PLUGIN_SANDBOX === "1") throw error;
-      return false;
+      assert.ok(["sandbox_unsupported_platform", "sandbox_probe_failed"].includes(error.code), error.message);
+      return error;
     });
     const commit = () => runtime.replace(prepared.descriptor, () => install.commit(prepared.token));
-    if (!isolated) {
-      await assert.rejects(commit(), /sandbox_unsupported_platform|bubblewrap_required|sandbox_probe_failed|Bubblewrap|isolate/i);
+    if (isolationError) {
+      await assert.rejects(commit(), { code: isolationError.code });
       assert.equal(fs.existsSync(path.join(installedDir, "git-fixture")), false);
       return;
     }
@@ -447,8 +488,9 @@ test("the approved installer activates in an isolated worker or refuses without 
     assert.equal(status?.error, undefined);
     assert.equal(status?.enabled, true);
     const kv = path.join(stateDir, "plugin-data", "git-fixture", "kv.json");
+    const cwd = process.platform === "linux" ? "/bundle" : await fsp.realpath(path.join(installedDir, "git-fixture"));
     assert.deepEqual(JSON.parse(await fsp.readFile(kv, "utf8")), [["fixture", {
-      value: "git-v1", outside: false, cwd: "/bundle", scopes: {
+      value: "git-v1", outside: false, cwd, scopes: {
         "${HOME}/docs": path.join(os.homedir(), "docs"),
         "${CGS_HOME}/plugin-data": path.join(process.env.CGS_HOME || path.join(os.homedir(), process.env.PI_CONFIG_DIR?.trim() || ".cgs"), "plugin-data"),
       }, frozenScopes: true, hasCapabilities: false,

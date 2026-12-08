@@ -23,6 +23,30 @@ import { safeSend, trackWebContents } from "./safe-send.mjs";
 import { createUpdater, registerUpdaterIpc } from "./updater.mjs";
 import { registerWorkspaceIpc } from "./workspace.mjs";
 
+const mac = process.platform === "darwin";
+const admitted = !mac || !app.isPackaged || macAppIsInstalled();
+
+/** Only a bundle directly inside one of the two Applications directories is installed (ADR 0094 §2). */
+function macAppIsInstalled() {
+  const { dirname, basename, extname, join } = path.posix;
+  const bundleParent = (exe) => {
+    const macOS = dirname(exe);
+    const contents = dirname(macOS);
+    const bundle = dirname(contents);
+    if (basename(macOS) === "MacOS" && basename(contents) === "Contents" && extname(bundle) === ".app") return dirname(bundle);
+  };
+  try {
+    const exe = app.getPath("exe");
+    const parent = bundleParent(exe);
+    const home = app.getPath("home");
+    if (parent !== "/Applications" && parent !== join(home, "Applications")) return false;
+    const realParent = bundleParent(fsSync.realpathSync(exe));
+    return realParent === "/Applications" || realParent === join(fsSync.realpathSync(home), "Applications");
+  } catch {
+    return false;
+  }
+}
+
 // A packaged app loads the built page from disk; the dev shell passes its Vite URL in CGS_DEV_URL.
 const devUrl = process.env.CGS_DEV_URL;
 if (!devUrl && !app.isPackaged) {
@@ -48,12 +72,13 @@ if (process.platform === "win32" || (process.platform === "linux" && !process.en
   }
 }
 
-
-if (!app.requestSingleInstanceLock()) app.exit(0);
+if (admitted) {
+  if (!app.requestSingleInstanceLock()) app.exit(0);
+  if (app.isPackaged) registerAppScheme(protocol, demo ? [] : [pluginScheme]);
+  else if (!demo) protocol.registerSchemesAsPrivileged([pluginScheme]);
+}
 
 let plugins;
-if (app.isPackaged) registerAppScheme(protocol, demo ? [] : [pluginScheme]);
-else if (!demo) protocol.registerSchemesAsPrivileged([pluginScheme]);
 const mainWindows = new Set();
 const unresponsiveWindows = new Set();
 const rendererCrashes = new WeakMap();
@@ -78,7 +103,7 @@ const BUN_PROMPT = {
   en: { message: "Bun was not found", detail: "Choose an existing bun executable, or allow CGS Desktop to download and install Bun.", buttons: ["Choose Bun…", "Download Bun", "Cancel"] },
   zh: { message: "找不到 Bun", detail: "请选择已有的 bun 可执行文件，或允许 CGS Desktop 下载并安装 Bun。", buttons: ["选择 Bun…", "下载 Bun", "取消"] },
 };
-const sync = demo
+const sync = demo || !admitted
   ? undefined
   : createCliSync({
       app,
@@ -139,11 +164,16 @@ const resident = startResident({
   requestHost,
   env: process.env,
   createWindow,
+  getWindows: () => mainWindows,
   windowFromSender: (sender) => BrowserWindow.fromWebContents(sender),
   isWindowUnresponsive: (win) => unresponsiveWindows.has(win),
 });
-// Desktop updates (ADR 0046 §6): check-only in development, electron-updater when packaged.
-const updater = createUpdater({ app, requestHost, dialog, shutdownHost: async () => { await shutdownLocalHost(); resident.allowQuit(); }, env: process.env });
+// The unsigned macOS DMG has no auto-update feed (ADR 0094 §1).
+const updater = createUpdater({
+  app, requestHost, dialog,
+  shutdownHost: async () => { await shutdownLocalHost(); resident.allowQuit(); },
+  env: mac ? { ...process.env, CGS_UPDATER: "0" } : process.env,
+});
 registerUpdaterIpc(ipcMain, updater);
 updater.subscribe((status) => broadcast("cgs:updater:changed", status));
 
@@ -197,7 +227,7 @@ app.on("second-instance", () => {
  * ask for (compositors differ and none exposes it), so there the sidebar stays a solid tint; the page tells the two apart by `glass`.
  */
 function glassOptions() {
-  if (process.platform === "darwin") return { vibrancy: "sidebar", visualEffectState: "active", backgroundColor: "#00000000" };
+  if (mac) return { vibrancy: "sidebar", visualEffectState: "active", backgroundColor: "#00000000" };
   if (process.platform === "win32" && Number(os.release().split(".")[2]) >= 22621) return { backgroundMaterial: "acrylic", backgroundColor: "#00000000" };
   return undefined;
 }
@@ -224,21 +254,35 @@ ipcMain.on("window:reveal", (event) => reveal(windowOf(event)));
 const COMPACT = { width: 460, height: 660, minWidth: 380, minHeight: 520 };
 const FULL = { width: 1360, height: 880, minWidth: 420, minHeight: 520 };
 const beforeCompact = new WeakMap();
+function resizeCompact(win) {
+  win.setMinimumSize(COMPACT.minWidth, COMPACT.minHeight);
+  win.setSize(COMPACT.width, COMPACT.height);
+  win.center();
+}
 ipcMain.on("window:compact", (event, compact) => {
   const win = windowOf(event);
   if (!win || win.isDestroyed() || (compact && tabWindows.isTabWindow(win))) return;
   if (compact === beforeCompact.has(win)) return;
   if (compact) {
     if (win.isMaximized()) win.unmaximize();
-    beforeCompact.set(win, win.getBounds());
-    win.setMinimumSize(COMPACT.minWidth, COMPACT.minHeight);
-    win.setSize(COMPACT.width, COMPACT.height);
+    const wasFullscreen = mac && win.isFullScreen();
+    beforeCompact.set(win, wasFullscreen ? win.getNormalBounds() : win.getBounds());
     win.setMaximizable(false);
-    win.center();
+    if (wasFullscreen) {
+      // macOS cannot resize a fullscreen window until the native transition has finished.
+      win.once("leave-full-screen", () => {
+        if (!win.isDestroyed() && beforeCompact.has(win)) resizeCompact(win);
+      });
+      win.setFullScreen(false);
+    } else {
+      resizeCompact(win);
+    }
+    if (mac) win.setFullScreenable(false);
   } else {
     const before = beforeCompact.get(win) ?? { width: FULL.width, height: FULL.height };
     beforeCompact.delete(win);
     win.setMaximizable(true);
+    if (mac) win.setFullScreenable(true);
     win.setMinimumSize(FULL.minWidth, FULL.minHeight);
     win.setSize(before.width, before.height);
     win.center();
@@ -258,14 +302,14 @@ registerArchiveIpc(ipcMain, { shell, requestHost });
 
 function createWindow({ full = false, tabWindow = false, initialPayload } = {}) {
   const glass = glassOptions();
-  const size = tabWindow || full || demo ? FULL : COMPACT;
+  const expanded = tabWindow || full || demo;
   const win = new BrowserWindow({
-    ...size,
-    maximizable: tabWindow || full || demo,
+    ...(expanded ? FULL : COMPACT),
+    maximizable: expanded,
     title: "CGS Desktop",
     show: false,
-    // The title bar and the window buttons are drawn by the page (src/ui/WindowControls.tsx), not by GTK or the OS.
-    frame: false,
+    // Keep native traffic lights on macOS; the other platforms draw their own window controls.
+    ...(mac ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 12, y: 19 }, fullscreenable: expanded } : { frame: false }),
     ...glass,
     webPreferences: {
       preload: path.join(path.dirname(fileURLToPath(import.meta.url)), "preload.cjs"),
@@ -371,6 +415,17 @@ function createWindow({ full = false, tabWindow = false, initialPayload } = {}) 
 }
 
 app.whenReady().then(() => {
+  if (!admitted) {
+    const zh = /^zh(?:[-_]|$)/i.test(app.getPreferredSystemLanguages()[0] ?? app.getLocale());
+    dialog.showErrorBox(
+      zh ? "请先安装 CGS Desktop" : "Install CGS Desktop first",
+      zh ? "请将 CGS Desktop 拖入「应用程序」或个人目录下的「应用程序」，然后重新打开。"
+        : "Drag CGS Desktop into Applications or your home folder’s Applications folder, then open it again.",
+    );
+    resident.allowQuit();
+    app.quit();
+    return;
+  }
   if (app.isPackaged) handleAppRequests({ protocol, root: distRoot });
   if (!demo) prepareLocalHost();
   if (!demo) {
@@ -391,12 +446,9 @@ app.whenReady().then(() => {
   // The sidecar waits for the CLI sync; a failure shows its page and `shell.retry` runs the same start path again.
   if (sync) void sync.start();
   coreUpdate?.start();
-  app.on("activate", () => {
-    if (!mainWindows.size) resident.attach(createWindow());
-  });
 });
 
 app.on("window-all-closed", () => {
-  // With a tray the app lives on until the explicit quit entry (resident); without one, closing the last window ends it.
+  // The Dock or tray can bring a closed window back; without either, closing the last window ends the app.
   if (!resident.stayResident()) app.quit();
 });

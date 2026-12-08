@@ -219,7 +219,7 @@ export function startLocalHost({ env = process.env, cgs, guardModule, confirmTak
         ? { failure: { error: spec.error, log: spec.log } }
         : {
             command: spec.command,
-            args: spec.source === "cgs" && guardModule ? [spec.args[0], guardModule, "sidecar", spec.module] : spec.args,
+            args: spec.source === "cgs" && guardModule ? [...spec.args.slice(0, -1), guardModule, "sidecar", spec.module] : spec.args,
             env: sidecarEnv(env),
             logFile: sidecarLogFile(app),
             confirmTakeover,

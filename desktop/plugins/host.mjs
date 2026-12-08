@@ -2,6 +2,7 @@
 import { Console } from "node:console";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { encodePluginError, pluginError } from "./errors.mjs";
 import { readJson, writeJson } from "./files.mjs";
 import { normalizeLocale } from "./locale.mjs";
 import { createPluginContext, EVENT_PERMISSION, validateToolDefinition } from "./plugin-context.mjs";
@@ -126,11 +127,15 @@ async function activate(plugin) {
   clearTimeout(plugin.timer);
   if (plugin.active && (!plugin.active.child || plugin.active.child.alive)) return plugin.active;
   if (plugin.active) await deactivate(plugin);
+  if (!isolated && plugin.source === "installed" && !plugin.sandbox) {
+    throw new Error(encodePluginError(pluginError("sandbox_probe_failed")));
+  }
   if (plugin.sandbox) {
     if (isolated) throw new Error("Nested plugin sandboxes are not supported");
     const active = { child: null };
     const child = connectPluginChild({
       command: plugin.sandbox.command, args: plugin.sandbox.args,
+      cwd: plugin.sandbox.cwd, env: plugin.sandbox.env,
       log: (text) => console.error(`[${plugin.id}] ${text}`),
       onCall: ({ method, args }) => forward(plugin, active, method, args),
       onEvent: ({ event, value }) => {
@@ -153,7 +158,7 @@ async function activate(plugin) {
       const { id, name, description, i18n, version, permissions, sandbox, fsReadScopeMap, locale } = plugin;
       const errors = await child.request("configure", { descriptors: [{
         id, name, ...(description !== undefined ? { description } : {}), ...(i18n ? { i18n } : {}),
-        version, permissions, entry: sandbox.entry, dataDir: "/data", activation: "onStartup",
+        version, permissions, entry: sandbox.entry, dataDir: sandbox.dataDir, activation: "onStartup",
         locale: normalizeLocale(locale, "en"),
         ...(permissions.includes("fs:read") && { fsReadScopeMap }),
         initialEvents: [...plugin.lastEvents],

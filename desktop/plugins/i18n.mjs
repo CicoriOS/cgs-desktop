@@ -1,3 +1,5 @@
+const isolation = { linux: "Bubblewrap", darwin: "sandbox-exec", win32: "Windows AppContainer" }[process.platform];
+
 const zh = {
   cancel: "取消",
   install: "安装",
@@ -9,7 +11,7 @@ const zh = {
   source: "来源",
   gitCommit: "Git 提交",
   packageVersion: "包版本",
-  requestedPermissions: "请求的权限：",
+  requestedPermissions: `第三方插件仅在经验证的系统沙箱${isolation ? `（${isolation}）` : ""}中运行。\n请求的宿主代理权限：`,
   noPermissions: "无",
   fsReadScopes: "只读目录白名单：",
   networkDomains: "允许访问的域名：",
@@ -54,7 +56,7 @@ const en = {
   source: "Source",
   gitCommit: "Git commit",
   packageVersion: "Package version",
-  requestedPermissions: "Requested permissions:",
+  requestedPermissions: `Third-party plugins run only in a verified system sandbox${isolation ? ` (${isolation})` : ""}.\nRequested broker permissions:`,
   noPermissions: "None",
   fsReadScopes: "Read-only directory allowlist:",
   networkDomains: "Allowed network domains:",

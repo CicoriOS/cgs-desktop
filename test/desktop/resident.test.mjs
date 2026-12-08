@@ -115,7 +115,9 @@ function fakeElectron({ root }) {
     restore() {
       this.minimized = false;
     }
-    focus() {}
+    focus() {
+      this.focused = true;
+    }
     webContents = Object.assign(new EventEmitter(), {
       send: (channel) => this.sent.push(channel),
       isDestroyed: () => this.destroyed,
@@ -141,6 +143,7 @@ test("with a tray, the close prompt can put the window in the background and rem
     ipcMain: electron.ipcMain,
     nativeImage: { createFromDataURL: () => ({}) },
     requestHost: async () => ({ status: 200, body: { children: [] } }),
+    platform: "linux",
     env: { CGS_TRAY: "1" },
   });
   await resident.start();
@@ -167,6 +170,7 @@ test("without a tray, close minimizes and the explicit quit entry remains", asyn
     ipcMain: electron.ipcMain,
     nativeImage: { createFromDataURL: () => ({}) },
     requestHost: async () => ({ status: 200, body: { children: [] } }),
+    platform: "linux",
     env: { CGS_TRAY: "0" },
   });
   await resident.start();
@@ -182,6 +186,62 @@ test("without a tray, close minimizes and the explicit quit entry remains", asyn
   resident.quit();
   expect(electron.quit).toHaveBeenCalled();
 });
+
+test.each(["disabled", "probe failure", "creation failure"])("macOS Dock works with tray %s", async (failure) => {
+  const electron = fakeElectron({ root: tempDir() });
+  const createWindow = vi.fn(() => new electron.FakeWindow());
+  const resident = startResident({
+    ...electron,
+    platform: "darwin",
+    createWindow,
+    probe() {
+      if (failure === "probe failure") throw new Error(failure);
+      return failure !== "disabled";
+    },
+    Tray: class { constructor() { throw new Error(failure); } },
+    requestHost: async () => ({ body: { children: [] } }),
+  });
+  await resident.start();
+  expect(resident.trayAvailable()).toBe(false);
+  expect(resident.stayResident()).toBe(true);
+  const win = new electron.FakeWindow();
+  resident.attach(win);
+  win.crashed = true;
+  win.focused = false;
+  win.emit("close", { preventDefault() {} });
+  expect(win.visible).toBe(false);
+  expect(electron.quit).not.toHaveBeenCalled();
+  const activate = electron.app.on.mock.calls.find(([event]) => event === "activate")[1];
+  activate();
+  expect(win.visible).toBe(true);
+  expect(win.focused).toBe(true);
+  expect(createWindow).not.toHaveBeenCalled();
+  win.destroyed = true;
+  activate();
+  expect(createWindow).toHaveBeenCalledOnce();
+  resident.stop();
+});
+
+test("macOS uses native menu roles and a template tray image", async () => {
+  const electron = fakeElectron({ root: tempDir() });
+  const setTemplateImage = vi.fn();
+  const resident = startResident({
+    ...electron,
+    platform: "darwin",
+    probe: async () => true,
+    nativeImage: { createFromDataURL: () => ({ setTemplateImage }) },
+  });
+  await resident.start();
+  expect(setTemplateImage).toHaveBeenCalledExactlyOnceWith(true);
+  expect(resident.trayAvailable()).toBe(true);
+  const [{ template }] = electron.Menu.setApplicationMenu.mock.calls[0];
+  const roles = (role) => template.find((item) => item.role === role).submenu.map((item) => item.role).filter(Boolean);
+  expect(roles("appMenu")).toEqual(expect.arrayContaining(["about", "hide", "hideOthers", "quit"]));
+  expect(roles("windowMenu")).toEqual(expect.arrayContaining(["minimize", "zoom"]));
+  expect(template).toContainEqual({ role: "editMenu" });
+  resident.stop();
+});
+
 test("unresponsive or crashed window skips close-prompt and resets promptOpen on timeout or render-process-gone", async () => {
   vi.useFakeTimers();
   try {
@@ -197,6 +257,7 @@ test("unresponsive or crashed window skips close-prompt and resets promptOpen on
       ipcMain: electron.ipcMain,
       nativeImage: { createFromDataURL: () => ({}) },
       requestHost: async () => ({ status: 200, body: { children: [] } }),
+      platform: "linux",
       env: { CGS_TRAY: "1" },
       isWindowUnresponsive: () => unresponsive,
     });

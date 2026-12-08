@@ -186,7 +186,7 @@ export class Sidecar extends EventEmitter {
     let child;
     try {
       child = this.#spawn(this.#command, this.#args, {
-        ...spawnOptions(this.#command),
+        ...spawnOptions(this.#command, process.platform),
         env: this.#env,
         cwd: this.#cwd,
         stdio: ["pipe", "pipe", "pipe"],
