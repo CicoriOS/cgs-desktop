@@ -32,8 +32,8 @@ afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => fsp.rm(dir, { recursive: true, force: true })));
 });
 
-async function tempDir(prefix = "cgs-plugin-installer-") {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
+function tempDir(prefix = "cgs-plugin-installer-") {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   dirs.push(dir);
   return dir;
 }
@@ -201,7 +201,7 @@ async function startRegistry({ name, version, manifest, entry, packageJson }) {
 }
 
 test("Git TS source: staged review, one built mjs, upgrade keeps data, uninstall preserves it", async () => {
-  const dir = await tempDir();
+  const dir = tempDir();
   const root = path.join(dir, "plugins");
   const repo = path.join(dir, "repo");
   await createGitPlugin(repo);
@@ -274,7 +274,7 @@ test("Git TS source: staged review, one built mjs, upgrade keeps data, uninstall
 });
 
 test("Git source is validated, discardable, tamper-proof and cannot clobber another id", async () => {
-  const dir = await tempDir();
+  const dir = tempDir();
   const root = path.join(dir, "plugins");
   const repo = path.join(dir, "repo");
   await createGitPlugin(repo);
@@ -314,7 +314,7 @@ test("Git source is validated, discardable, tamper-proof and cannot clobber anot
 });
 
 test("Bun package: stage, install, upgrade while disabled, re-enable and uninstall without losing data", async () => {
-  const dir = await tempDir();
+  const dir = tempDir();
   const root = path.join(dir, "plugins");
   const marker = path.join(dir, "bun-script-ran");
   const registryPackage = (version) => startRegistry({
@@ -416,7 +416,7 @@ test("Bun package: stage, install, upgrade while disabled, re-enable and uninsta
 });
 
 test("a failed sandbox verification never returns a worker command", async () => {
-  const stateDir = await tempDir();
+  const stateDir = tempDir();
   const absentBun = path.join(stateDir, process.platform === "win32" ? "bun.exe" : "bun");
   const sandbox = createPluginSandbox(path.resolve("desktop/plugins"), () => absentBun, { stateDir });
   const unavailable = (error) => ["sandbox_unsupported_platform", "sandbox_probe_failed"].includes(error.code);
@@ -426,7 +426,7 @@ test("a failed sandbox verification never returns a worker command", async () =>
 
 test("the broker refuses an installed descriptor without a sandbox but still activates built-ins", async () => {
   assert.ok(bun, "Bun is required for the broker test");
-  const dataDir = await tempDir();
+  const dataDir = tempDir();
   const entry = path.join(dataDir, "entry.mjs");
   const marker = path.join(dataDir, "started");
   await fsp.writeFile(entry, `
@@ -451,7 +451,7 @@ test("the broker refuses an installed descriptor without a sandbox but still act
 });
 
 test("the approved installer activates in an isolated worker or refuses without publishing", async () => {
-  const stateDir = await tempDir();
+  const stateDir = tempDir();
   const repo = await createGitPlugin(path.join(stateDir, "repo"));
   const outside = path.join(stateDir, "outside");
   await fsp.writeFile(outside, "synthetic private file");
@@ -504,7 +504,7 @@ test("the approved installer activates in an isolated worker or refuses without 
 });
 
 test("declining the main-process permission review publishes neither code nor grants", async () => {
-  const stateDir = await tempDir();
+  const stateDir = tempDir();
   const repo = await createGitPlugin(path.join(stateDir, "repo"));
   const installedDir = path.join(stateDir, "plugins");
   const install = installer(installedDir);
@@ -539,7 +539,7 @@ test("declining the main-process permission review publishes neither code nor gr
 });
 
 test("capability broker rejects missing approval and symlink escapes and strips account identity", async () => {
-  const dir = await tempDir();
+  const dir = tempDir();
   const scope = path.join(dir, "approved");
   const outside = path.join(dir, "outside.txt");
   await fsp.mkdir(scope);

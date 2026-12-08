@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +21,12 @@ import { createPluginToolConnector } from "../../desktop/plugins/tool-connector.
 import { formatPluginError, pluginText } from "../../src/desktop/plugins-i18n";
 
 const tempDirs = [];
+function tempDir(prefix) {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
+  tempDirs.push(dir);
+  return dir;
+}
+
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
@@ -85,8 +92,7 @@ describe("session:content redaction and main activity controller", () => {
   });
 
   test("main activity resolves trusted model family, enforces content consent, and persists cross-process dedup", async () => {
-    const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "cgs-act-test-"));
-    tempDirs.push(stateDir);
+    const stateDir = tempDir("cgs-act-test-");
     const published = [];
     const mainWin = { id: 10, webContents: { id: 101 } };
     const surfaces = {
@@ -257,8 +263,7 @@ describe("startDesktopPlugins native confirmation dialogs follow app locale", ()
   test("confirmInstall and confirmUninstall follow switched app locale (zh/en), not system locale", async () => {
     const bun = resolveBun();
     assert.ok(bun, "Bun is required");
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), "cgs-native-dlg-"));
-    tempDirs.push(root);
+    const root = tempDir("cgs-native-dlg-");
     const stateDir = path.join(root, "state");
     const repo = path.join(root, "repo");
     await fs.mkdir(repo, { recursive: true });
@@ -411,8 +416,7 @@ describe("security and robustness audit regressions", () => {
   });
 
   test("capabilities parse negative wallet balance (-¥12.50), reject null fetch options and non-file SQLite targets", async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cgs-cap-audit-"));
-    tempDirs.push(dir);
+    const dir = tempDir("cgs-cap-audit-");
     const cap = createPluginCapabilities({
       requestHost: async () => ({ status: 200, body: { balance: "-¥12.50" } }),
       fetch: async () => new Response("ok", { status: 200 }),
@@ -498,8 +502,7 @@ describe("Plugin SDK multi-locale i18n (BCP-47 matching + English fallback)", ()
   test("runtime delivers initial BCP-47 locale and live ctx.i18n.onChange updates to active plugins", async () => {
     const { createPluginRuntime } = await import("../../desktop/plugins/runtime.mjs");
     const bun = resolveBun();
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cgs-i18n-rt-"));
-    tempDirs.push(dir);
+    const dir = tempDir("cgs-i18n-rt-");
     const bundledDir = path.join(dir, "bundled");
     const pluginDir = path.join(bundledDir, "i18n-fixture");
     await fs.mkdir(pluginDir, { recursive: true });

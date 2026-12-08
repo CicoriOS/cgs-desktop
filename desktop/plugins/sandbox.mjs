@@ -23,10 +23,27 @@ if (!/^CapEff:\\s+0+$/m.test(status)) throw new Error("Sandbox retained capabili
 blockedFile(() => readFileSync("/etc/passwd"));
 `;
 const macProbe = `blockedFile(() => readFileSync("/etc/passwd"));`;
-const windowsProbe = `
-for (const key of ["USERPROFILE", "TMP", "TEMP"]) {
-  if (process.env[key] !== probe.dataDir) throw new Error("Host environment exposed: " + key);
+const windowsProbe = String.raw`
+// Windows may redirect local app data and temp paths into this profile's AC directory.
+const acRoot = probe.appContainerRoot.toLowerCase();
+const acPrefix = acRoot + path.win32.sep;
+const required = new Set(["USERPROFILE", "TEMP", "TMP"]);
+for (const [name, value] of Object.entries(process.env)) {
+  const key = name.toUpperCase();
+  if (key === "USERPROFILE" || key === "TEMP" || key === "TMP") {
+    required.delete(key);
+    if (value === probe.dataDir) continue;
+  } else if (key !== "LOCALAPPDATA") {
+    continue;
+  }
+  // Reject dot/space suffixes that Win32 may interpret differently from path.normalize.
+  if (key !== "USERPROFILE" && path.win32.isAbsolute(value) && !/[ .](?:[\\/]|$)/.test(value)) {
+    const redirected = path.win32.normalize(value).toLowerCase();
+    if (redirected === acRoot || redirected.startsWith(acPrefix)) continue;
+  }
+  throw new Error("Host environment exposed: " + key);
 }
+if (required.size) throw new Error("Missing sandbox environment: " + [...required].join(", "));
 `;
 
 function probeSource(platformChecks) {
@@ -245,12 +262,16 @@ function macBackend(bun, runtimeDir) {
   };
 }
 
+function windowsContainerName(dataDir) {
+  return `cgs.plugin.${createHash("sha256").update(dataDir).digest("hex").slice(0, 48)}`;
+}
+
 function windowsBackend(command, bun, runtimeDir) {
   return {
     checks: windowsProbe, bun, runtime: runtimeDir,
-    envKeys: ["HOME", "PWD", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "WINDIR"],
+    envKeys: ["HOME", "LOCALAPPDATA", "PWD", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "WINDIR"],
     launch(root, dataDir, args) {
-      const name = `cgs.plugin.${createHash("sha256").update(dataDir).digest("hex").slice(0, 48)}`;
+      const name = windowsContainerName(dataDir);
       return { command, env: {}, args: [name, bun, runtimeDir, root, dataDir, "--", "--no-env-file", ...args] };
     },
   };
@@ -268,7 +289,8 @@ async function probeBackend(backend, stateDir) {
     fs.writeFileSync(hostFile, "host-only", { mode: 0o600 });
     const root = path.join(scratch, "bundle");
     // Reuse one distinct Windows probe SID. A new SID on every boot would grow the Bun/runtime ACLs.
-    const data = process.platform === "win32" ? path.join(stateDir, ".sandbox-probe-data") : path.join(scratch, "data");
+    const windows = process.platform === "win32";
+    const data = windows ? path.join(stateDir, ".sandbox-probe-data") : path.join(scratch, "data");
     fs.mkdirSync(root);
     fs.mkdirSync(data, { recursive: true, mode: 0o700 });
     if (!fs.lstatSync(data).isDirectory()) throw new Error("Probe data directory is not a regular directory");
@@ -287,6 +309,9 @@ async function probeBackend(backend, stateDir) {
       hostFile, port, marker, bun: backend.bun, dataDir: backend.data ?? dataDir, env: backend.envKeys,
       addresses: nonLoopback ? ["127.0.0.1", nonLoopback.address] : ["127.0.0.1"],
       namespaces: backend.namespaces,
+      appContainerRoot: windows ? path.join(
+        process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "Packages", windowsContainerName(dataDir), "AC",
+      ) : undefined,
     };
     const spec = backend.launch(bundle, dataDir, [path.join(backend.bundle ?? bundle, "probe.mjs"), JSON.stringify(probe)]);
     const result = await runProcess({ ...spec, timeoutMs: 8_000 });

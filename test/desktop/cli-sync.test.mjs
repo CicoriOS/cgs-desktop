@@ -251,16 +251,16 @@ test.each(["19.2.1-cgs.5.3", "20.0.0-cgs.6.1"])("working CLI %s is used even wit
 test("the AppImage Bun runs the CLI even after the mount is gone", async () => {
   const fake = fakeInstall({ version: "19.2.1-cgs.5.4", bun: false, bunShim: true });
   fake.env.APPIMAGE = path.join(fake.root, "desktop.AppImage");
-  fake.env.APPDIR = path.join(fake.root, "mount");
+  fake.env.APPDIR = path.join(realpathSync(fake.root), "mount");
   const resourcesPath = path.join(fake.env.APPDIR, "resources");
   const tools = path.join(resourcesPath, "tools");
   mkdirSync(tools, { recursive: true });
   writeFileSync(path.join(tools, "bun"), '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o755 });
   fake.env.PATH = tools;
-  const sync = createCliSync({ app, env: fake.env, home: fake.root, resourcesPath });
+  const sync = createCliSync({ app, env: fake.env, home: fake.root, platform: "linux", resourcesPath });
   expect(await sync.start()).toMatchObject({ phase: "ready", cgs: fake.cgs, version: "19.2.1-cgs.5.4" });
   rmSync(fake.env.APPDIR, { recursive: true });
-  const restarted = createCliSync({ app, env: sync.sidecarEnvironment(), home: fake.root, resourcesPath });
+  const restarted = createCliSync({ app, env: sync.sidecarEnvironment(), home: fake.root, platform: "linux", resourcesPath });
   expect(await restarted.start()).toMatchObject({ phase: "ready", cgs: fake.cgs });
 });
 
@@ -351,7 +351,7 @@ test("no bun on PATH: the pinned bun is downloaded and runs the installed CLI sh
   const fake = fakeInstall({ version: undefined, bun: false });
   fake.env.PATH = "/usr/bin:/bin";
   const release = fakeRelease();
-  const sync = createCliSync({ app, env: fake.env, home: fake.root, bunPin: release.pin, fetch: release.fetch, arch: "arm64" });
+  const sync = createCliSync({ app, env: fake.env, home: fake.root, platform: "linux", bunPin: release.pin, fetch: release.fetch, arch: "arm64" });
   const state = await sync.start();
   expect(state.phase).toBe("ready");
   expect(release.urls).toHaveLength(1);
@@ -363,7 +363,7 @@ test("no bun on PATH: the pinned bun is downloaded and runs the installed CLI sh
 test("when no Bun is packaged, bootstrap repairs the missing runtime of an existing Bun CLI", async () => {
   const fake = fakeInstall({ version: "19.2.1-cgs.5.4", bun: false, bunShim: true });
   const release = fakeRelease({ script: '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.4.4; exit 0; fi\nexec /bin/sh "$@"\n' });
-  const sync = createCliSync({ app, env: fake.env, home: fake.root, bunPin: release.pin, fetch: release.fetch, arch: "arm64" });
+  const sync = createCliSync({ app, env: fake.env, home: fake.root, platform: "linux", bunPin: release.pin, fetch: release.fetch, arch: "arm64" });
   expect(await sync.start()).toMatchObject({ phase: "ready", cgs: fake.cgs, version: "19.2.1-cgs.5.4" });
   expect(release.urls).toHaveLength(1);
 });
@@ -385,7 +385,7 @@ test("a bun the user already has is used as it is: nothing is downloaded", async
 test("a download that does not match the pinned checksum installs nothing", async () => {
   const fake = fakeInstall({ version: undefined, bun: false });
   const release = fakeRelease({ tamper: true });
-  const sync = createCliSync({ app, env: fake.env, home: fake.root, bunPin: release.pin, fetch: release.fetch, arch: "arm64" });
+  const sync = createCliSync({ app, env: fake.env, home: fake.root, platform: "linux", bunPin: release.pin, fetch: release.fetch, arch: "arm64" });
   const state = await sync.start();
   expect(state.phase).toBe("error");
   expect(state.code).toBe("bun_install_failed");
@@ -399,6 +399,7 @@ test("an unreachable host is reported as offline", async () => {
     app,
     env: fake.env,
     home: fake.root,
+    platform: "linux",
     bunPin: fakeRelease().pin,
     arch: "arm64",
     fetch: async () => {
@@ -412,7 +413,7 @@ test("an unreachable host is reported as offline", async () => {
 test("a downloaded bun that does not run is removed, so a retry downloads again", async () => {
   const fake = fakeInstall({ version: undefined, bun: false });
   const release = fakeRelease({ script: "#!/bin/sh\nexit 4\n" });
-  const sync = createCliSync({ app, env: fake.env, home: fake.root, bunPin: release.pin, fetch: release.fetch, arch: "arm64" });
+  const sync = createCliSync({ app, env: fake.env, home: fake.root, platform: "linux", bunPin: release.pin, fetch: release.fetch, arch: "arm64" });
   const state = await sync.start();
   expect(state.code).toBe("bun_install_failed");
   expect(existsSync(path.join(fake.root, "bin", "bun"))).toBe(false);

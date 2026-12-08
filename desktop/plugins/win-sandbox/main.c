@@ -1,6 +1,7 @@
 #include "sandbox.h"
 
 #include <shellapi.h>
+#include <shlobj.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,19 +112,25 @@ static DWORD command_line(WCHAR *buffer, PCWSTR bun, int count, WCHAR **args)
     return ERROR_SUCCESS;
 }
 
-static WCHAR *child_environment(PCWSTR data)
+static DWORD child_environment(PCWSTR data, WCHAR **environment)
 {
-    WCHAR windows[MAX_PATH];
+    WCHAR windows[MAX_PATH], local_app_data[MAX_PATH];
     UINT size = GetSystemWindowsDirectoryW(windows, ARRAYSIZE(windows));
-    if (!size || size >= ARRAYSIZE(windows)) return NULL;
+    if (!size) return GetLastError();
+    if (size >= ARRAYSIZE(windows)) return ERROR_INSUFFICIENT_BUFFER;
+    /* CreateProcessW requires the Local AppData root to redirect the AppContainer's profile paths. */
+    HRESULT hr = SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, local_app_data);
+    if (FAILED(hr)) return (DWORD)hr;
+    if (!local_app_data[0]) return ERROR_PATH_NOT_FOUND;
+
     /* A sorted, double-NUL-terminated block, not a copy of the host environment. */
-    const PCWSTR keys[] = { L"HOME=", L"SystemRoot=", L"TEMP=", L"TMP=", L"USERPROFILE=", L"WINDIR=" };
-    const PCWSTR values[] = { data, windows, data, data, data, windows };
+    const PCWSTR keys[] = { L"HOME=", L"LOCALAPPDATA=", L"SystemRoot=", L"TEMP=", L"TMP=", L"USERPROFILE=", L"WINDIR=" };
+    const PCWSTR values[] = { data, local_app_data, windows, data, data, data, windows };
     size_t total = 1;
     for (size_t i = 0; i < ARRAYSIZE(keys); ++i) total += wcslen(keys[i]) + wcslen(values[i]) + 1;
-    WCHAR *environment = malloc(total * sizeof(WCHAR));
-    if (!environment) return NULL;
-    WCHAR *out = environment;
+    WCHAR *out = malloc(total * sizeof(WCHAR));
+    if (!out) return ERROR_NOT_ENOUGH_MEMORY;
+    *environment = out;
     for (size_t i = 0; i < ARRAYSIZE(keys); ++i) {
         size_t key = wcslen(keys[i]), value = wcslen(values[i]) + 1;
         memcpy(out, keys[i], key * sizeof(WCHAR));
@@ -131,7 +138,7 @@ static WCHAR *child_environment(PCWSTR data)
         out += key + value;
     }
     *out = L'\0';
-    return environment;
+    return ERROR_SUCCESS;
 }
 
 static BOOL verify_child(HANDLE process, HANDLE job, PSID sid)
@@ -214,12 +221,15 @@ static DWORD run_sandbox(HANDLE parent, PSID sid, PCWSTR bun, PCWSTR plugin, PCW
 
     operation = "build Bun invocation";
     line = malloc(COMMAND_CAPACITY * sizeof(WCHAR));
-    environment = child_environment(data);
-    if (!line || !environment) {
+    if (!line) {
         error = ERROR_NOT_ENOUGH_MEMORY;
         goto done;
     }
     error = command_line(line, bun, argc, argv);
+    if (error) goto done;
+
+    operation = "build AppContainer environment";
+    error = child_environment(data, &environment);
     if (error) goto done;
     if (WaitForSingleObject(parent, 0) != WAIT_TIMEOUT) {
         operation = "parent has exited";
