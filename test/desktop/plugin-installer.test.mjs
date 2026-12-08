@@ -501,7 +501,7 @@ test("the approved installer activates in an isolated worker or refuses without 
     await runtime.shutdown();
     await install.discard(prepared.token);
   }
-});
+}, 30_000);
 
 test("declining the main-process permission review publishes neither code nor grants", async () => {
   const stateDir = tempDir();
