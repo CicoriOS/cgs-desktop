@@ -290,13 +290,7 @@ impl CrashReporter {
 
         let header = row![
             image(self.logo.clone()).width(32).height(32),
-            column![
-                text(lang.pick("检测到CGS核心服务崩溃", "CGS Core Service Crash Detected")).size(18).color(red),
-                text(lang.pick(
-                    "日志中的凭据已脱敏。小型转储含原生堆栈，请先预览采集清单。",
-                    "Log credentials are redacted. Minidumps contain native stacks; review the diagnostics below.",
-                )).size(12).color(muted),
-            ].spacing(2),
+            text(lang.pick("检测到CGS核心服务崩溃", "CGS Core Service Crash Detected")).size(18).color(red),
         ].spacing(12).align_y(Alignment::Center);
 
         let form_enabled = !self.busy && self.receipt.is_none() && !matches!(self.mode, Mode::Invalid);
@@ -341,6 +335,7 @@ impl CrashReporter {
                 text(estimate).size(12).color(muted),
             ].align_y(Alignment::Center),
             container(manifest).width(Length::Fill).padding(10).style(container::bordered_box),
+            text(lang.pick("凭据会脱敏传输", "Credentials are redacted before upload.")).size(12).color(muted),
         ].spacing(6);
 
         let footer = row![
