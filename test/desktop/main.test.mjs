@@ -15,6 +15,8 @@ async function launchMac(bundle, { packaged = true, resolved = bundle } = {}) {
   Object.defineProperty(process, "platform", { value: "darwin" });
   vi.stubEnv("CGS_DEV_URL", packaged ? undefined : "http://127.0.0.1/?demo");
   vi.stubEnv("CGS_TRAY", "0");
+  vi.stubEnv("CGS_UPDATER", undefined);
+  vi.stubEnv("CGS_ARCHIVE_URL", "https://archive.test");
   const startSync = vi.fn();
   const createCliSync = vi.fn(() => ({ start: startSync, subscribe() {}, state: () => ({ phase: "checking" }) }));
   vi.doMock("../../desktop/cli-sync.mjs", async (original) => ({ ...(await original()), createCliSync }));
@@ -60,20 +62,21 @@ async function launchMac(bundle, { packaged = true, resolved = bundle } = {}) {
   });
   const ipcMain = Object.assign(new EventEmitter(), { handle: vi.fn() });
   const showErrorBox = vi.fn();
+  const fetch = vi.fn(async () => Response.json({ tag_name: "v1.0.0", assets: [] }));
   vi.doMock("electron", () => ({
     app, BrowserWindow, ipcMain, dialog: { showErrorBox },
     crashReporter: { start() {} },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     Menu: { buildFromTemplate() {}, setApplicationMenu() {} },
-    ClipboardItem: undefined, clipboard: undefined, nativeImage: undefined, net: undefined,
+    ClipboardItem: undefined, clipboard: undefined, nativeImage: undefined, net: { fetch },
     Notification: undefined, screen: undefined, session: undefined, shell: undefined, Tray: undefined, webContents: undefined,
   }));
   await import("../../desktop/main.mjs");
-  return { app, windows, showErrorBox, createCliSync, startSync, ipcMain };
+  return { app, windows, showErrorBox, createCliSync, startSync, ipcMain, fetch };
 }
 
 test.each(["/Applications", `${home}/Applications`])("packaged macOS app in %s starts natively and stays in the Dock", async (parent) => {
-  const { app, windows, startSync, showErrorBox } = await launchMac(`${parent}/CGS Desktop.app`);
+  const { app, windows, startSync, showErrorBox, ipcMain, fetch } = await launchMac(`${parent}/CGS Desktop.app`);
   expect(showErrorBox).not.toHaveBeenCalled();
   expect(startSync).toHaveBeenCalledOnce();
   expect(windows).toHaveLength(1);
@@ -84,6 +87,9 @@ test.each(["/Applications", `${home}/Applications`])("packaged macOS app in %s s
     fullscreenable: false,
   });
   expect(windows[0].options).not.toHaveProperty("frame");
+  const [, check] = ipcMain.handle.mock.calls.find(([channel]) => channel === "cgs:updater:check");
+  await expect(check()).resolves.toMatchObject({ version: "1.0.0" });
+  expect(fetch).toHaveBeenCalledWith("https://archive.test/repos/CicoriOS/cgs-desktop/releases/latest");
   app.emit("window-all-closed");
   expect(app.quit).not.toHaveBeenCalled();
 });
@@ -109,9 +115,10 @@ test.each([
 });
 
 test("unpackaged macOS app is exempt from the Applications check", async () => {
-  const { windows, showErrorBox } = await launchMac("/Volumes/dev/Electron.app", { packaged: false });
+  const { windows, showErrorBox, fetch } = await launchMac("/Volumes/dev/Electron.app", { packaged: false });
   expect(showErrorBox).not.toHaveBeenCalled();
   expect(windows[0].options).toMatchObject({ titleBarStyle: "hiddenInset", maximizable: true, fullscreenable: true });
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 test("macOS switches green traffic-light actions with the gate, exiting fullscreen before resizing", async () => {

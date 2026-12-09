@@ -9,7 +9,9 @@ export const shellZh = {
   "shell.update.available": "有新版本 {version}",
   "shell.update.downloading": "正在下载更新 {percent}%",
   "shell.update.downloaded": "更新 {version} 已就绪",
+  "shell.update.macDownloaded": "更新 {version} 已就绪。请退出 CGS Desktop，再打开 DMG 并将应用拖入「应用程序」覆盖安装。",
   "shell.update.download": "下载",
   "shell.update.install": "重启并安装",
+  "shell.update.openInstaller": "打开 DMG",
   "shell.update.error": "更新失败：{error}",
 } as const;

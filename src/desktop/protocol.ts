@@ -67,6 +67,8 @@ export interface UpdaterStatus {
   version?: string;
   percent?: number;
   error?: string;
+  manualInstall?: boolean;
+  downloadedPath?: string;
 }
 
 /** `window.cgsDesktop.updater` (cgsconnect/local-channel.md §8). Only the user installs; nothing downloads by itself. */

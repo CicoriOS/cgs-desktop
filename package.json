@@ -6,6 +6,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "main": "desktop/main.mjs",
+  "archiveBaseUrl": "https://dl.cnklp.cn",
   "engines": {
     "node": ">=24"
   },

@@ -3,26 +3,10 @@
 // so the settings UI never branches on host.
 import type { DeviceSettings, ModelOption, Orchestration, ProviderCustomInput, ProviderOAuthFlow, ProvidersView, SafetySettings, SettingsApi, UsageReport } from "../core/settings";
 import type { ThirdPartyQuotaSnapshot } from "../core/types";
-import type { DesktopHost } from "./protocol";
+import type { DesktopHost, DesktopUpdater, UpdaterStatus } from "./protocol";
 
-/** What the shell reports while it checks, downloads or installs (ADR 0046 §6). */
-export interface UpdaterStatus {
-  phase: "idle" | "available" | "downloading" | "downloaded" | "error";
-  version?: string;
-  percent?: number;
-  error?: string;
-}
-
-/** `window.cgsDesktop.updater`: Electron main's electron-updater wrapper (desktop/updater.mjs). */
-export interface Updater {
-  check(): Promise<{ version: string; available?: string }>;
-  getAutoCheck(): Promise<boolean>;
-  setAutoCheck(enabled: boolean): Promise<void>;
-  status(): Promise<UpdaterStatus>;
-  download(): Promise<void>;
-  install(): Promise<void>;
-  onStatus(callback: (status: UpdaterStatus) => void): () => void;
-}
+export type { UpdaterStatus };
+export type Updater = DesktopUpdater;
 
 /** `settings.device.read` / `setRemote` on the sidecar (local-channel.md §6.2). */
 interface DevicePayload {

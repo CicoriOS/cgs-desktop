@@ -178,11 +178,13 @@ const resident = startResident({
   windowFromSender: (sender) => BrowserWindow.fromWebContents(sender),
   isWindowUnresponsive: (win) => unresponsiveWindows.has(win),
 });
-// The unsigned macOS DMG has no auto-update feed (ADR 0094 §1).
 const updater = createUpdater({
-  app, requestHost, dialog,
+  app, requestHost, dialog, shell,
   shutdownHost: async () => { await shutdownLocalHost(); resident.allowQuit(); },
-  env: mac ? { ...process.env, CGS_UPDATER: "0" } : process.env,
+  platform: process.platform,
+  arch: process.arch,
+  archiveBaseUrl: packageMetadata.archiveBaseUrl,
+  fetch: net ? (...args) => net.fetch(...args) : undefined,
 });
 registerUpdaterIpc(ipcMain, updater);
 updater.subscribe((status) => broadcast("cgs:updater:changed", status));

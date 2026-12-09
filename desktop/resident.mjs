@@ -25,6 +25,13 @@ const REAL_IO = {
   renameSync: (...args) => fs.renameSync(...args),
 };
 
+export function normalizeArchiveBaseUrl(value) {
+  if (typeof value !== "string") return undefined;
+  const url = URL.parse(value.trim());
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) return undefined;
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+}
+
 /** The shared `<userData>/desktop.json` settings; unknown or damaged contents fall back to the defaults. */
 export function readSettings(file, io = {}) {
   const read = { ...REAL_IO, ...io };
@@ -34,6 +41,8 @@ export function readSettings(file, io = {}) {
     if (raw && typeof raw === "object") {
       if (typeof raw.closeBehavior === "string" && CLOSE_BEHAVIORS.includes(raw.closeBehavior)) settings.closeBehavior = raw.closeBehavior;
       if (typeof raw.autoCheck === "boolean") settings.autoCheck = raw.autoCheck;
+      const archiveBaseUrl = normalizeArchiveBaseUrl(raw.archiveBaseUrl);
+      if (archiveBaseUrl) settings.archiveBaseUrl = archiveBaseUrl;
     }
     return settings;
   } catch {
