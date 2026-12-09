@@ -19,7 +19,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { killChild, spawnOptions } from "../platform.mjs";
 import { inside } from "./files.mjs";
-import { resolvePluginBun } from "./sandbox.mjs";
+import { prepareSandboxAcls, resolvePluginBun } from "./sandbox.mjs";
 
 const MANIFEST = "cgs-plugin.json";
 const INSTALL_META = ".cgs-install.json";
@@ -551,12 +551,13 @@ function buildReview({ kind, source, requested, resolved, descriptor, existing, 
  * @param {number} [options.stagingMaxAgeMs] abandoned staging age before create() sweeps it
  */
 export function createPluginInstaller({
-  root, bundledRoot, resolveBun, validatePlugin, registry, env = process.env, stagingMaxAgeMs = DEFAULT_STAGING_MAX_AGE_MS,
+  root, bundledRoot, resolveBun, validatePlugin, registry, env = process.env, stagingMaxAgeMs = DEFAULT_STAGING_MAX_AGE_MS, sandboxRuntimeDir,
 } = {}) {
   if (typeof root !== "string" || !root.trim()) throw new TypeError("createPluginInstaller requires a root directory");
   if (typeof resolveBun !== "function") throw new TypeError("createPluginInstaller requires resolveBun()");
   if (typeof validatePlugin !== "function") throw new TypeError("createPluginInstaller requires validatePlugin()");
   const registryUrl = normalizeRegistry(registry);
+  const sandboxRuntime = typeof sandboxRuntimeDir === "string" && sandboxRuntimeDir.trim() ? sandboxRuntimeDir : undefined;
 
   let rootReal = path.resolve(root);
   let stagingRoot = path.join(rootReal, STAGING);
@@ -573,6 +574,25 @@ export function createPluginInstaller({
     const bun = resolvePluginBun(resolveBun);
     if (typeof bun !== "string" || !bun.trim()) throw fail("install_failed", "Bun was not found; install it first");
     return bun;
+  }
+
+  /**
+   * Grant the plugin's AppContainer SID its scopes before Bun runs. Bun and the runtime files are shared, and their
+   * DACLs cannot be rewritten once the image is in use; the activation then finds the ACEs and skips them.
+   */
+  async function prepareSandbox(id, signal) {
+    if (!sandboxRuntime) return;
+    throwIfAborted(signal);
+    try {
+      await prepareSandboxAcls({
+        runtimeDir: sandboxRuntime,
+        bun: bunBinary(),
+        pluginRoot: sandboxRuntime,
+        dataDir: path.join(dataRoot, id),
+      });
+    } catch (error) {
+      throw fail("install_failed", `The plugin sandbox could not be prepared: ${error.message}`, { cause: error });
+    }
   }
 
   function withLock(key, work) {
@@ -707,6 +727,9 @@ export function createPluginInstaller({
     }
     throwIfAborted(signal);
 
+    await prepareSandbox(preliminary.id, signal);
+    throwIfAborted(signal);
+
     await installDependencies({ dir: sourceDir, config, signal, progress });
     throwIfAborted(signal);
 
@@ -808,6 +831,7 @@ export function createPluginInstaller({
     const pluginReal = await fs.realpath(pluginDir);
     const entryReal = await fs.realpath(descriptorData(descriptor).entry);
     if (!inside(pluginReal, entryReal)) throw fail("invalid_manifest", "The plugin entry escapes the installed directory");
+    await prepareSandbox(descriptorData(descriptor).id, signal);
     return {
       descriptor, pluginDir, pluginReal, entryReal,
       manifest: await readManifestFrom(pluginReal),

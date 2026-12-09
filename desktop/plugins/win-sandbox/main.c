@@ -314,7 +314,7 @@ done:
 
 static DWORD launch(int argc, WCHAR **argv)
 {
-    if (argc < 8 || wcscmp(argv[6], L"--") || !valid_name(argv[1])) {
+    if (argc < 7 || wcscmp(argv[6], L"--") || !valid_name(argv[1])) {
         diagnostic("usage: <app-container-name> <bun.exe> <runtimeDir> <plugin.root> <dataDir> -- <bun args...>", ERROR_INVALID_PARAMETER);
         return LAUNCH_FAILED;
     }
@@ -361,7 +361,7 @@ static DWORD launch(int argc, WCHAR **argv)
     }
     ReleaseMutex(acl);
     acl_locked = FALSE;
-    if (!error) result = run_sandbox(parent, sid, argv[2], argv[4], argv[5], argc - 7, argv + 7);
+    if (!error) result = argc > 7 ? run_sandbox(parent, sid, argv[2], argv[4], argv[5], argc - 7, argv + 7) : ERROR_SUCCESS;
 
 done:
     if (error && failure_path) diagnostic_path(operation, failure_path, error);

@@ -21,7 +21,7 @@ export function startDesktopPlugins({
   let appLocale = systemLocale();
   const localeFor = (client) => locales.get(client) ?? appLocale ?? systemLocale();
   const messagesFor = (client) => pluginMessages(localeFor(client));
-  const installer = createPluginInstaller({ root: installedDir, bundledRoot: bundledDir ?? path.join(runtimeDir, "bundled"), resolveBun, validatePlugin });
+  const installer = createPluginInstaller({ root: installedDir, bundledRoot: bundledDir ?? path.join(runtimeDir, "bundled"), resolveBun, validatePlugin, sandboxRuntimeDir: runtimeDir });
   const surfaces = createPluginSurfaces({
     BrowserWindow, session, screen, ipcMain, preload: path.join(runtimeDir, "window-preload.cjs"),
     rendererRpc: (...args) => runtime.windowRpc(...args),

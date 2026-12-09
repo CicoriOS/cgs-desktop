@@ -287,8 +287,15 @@ function macBackend(bun, runtimeDir) {
   };
 }
 
-function windowsContainerName(dataDir) {
+export function windowsContainerName(dataDir) {
   return `cgs.plugin.${createHash("sha256").update(dataDir).digest("hex").slice(0, 48)}`;
+}
+
+function winLauncher(runtimeDir, resourcesPath) {
+  return [
+    resourcesPath && path.join(resourcesPath, "tools", WIN_LAUNCHER),
+    path.resolve(runtimeDir, "..", "..", "build", "win-sandbox", WIN_LAUNCHER),
+  ].find(isFile);
 }
 
 function windowsBackend(command, bun, runtimeDir) {
@@ -381,15 +388,37 @@ async function probeBackend(backend, stateDir) {
   }
 }
 
+/** Grant the plugin's Windows scopes before Bun runs; grant-only invocation with no Bun arguments. */
+export async function prepareSandboxAcls({ runtimeDir, bun, pluginRoot, dataDir, resourcesPath = process.resourcesPath }) {
+  if (process.platform !== "win32") return;
+  const launcher = winLauncher(runtimeDir, resourcesPath);
+  if (!isFile(launcher)) throw new Error("The Windows sandbox launcher is missing");
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const result = await runProcess({
+    command: fs.realpathSync.native(launcher),
+    env: {},
+    args: [
+      windowsContainerName(fs.realpathSync.native(dataDir)),
+      fs.realpathSync.native(bun),
+      fs.realpathSync.native(runtimeDir),
+      fs.realpathSync.native(pluginRoot),
+      fs.realpathSync.native(dataDir),
+      "--",
+    ],
+    timeoutMs: 20_000,
+  });
+  if (result.code !== 0) {
+    const detail = result.timedOut ? "timed out" : result.stderr.trim() || `exit ${result.code}`;
+    throw new Error(`The Windows plugin sandbox ACL pass failed: ${detail}`);
+  }
+}
+
 /** Verify the platform boundary independently of plugin code. Never fall back to direct loading. */
 export function createPluginSandbox(runtimeDir, resolveBun, { stateDir = os.tmpdir(), resourcesPath = process.resourcesPath } = {}) {
   const platform = process.platform;
   let cached;
   async function verifiedBackend() {
-    const launcher = platform === "linux" ? BWRAP : platform === "darwin" ? SANDBOX_EXEC : platform === "win32" && [
-      resourcesPath && path.join(resourcesPath, "tools", WIN_LAUNCHER),
-      path.resolve(runtimeDir, "..", "..", "build", "win-sandbox", WIN_LAUNCHER),
-    ].find(isFile);
+    const launcher = platform === "linux" ? BWRAP : platform === "darwin" ? SANDBOX_EXEC : platform === "win32" && winLauncher(runtimeDir, resourcesPath);
     if (!isFile(launcher) || (platform === "linux" && !isFile("/bin/bash"))) throw pluginError("sandbox_unsupported_platform");
     const resolvedBun = resolveBun();
     if (!resolvedBun) throw pluginError("bun_not_found");

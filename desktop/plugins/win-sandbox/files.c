@@ -184,6 +184,27 @@ PCWSTR sandbox_failed_path(void)
     return failed_path;
 }
 
+/* Read the DACL without write access so a running Bun image does not block the check. */
+static BOOL has_bun_ace(PCWSTR path, PSID sid)
+{
+    PSECURITY_DESCRIPTOR desc = NULL;
+    PACL dacl = NULL;
+    DWORD rights = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+    if (GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                              NULL, NULL, &dacl, NULL, &desc) != ERROR_SUCCESS) return FALSE;
+    BOOL found = FALSE;
+    for (DWORD i = 0; dacl && i < dacl->AceCount && !found; ++i) {
+        void *raw;
+        if (!GetAce(dacl, i, &raw)) break;
+        const ACCESS_ALLOWED_ACE *ace = raw;
+        found = ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+                (ace->Header.AceFlags & ~(DWORD)INHERITED_ACE) == 0 &&
+                ace->Mask == rights && EqualSid(sid, (PSID)&ace->SidStart);
+    }
+    LocalFree(desc);
+    return found;
+}
+
 static DWORD prepare_scope(WCHAR *paths, PCWSTR input, PSID sid, BOOL directory, BOOL write)
 {
     WCHAR *path = paths, *normalized = paths + PATH_CAPACITY;
@@ -238,7 +259,7 @@ DWORD prepare_sandbox_files(PSID sid, PCWSTR bun, PCWSTR runtime, PCWSTR plugin,
     if (error) return error;
     WCHAR *paths = malloc(2 * PATH_CAPACITY * sizeof(WCHAR));
     if (!paths) return ERROR_NOT_ENOUGH_MEMORY;
-    error = prepare_scope(paths, bun, sid, FALSE, FALSE);
+    error = has_bun_ace(bun, sid) ? ERROR_SUCCESS : prepare_scope(paths, bun, sid, FALSE, FALSE);
     if (error) { failed_path = bun; free(paths); return error; }
     error = prepare_scope(paths, runtime, sid, TRUE, FALSE);
     if (error) { failed_path = runtime; free(paths); return error; }

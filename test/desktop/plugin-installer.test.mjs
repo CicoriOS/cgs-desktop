@@ -50,6 +50,7 @@ function installer(root, { registry, env = {} } = {}) {
     resolveBun: () => bun,
     validatePlugin,
     registry,
+    sandboxRuntimeDir: path.resolve("desktop/plugins"),
     env: { ...process.env, ...env },
   });
 }
