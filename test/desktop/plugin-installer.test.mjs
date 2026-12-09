@@ -450,7 +450,7 @@ test("the broker refuses an installed descriptor without a sandbox but still act
   }
 });
 
-test("the approved installer activates in an isolated worker or refuses without publishing", async () => {
+test("the approved installer activates in an isolated worker or refuses without publishing", { timeout: 60_000 }, async () => {
   const stateDir = tempDir();
   const repo = await createGitPlugin(path.join(stateDir, "repo"));
   const outside = path.join(stateDir, "outside");
@@ -501,7 +501,7 @@ test("the approved installer activates in an isolated worker or refuses without 
     await runtime.shutdown();
     await install.discard(prepared.token);
   }
-}, 30_000);
+});
 
 test("declining the main-process permission review publishes neither code nor grants", async () => {
   const stateDir = tempDir();

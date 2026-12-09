@@ -85,7 +85,7 @@ test("check, download and install follow the user's clicks", async () => {
   const shutdownHost = vi.fn(async () => {});
   const requestHost = vi.fn(async () => ({ status: 200, body: { children: [{ id: "c1", ring: "work" }] } }));
   const dialog = { showMessageBox: vi.fn(async () => ({ response: 0 })) };
-  const api = createUpdater({ app, autoUpdater: updater, requestHost, dialog, shutdownHost, env: {}, settingsFile: path.join(app.root, "desktop.json") });
+  const api = createUpdater({ app, autoUpdater: updater, platform: "linux", requestHost, dialog, shutdownHost, env: {}, settingsFile: path.join(app.root, "desktop.json") });
 
   await expect(api.check()).resolves.toEqual({ version: "0.3.0", available: "0.4.0" });
   expect(api.status()).toMatchObject({ phase: "available", version: "0.4.0" });
@@ -105,6 +105,7 @@ test("cancelling the running-sessions warning keeps the app running", async () =
   const api = createUpdater({
     app,
     autoUpdater: updater,
+    platform: "linux",
     requestHost: async () => ({ status: 200, body: { children: [{ id: "c1", ring: "think" }] } }),
     dialog,
     shutdownHost,

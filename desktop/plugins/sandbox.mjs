@@ -359,7 +359,8 @@ async function probeBackend(backend, stateDir) {
       ) : undefined,
     };
     const spec = backend.launch(bundle, dataDir, [path.join(backend.bundle ?? bundle, "probe.mjs"), JSON.stringify(probe)]);
-    const result = await runProcess({ ...spec, timeoutMs: 8_000 });
+    // An AppContainer cold start on a loaded CI runner has measured over 8 s; Windows gets a wider budget.
+    const result = await runProcess({ ...spec, timeoutMs: windows ? 20_000 : 8_000 });
     if (windows && acceptedTcp) throw new Error("Sandbox reached the host TCP listener");
     if (result.code !== 0 || result.stdout.trim() !== PROBE_OK) {
       const status = result.timedOut ? "timed out" : result.error ? `could not start: ${result.error}`
