@@ -355,9 +355,9 @@ static DWORD launch(int argc, WCHAR **argv)
         error = prepare_sandbox_files(sid, argv[2], argv[3], argv[4], argv[5]);
         if (!error) break;
         failure_path = sandbox_failed_path();
-        if (error != ERROR_SHARING_VIOLATION || attempt == 9) break;
-        /* Windows Defender and indexers briefly open freshly installed files without sharing. */
-        Sleep(100);
+        if (error != ERROR_SHARING_VIOLATION || attempt == 39) break;
+        /* Antivirus real-time scans can hold the 100 MB Bun image for seconds after it ran. */
+        Sleep(250);
     }
     ReleaseMutex(acl);
     acl_locked = FALSE;
