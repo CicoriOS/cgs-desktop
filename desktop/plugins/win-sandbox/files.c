@@ -184,12 +184,15 @@ PCWSTR sandbox_failed_path(void)
     return failed_path;
 }
 
-/* Read the DACL without write access so a running Bun image does not block the check. */
-static BOOL has_bun_ace(PCWSTR path, PSID sid)
+/* Read the DACL without write access so a running image or an open runtime file does not block the check. */
+static BOOL has_scope_ace(PCWSTR path, PSID sid, BOOL directory, BOOL write)
 {
     PSECURITY_DESCRIPTOR desc = NULL;
     PACL dacl = NULL;
-    DWORD rights = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+    DWORD rights = write ? FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE
+                         : FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+    if (write && directory) rights |= FILE_DELETE_CHILD;
+    DWORD inheritance = (write && directory) ? INHERIT_BOTH : 0;
     if (GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
                               NULL, NULL, &dacl, NULL, &desc) != ERROR_SUCCESS) return FALSE;
     BOOL found = FALSE;
@@ -198,7 +201,7 @@ static BOOL has_bun_ace(PCWSTR path, PSID sid)
         if (!GetAce(dacl, i, &raw)) break;
         const ACCESS_ALLOWED_ACE *ace = raw;
         found = ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
-                (ace->Header.AceFlags & ~(DWORD)INHERITED_ACE) == 0 &&
+                (ace->Header.AceFlags & ~(DWORD)INHERITED_ACE) == inheritance &&
                 ace->Mask == rights && EqualSid(sid, (PSID)&ace->SidStart);
     }
     LocalFree(desc);
@@ -259,13 +262,14 @@ DWORD prepare_sandbox_files(PSID sid, PCWSTR bun, PCWSTR runtime, PCWSTR plugin,
     if (error) return error;
     WCHAR *paths = malloc(2 * PATH_CAPACITY * sizeof(WCHAR));
     if (!paths) return ERROR_NOT_ENOUGH_MEMORY;
-    error = has_bun_ace(bun, sid) ? ERROR_SUCCESS : prepare_scope(paths, bun, sid, FALSE, FALSE);
+    error = has_scope_ace(bun, sid, FALSE, FALSE) ? ERROR_SUCCESS : prepare_scope(paths, bun, sid, FALSE, FALSE);
     if (error) { failed_path = bun; free(paths); return error; }
-    error = prepare_scope(paths, runtime, sid, TRUE, FALSE);
+    error = has_scope_ace(runtime, sid, TRUE, FALSE) ? ERROR_SUCCESS : prepare_scope(paths, runtime, sid, TRUE, FALSE);
     if (error) { failed_path = runtime; free(paths); return error; }
+    /* The installed plugin root is new after the pre-grant pass, so it is always prepared. */
     error = prepare_scope(paths, plugin, sid, TRUE, FALSE);
     if (error) { failed_path = plugin; free(paths); return error; }
-    error = prepare_scope(paths, data, sid, TRUE, TRUE);
+    error = has_scope_ace(data, sid, TRUE, TRUE) ? ERROR_SUCCESS : prepare_scope(paths, data, sid, TRUE, TRUE);
     if (error) { failed_path = data; free(paths); return error; }
     free(paths);
     return ERROR_SUCCESS;

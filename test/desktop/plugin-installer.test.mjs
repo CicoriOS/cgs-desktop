@@ -479,14 +479,6 @@ test("the approved installer activates in an isolated worker or refuses without 
       assert.ok(["sandbox_unsupported_platform", "sandbox_probe_failed"].includes(error.code), error.message);
       return error;
     });
-    if (process.platform === "win32") {
-      try {
-        const command = "Get-CimInstance Win32_Process -Filter \"Name='bun.exe'\" | Select-Object ProcessId,ParentProcessId,CommandLine | Format-List";
-        console.log("bun processes:\n" + execFileSync("powershell.exe", ["-NoProfile", "-Command", command], { encoding: "utf8" }));
-      } catch (error) {
-        console.log("bun process listing failed:", error.message);
-      }
-    }
     const commit = () => runtime.replace(prepared.descriptor, () => install.commit(prepared.token));
     if (isolationError) {
       await assert.rejects(commit(), { code: isolationError.code });
