@@ -4,6 +4,7 @@ mod auth;
 mod collector;
 mod i18n;
 mod pow;
+mod routes;
 mod uploader;
 
 use collector::{Context, Item, Package};

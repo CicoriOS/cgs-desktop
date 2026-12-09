@@ -1,4 +1,4 @@
-use crate::{collector::Context, uploader::Failure};
+use crate::{collector::Context, routes, uploader::Failure};
 use reqwest::{StatusCode, Url, blocking::Client};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,7 +12,6 @@ use std::{
 };
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufStream};
-use url::Host;
 use uuid::Uuid;
 use xxhash_rust::xxh64::xxh64;
 
@@ -48,7 +47,7 @@ impl Credential {
             return Err(SIGN_IN);
         }
         let base = Url::parse(base_url).map_err(|_| SIGN_IN)?;
-        if !trusted_transport(&base)
+        if !routes::trusted_transport(&base)
             || base.query().is_some()
             || base.fragment().is_some()
             || base.path() != "/"
@@ -57,19 +56,6 @@ impl Credential {
         }
         Ok(Self { base, access_token: access_token.to_owned() })
     }
-}
-
-pub fn trusted_transport(url: &Url) -> bool {
-    let with_host = url.host().is_some() && url.username().is_empty() && url.password().is_none();
-    with_host
-        && (url.scheme() == "https"
-            || url.scheme() == "http"
-                && match url.host() {
-                    Some(Host::Ipv4(ip)) => ip.is_loopback(),
-                    Some(Host::Ipv6(ip)) => ip.is_loopback(),
-                    Some(Host::Domain("localhost")) => true,
-                    _ => false,
-                })
 }
 
 pub fn credential(context: &Context, http: &Client, failed: Option<&str>) -> Result<Credential, Failure> {
@@ -95,7 +81,9 @@ pub fn credential(context: &Context, http: &Client, failed: Option<&str>) -> Res
         return Ok(current);
     }
 
-    let response = http.post(current.base.join("/cgi/client/auth/token").expect("absolute API path"))
+    // The credential's base is the logical origin; the refresh must leave through a candidate this network can reach.
+    let origin = routes::select(http, &current.base).ok_or(REFRESH_FAILED)?;
+    let response = http.post(origin.join("/cgi/client/auth/token").expect("absolute API path"))
         .timeout(Duration::from_secs(15))
         .json(&json!({ "grant_type": "refresh_token", "refresh_token": refresh }))
         .send().map_err(|_| REFRESH_FAILED)?;

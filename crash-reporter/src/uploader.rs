@@ -1,8 +1,8 @@
 use crate::{
-    auth::{self, Credential},
+    auth,
     collector::{Context, Package, redact},
     i18n::Lang,
-    pow,
+    pow, routes,
 };
 use chrono::{DateTime, Utc};
 use reqwest::{
@@ -93,6 +93,9 @@ struct Receipt {
 pub struct Progress(Option<Pending>);
 
 struct Pending {
+    /// The credential's logical origin, so a login that changed underneath this upload is detected.
+    login: Url,
+    /// The candidate this upload's presign went through; complete must return to the same server.
     origin: Url,
     presigned: Presigned,
     uploaded: bool,
@@ -119,16 +122,18 @@ pub fn submit(
         progress.0 = None;
     }
     if progress.0.is_none() {
-        let mut result = presign(&http, &login, package);
+        let mut origin = routes::select(&http, &login.base).ok_or(PRESIGN_FAILED)?;
+        let mut result = presign(&http, &origin, &login.access_token, package);
         if is_unauthorized(&result) {
             login = auth::credential(context, &http, Some(&login.access_token))?;
             refreshed = true;
-            result = presign(&http, &login, package);
+            origin = routes::select(&http, &login.base).ok_or(PRESIGN_FAILED)?;
+            result = presign(&http, &origin, &login.access_token, package);
         }
-        progress.0 = Some(Pending { origin: login.base.clone(), presigned: result?, uploaded: false });
+        progress.0 = Some(Pending { login: login.base.clone(), origin, presigned: result?, uploaded: false });
     }
     let pending = progress.0.as_mut().expect("a signed upload");
-    if pending.origin != login.base {
+    if pending.login != login.base {
         return Err(ACCOUNT_CHANGED);
     }
     if !pending.uploaded {
@@ -146,14 +151,15 @@ pub fn submit(
         "category": "crash",
         "body": body,
     });
-    let id = &pending.presigned.report_id;
-    let mut result = complete(&http, &login, id, &ticket);
+    let id = pending.presigned.report_id.clone();
+    let mut result = complete(&http, &pending.origin, &login.access_token, &id, &ticket);
     if is_unauthorized(&result) && !refreshed {
         login = auth::credential(context, &http, Some(&login.access_token))?;
-        if login.base != pending.origin {
+        if login.base != pending.login {
             return Err(ACCOUNT_CHANGED);
         }
-        result = complete(&http, &login, id, &ticket);
+        // The report record was created through `pending.origin`; complete must reach that same server.
+        result = complete(&http, &pending.origin, &login.access_token, &id, &ticket);
     }
     if result.as_ref().is_err_and(|failure| failure.status == Some(StatusCode::NOT_FOUND)) {
         progress.0 = None;
@@ -166,10 +172,10 @@ fn is_unauthorized<T>(result: &Result<T, Failure>) -> bool {
     result.as_ref().is_err_and(|failure| failure.status == Some(StatusCode::UNAUTHORIZED))
 }
 
-fn presign(http: &Client, login: &Credential, package: &Package) -> Result<Presigned, Failure> {
-    let proof = pow::solve(http, &login.base)?;
-    let response = http.post(login.base.join("/cgi/client/reports/presign").expect("absolute API path"))
-        .bearer_auth(&login.access_token)
+fn presign(http: &Client, origin: &Url, access_token: &str, package: &Package) -> Result<Presigned, Failure> {
+    let proof = pow::solve(http, origin)?;
+    let response = http.post(origin.join("/cgi/client/reports/presign").expect("absolute API path"))
+        .bearer_auth(access_token)
         .json(&json!({
             "report_type": "crash",
             "size_bytes": package.size,
@@ -190,7 +196,7 @@ fn presign(http: &Client, login: &Credential, package: &Package) -> Result<Presi
     if signed.report_id.is_empty()
         || signed.report_id.len() > 128
         || !signed.report_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        || !auth::trusted_transport(&signed.upload_url)
+        || !routes::trusted_transport(&signed.upload_url)
     {
         return Err(INVALID_REPLY);
     }
@@ -216,9 +222,9 @@ fn upload(http: &Client, signed: &Presigned, package: &Package) -> Result<(), Fa
     Ok(())
 }
 
-fn complete(http: &Client, login: &Credential, id: &str, ticket: &Value) -> Result<String, Failure> {
-    let response = http.post(login.base.join(&format!("/cgi/client/reports/{id}/complete")).expect("validated report ID"))
-        .bearer_auth(&login.access_token)
+fn complete(http: &Client, origin: &Url, access_token: &str, id: &str, ticket: &Value) -> Result<String, Failure> {
+    let response = http.post(origin.join(&format!("/cgi/client/reports/{id}/complete")).expect("validated report ID"))
+        .bearer_auth(access_token)
         .json(ticket)
         .send().map_err(|_| COMPLETE_FAILED)?;
     let receipt: Receipt = checked(response, COMPLETE_FAILED)?.json().map_err(|_| INVALID_REPLY)?;
