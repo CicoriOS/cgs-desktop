@@ -104,7 +104,8 @@ for (const host of probe.addresses) {
 await new Promise((resolve, reject) => {
   // The executable is the running Bun, not a binary that might simply be absent from the sandbox.
   const denied = (error) => {
-    if (!["EACCES", "EPERM", "ENOTSUP", "UNKNOWN"].includes(error.code)) reject(error);
+    // Bun on Windows reports a blocked AppContainer spawn as EUNKNOWN (uv errno -4094), not EACCES.
+    if (!["EACCES", "EPERM", "ENOTSUP", "UNKNOWN", "EUNKNOWN"].includes(error.code)) reject(error);
     else resolve();
   };
   try {
