@@ -1,7 +1,7 @@
 {
   "name": "cgs-desktop",
   "productName": "CGS Desktop",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
