@@ -7,3 +7,4 @@ dist-connect/
 dist-desktop/
 
 /build/win-bundle/
+/crash-reporter/target/
