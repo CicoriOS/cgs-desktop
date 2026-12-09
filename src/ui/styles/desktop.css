@@ -29,15 +29,18 @@ html[data-shell="desktop"][data-platform="darwin"] .set-top { padding-left: var(
 .win-controls .close:hover { background: #e5384a; color: #fff; }
 .win-controls .i { width: 15px; height: 15px; }
 
-/* The window is translucent (macOS vibrancy, Windows acrylic): the sidebar lets the blur show, the content stays opaque. */
+/* The window is translucent (macOS vibrancy, Windows acrylic), but the content stays opaque. */
 html[data-glass] body { background: transparent; }
 html[data-glass] #stage { background: var(--bg); }
-html[data-glass] #sidebar {
-  --hover: rgba(0, 0, 0, .06); --active: rgba(0, 0, 0, .1); --line: rgba(0, 0, 0, .08);
-  background: color-mix(in srgb, var(--side) 40%, transparent);
-  border-right-color: transparent;
+/* Only the sidebar beside the conversation lets the blur show; the narrow drawer must cover it. */
+@media (width > 760px) {
+  html[data-glass] #sidebar {
+    --hover: rgba(0, 0, 0, .06); --active: rgba(0, 0, 0, .1); --line: rgba(0, 0, 0, .08);
+    background: color-mix(in srgb, var(--side) 40%, transparent);
+    border-right-color: transparent;
+  }
+  html[data-glass][data-theme="dark"] #sidebar { --hover: rgba(255, 255, 255, .07); --active: rgba(255, 255, 255, .12); --line: rgba(255, 255, 255, .09); }
 }
-html[data-glass][data-theme="dark"] #sidebar { --hover: rgba(255, 255, 255, .07); --active: rgba(255, 255, 255, .12); --line: rgba(255, 255, 255, .09); }
 
 /* A file or folder dragged over the sidebar: dropping it there opens a workspace. */
 @media (min-width: 761px) { #sidebar { position: relative; } } /* the drawer layout already positions it */
