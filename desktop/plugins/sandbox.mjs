@@ -75,14 +75,17 @@ writeFileSync(path.join(probe.dataDir, probe.marker), "ok", { flag: "wx" });
 for (const host of probe.addresses) {
   await new Promise((resolve, reject) => {
     const socket = connect({ host, port: probe.port });
-    socket.once("error", (error) => {
-      if (${JSON.stringify(tcpDeniedErrors)}.includes(error.code)) resolve();
-      else reject(error);
-    });
-    socket.once("connect", () => {
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
       socket.destroy();
-      reject(new Error("Sandbox established a direct TCP connection"));
-    });
+      if (error) reject(error); else resolve();
+    };
+    socket.once("error", (error) => finish(${JSON.stringify(tcpDeniedErrors)}.includes(error.code) ? null : error));
+    socket.once("connect", () => finish(new Error("Sandbox established a direct TCP connection")));
+    // AppContainer traffic can be dropped without a Winsock error; a connect that cannot complete is isolation.
+    socket.setTimeout(3_000, () => finish(null));
   });${windows ? "" : `
   await new Promise((resolve, reject) => {
     const socket = createSocket("udp4");
