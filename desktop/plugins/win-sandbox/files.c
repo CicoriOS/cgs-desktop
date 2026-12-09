@@ -177,6 +177,13 @@ static DWORD access_tree(HANDLE entry, WCHAR *path, size_t length, PSID sid, BOO
     return error;
 }
 
+static PCWSTR failed_path;
+
+PCWSTR sandbox_failed_path(void)
+{
+    return failed_path;
+}
+
 static DWORD prepare_scope(WCHAR *paths, PCWSTR input, PSID sid, BOOL directory, BOOL write)
 {
     WCHAR *path = paths, *normalized = paths + PATH_CAPACITY;
@@ -232,9 +239,13 @@ DWORD prepare_sandbox_files(PSID sid, PCWSTR bun, PCWSTR runtime, PCWSTR plugin,
     WCHAR *paths = malloc(2 * PATH_CAPACITY * sizeof(WCHAR));
     if (!paths) return ERROR_NOT_ENOUGH_MEMORY;
     error = prepare_scope(paths, bun, sid, FALSE, FALSE);
-    if (!error) error = prepare_scope(paths, runtime, sid, TRUE, FALSE);
-    if (!error) error = prepare_scope(paths, plugin, sid, TRUE, FALSE);
-    if (!error) error = prepare_scope(paths, data, sid, TRUE, TRUE);
+    if (error) { failed_path = bun; free(paths); return error; }
+    error = prepare_scope(paths, runtime, sid, TRUE, FALSE);
+    if (error) { failed_path = runtime; free(paths); return error; }
+    error = prepare_scope(paths, plugin, sid, TRUE, FALSE);
+    if (error) { failed_path = plugin; free(paths); return error; }
+    error = prepare_scope(paths, data, sid, TRUE, TRUE);
+    if (error) { failed_path = data; free(paths); return error; }
     free(paths);
-    return error;
+    return ERROR_SUCCESS;
 }

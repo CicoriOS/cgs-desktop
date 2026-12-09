@@ -23,6 +23,21 @@ static void diagnostic(const char *operation, DWORD code)
     }
 }
 
+static void diagnostic_path(const char *operation, PCWSTR path, DWORD code)
+{
+    char text[2048];
+    int chars = path ? WideCharToMultiByte(CP_UTF8, 0, path, -1, text, (int)(sizeof(text) - 160), NULL, NULL) : 0;
+    if (chars > 0) text[chars - 1] = '\0';
+    else text[0] = '\0';
+    char message[2048 + 128];
+    int length = snprintf(message, sizeof(message), "cgs-plugin-sandbox: %s: %s (0x%08lX)\n", operation, text, code);
+    DWORD written;
+    HANDLE output = GetStdHandle(STD_ERROR_HANDLE);
+    if (length > 0 && length < (int)sizeof(message) && output && output != INVALID_HANDLE_VALUE) {
+        WriteFile(output, message, (DWORD)length, &written, NULL);
+    }
+}
+
 static BOOL valid_name(PCWSTR name)
 {
     const WCHAR prefix[] = L"cgs.plugin.";
@@ -315,6 +330,7 @@ static DWORD launch(int argc, WCHAR **argv)
     HANDLE session = CreateMutexW(NULL, FALSE, mutex_name);
     HANDLE acl = NULL;
     BOOL session_locked = FALSE, acl_locked = FALSE;
+    PCWSTR failure_path = NULL;
     const char *operation = "lock AppContainer";
     DWORD error = session ? lock_while_parent_alive(session, parent) : GetLastError();
     if (error) goto done;
@@ -335,13 +351,21 @@ static DWORD launch(int argc, WCHAR **argv)
     acl_locked = TRUE;
 
     operation = "prepare sandbox ACLs";
-    error = prepare_sandbox_files(sid, argv[2], argv[3], argv[4], argv[5]);
+    for (int attempt = 0; ; ++attempt) {
+        error = prepare_sandbox_files(sid, argv[2], argv[3], argv[4], argv[5]);
+        if (!error) break;
+        failure_path = sandbox_failed_path();
+        if (error != ERROR_SHARING_VIOLATION || attempt == 9) break;
+        /* Windows Defender and indexers briefly open freshly installed files without sharing. */
+        Sleep(100);
+    }
     ReleaseMutex(acl);
     acl_locked = FALSE;
     if (!error) result = run_sandbox(parent, sid, argv[2], argv[4], argv[5], argc - 7, argv + 7);
 
 done:
-    if (error) diagnostic(operation, error);
+    if (error && failure_path) diagnostic_path(operation, failure_path, error);
+    else if (error) diagnostic(operation, error);
     if (sid) FreeSid(sid);
     if (acl_locked) ReleaseMutex(acl);
     if (acl) CloseHandle(acl);

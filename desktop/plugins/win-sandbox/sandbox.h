@@ -12,5 +12,6 @@
 #endif
 
 DWORD prepare_sandbox_files(PSID sid, PCWSTR bun, PCWSTR runtime, PCWSTR plugin, PCWSTR data);
+PCWSTR sandbox_failed_path(void);
 
 #endif
