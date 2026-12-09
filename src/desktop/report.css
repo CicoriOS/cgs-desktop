@@ -1,0 +1,39 @@
+.report-dialog {
+  width: min(36rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+}
+.report-dialog::backdrop { background: rgb(0 0 0 / 48%); }
+.report-dialog h2 { margin: 0 0 1rem; font-size: 1.2rem; }
+.report-dialog h3 { margin: 0; font-size: 0.9rem; }
+.report-dialog form, .report-dialog label { display: grid; gap: 0.5rem; }
+.report-dialog form { gap: 0.85rem; }
+.report-dialog p, .report-dialog ul { margin: 0; }
+.report-dialog p + p, .report-dialog h3 + p { margin-top: 0.35rem; }
+.report-dialog :is(input, textarea) {
+  width: 100%;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+}
+.report-dialog textarea { resize: vertical; }
+.report-dialog footer { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.report-files, .report-screenshots { padding: 0; list-style: none; }
+.report-files li { display: flex; justify-content: space-between; gap: 0.5rem; margin-top: 0.3rem; }
+.report-files li > :first-child { overflow-wrap: anywhere; }
+.report-files li > :last-child { white-space: nowrap; }
+.report-dialog .report-screenshots { display: flex; gap: 0.65rem; flex-wrap: wrap; margin-top: 0.5rem; }
+.report-screenshots li { display: grid; gap: 0.2rem; justify-items: center; font-size: 0.75rem; }
+.report-screenshots img { display: block; width: 6.25rem; height: 4rem; object-fit: contain; }
+.report-privacy { font-size: 0.85rem; }
+.errline.errline-report { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; overflow-wrap: anywhere; }
+.errline-report > span { flex: 1 1 12rem; }
+.errline-report > button { margin-inline-start: auto; color: inherit; }
