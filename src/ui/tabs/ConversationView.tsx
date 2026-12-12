@@ -12,6 +12,7 @@ import { DialogHost } from "../dialogs/DialogHost";
 import { FEATURES } from "../features";
 import { HistoryLoading } from "../HistoryLoading";
 import { HomeChoiceDialog } from "../HomeChoiceDialog";
+import { InstantQuotaDecision } from "../InstantQuota";
 import { ArrowDownIcon, FolderIcon } from "../icons";
 import { RightPanel } from "../right/RightPanel";
 import { activateSubagentTab, closeSubagentTab, NO_SUBAGENT_TABS, openSubagentTab, pruneSubagentTabs, SubagentTab, SubTabs, type SubagentTabsState } from "../SubagentWindow";
@@ -296,6 +297,7 @@ export function ConversationView({ active = true, dialogActive, tab, ui, onClose
           )}
           <Dock active={active} onOpenSubagent={openSubagent} />
           {!readOnly && <DialogHost active={dialogActive ?? active} />}
+          <InstantQuotaDecision active={dialogActive ?? active} />
           {noWorkspace ? <div className="ws-first"><WorkspacePicker onAddWorkspace={onAddWorkspace} /></div> : (!readOnly || reconnecting) && !workspacesPending && <Composer />}
         </div>
         {showWorkspaceHint && (

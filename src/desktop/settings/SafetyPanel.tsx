@@ -93,7 +93,6 @@ export function SafetyPanel({ api }: { api?: SettingsApi["safety"] }) {
                 <span className="safety-mode-body">
                   <span className="safety-mode-head">
                     <b>{t(meta.label)}</b>
-                    {value === "safeguard" && <span className="safety-badge">{t("set.safety.defaultBadge")}</span>}
                   </span>
                   <span className="set-desc">{t(meta.desc)}</span>
                 </span>

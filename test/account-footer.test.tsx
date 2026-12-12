@@ -29,12 +29,16 @@ const snapshot: AccountSnapshot = {
 };
 
 /** The footer as the user sees it once the device has answered `GET /api/account` (or has not: `account` undefined). */
-async function footer(Footer: (props: { now: number; onOpenSettings: () => void }) => ReactNode, account: DeviceAccountSnapshot | undefined): Promise<Document> {
+async function footer(Footer: (props: { now: number; onOpenSettings: () => void }) => ReactNode, account: DeviceAccountSnapshot | undefined, onRead?: () => void): Promise<Document> {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   vi.stubGlobal("window", window);
   vi.stubGlobal("document", document);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const client = createClient(() => { throw new Error("no workspace"); }, { ...fakeHost, info: async () => ({ cwd: "" }), children: async () => [], account: async () => { if (!account) throw new Error("not found"); return account; } });
+  const client = createClient(() => { throw new Error("no workspace"); }, { ...fakeHost, info: async () => ({ cwd: "" }), children: async () => [], account: async () => {
+    onRead?.();
+    if (!account) throw new Error("not found");
+    return account;
+  } });
   const root = createRoot(document.getElementById("root") as unknown as HTMLElement);
   await act(async () => {
     root.render(<ClientProvider client={client}><Footer now={0} onOpenSettings={() => {}} /></ClientProvider>);
@@ -59,6 +63,92 @@ test("the desktop footer keeps the signed-in user under the usage", async () => 
   expect(document.querySelector("#usage")?.textContent).toContain("¥19.90");
   expect(document.querySelector("#side-user .user-name")?.textContent).toBe("alice");
   expect(document.querySelector("#side-user .avatar")).not.toBeNull();
+});
+
+test("collapsing cloud windows leaves the wallet and Instant countdown visible; expiry does not refill quota", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  try {
+    const account: AccountSnapshot = {
+      ...snapshot,
+      instant: { status: "available", quotaPercent: 37.5, nextRefreshAt: Math.floor(Date.now() / 1000) + 2 },
+      subscriptionPools: [{ provider: "codex", windows: [
+        { id: "5h", status: "partial", remainingPercent: 100 / 3 },
+        { id: "weekly", status: "unknown" },
+      ] }],
+    };
+    const doc = await footer((props) => <DesktopAccountFooter {...props} account={account} />, account);
+    const cloud = doc.querySelector(".cloud-quotas")!;
+    expect(cloud.textContent).toContain("33.3%");
+    expect(cloud.querySelectorAll('[role="progressbar"]')).toHaveLength(1);
+    const toggle = cloud.querySelector("button")!;
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(cloud.textContent).not.toContain("Codex");
+    expect(doc.querySelector("#usage")?.textContent).toContain("¥19.90");
+    const quota = doc.querySelector("#usage + .instant-quota")!;
+    expect(quota.textContent).toContain("00:00:02");
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(quota.textContent).toContain("00:00:01");
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(quota.textContent).not.toContain("00:00:");
+    expect(quota.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("37.5");
+    await act(async () => toggle.click());
+    expect(cloud.textContent).toContain("Codex");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("desktop keeps local logins identifiable and collapses accounts and cloud independently", async () => {
+  const account: AccountSnapshot = { ...snapshot, subscriptionPools: [
+    { provider: "claude", windows: [{ id: "5h", status: "available", remainingPercent: 75 }] },
+  ] };
+  const quotas = ["Max", "Pro"].map((plan, i) => ({
+    providerId: "anthropic", displayName: "Claude", email: `local${i}@example.org`, plan, stale: false, fetchedAt: 0,
+    windows: [{ id: "5h", label: "5h", remainingPercent: 60 - i, usedPercent: 40 + i }],
+  }));
+  const doc = await footer((props) => <DesktopAccountFooter {...props} account={account} providerQuotas={quotas} />, account);
+  const local = doc.querySelector(".local-quotas")!;
+  const cloud = doc.querySelector(".cloud-quotas")!;
+  const first = local.querySelector(".provider-quota button") as HTMLButtonElement;
+  await act(async () => first.click());
+  expect(first.textContent).toContain("local0@example.org");
+  expect(first.textContent).toContain("Max");
+  expect(local.textContent).not.toContain("60%");
+  expect(local.textContent).toContain("59%");
+  expect(local.querySelector<HTMLElement>("[role=progressbar] i")?.style.width).toBe("59%");
+  const toggle = local.querySelector("button")!;
+  await act(async () => toggle.click());
+  expect(local.querySelector("[hidden]")).not.toBeNull();
+  expect(cloud.textContent).toContain("75%");
+  await act(async () => { toggle.click(); cloud.querySelector("button")!.click(); });
+  expect(cloud.textContent).not.toContain("75%");
+  expect(local.querySelector("[hidden]")).toBeNull();
+  expect(first.getAttribute("aria-expanded")).toBe("false");
+});
+
+test("repeated Instant button clicks never force an account read or change the displayed quota", async () => {
+  const read = vi.fn();
+  const account: AccountSnapshot = { ...snapshot, instant: {
+    status: "available", quotaPercent: 42, nextRefreshAt: Math.floor(Date.now() / 1000) + 3600,
+  } };
+  const doc = await footer((props) => <DesktopAccountFooter {...props} account={account} />, account, read);
+  const button = doc.querySelector<HTMLButtonElement>(".instant-refresh")!;
+  read.mockClear();
+  await act(async () => { button.click(); button.click(); button.click(); });
+  expect(read).not.toHaveBeenCalled();
+  expect(doc.querySelector(".instant-quota [role=progressbar]")?.getAttribute("aria-valuenow")).toBe("42");
+});
+
+test("the quota is distinct from the wallet and zero percent can still be available", async () => {
+  const nextRefreshAt = Math.floor(Date.now() / 1000) + 3600;
+  const document = await footer(AccountFooter, { ...snapshot, instant: { status: "available", quotaPercent: 0, nextRefreshAt } });
+  expect(document.querySelector("#usage")?.textContent).toContain("¥19.90");
+  const quota = document.querySelector(".instant-quota");
+  expect(quota?.textContent).toContain("0.0%");
+  const time = quota?.querySelector("time");
+  expect(time?.getAttribute("datetime") ?? time?.getAttribute("dateTime")).toBe(new Date(nextRefreshAt * 1000).toISOString());
+  expect(quota?.querySelector(".instant-review")).toBeNull();
 });
 
 test("the browser footer stays empty when the device reports no account: no settings button stands in for it", async () => {

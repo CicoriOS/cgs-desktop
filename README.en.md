@@ -10,9 +10,11 @@ CGS Desktop is the graphical client of Cicori Good Service. Built on Oh-My-Pi, i
 
 ## What it is
 
+- **Desktop language.** Under Settings → General → Language, choose System (default), 简体中文 or English. Desktop remembers your preference; the web app follows the browser.
 - **One interface, two ways to use it.** The same Vite + React + TypeScript code is packaged as a Windows / Linux desktop app and also built as a deployable web version (PWA) for operating your own devices remotely. The web version is already available on the Cicori website.
 - **The desktop app brings its own local service.** The desktop app is an Electron shell that only handles the window and system integration. On first launch it installs and manages the local command-line core `cgs` (`@cicori/cgs`), which runs conversations and tools on your machine. When a newer core is available, the settings page tells you, and you decide when to upgrade.
 - **The web version is remote-only.** It has no settings page and no desktop-only features; it connects to paired devices through the custom component cgsconnect.
+- **Instant free chat.** When the site offers Instant, it is the default for new users. The remaining percentage and next refresh appear separately from the wallet. If the free quota runs out, you can wait or explicitly confirm a switch to the Main Agent for the current conversation only. Web search and model-based safety review are billed separately.
 - **Friendly to long conversations.** History loads in pages, content before a compaction point can be expanded on demand, and a reconnect only fetches what is missing.
 
 ## Download

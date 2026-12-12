@@ -1,6 +1,6 @@
 // The demo backend: the same two seams the real client uses (an RPC transport per child, and the host's HTTP-shaped API), answered in
 // memory. Selected with `?demo` (see main.tsx); nothing else in the app knows it exists.
-import type { AccountSnapshot, ChildStatus, HostApi, RpcTransport, Workspace } from "../core/types";
+import type { ChildStatus, DeviceAccountSnapshot, HostApi, RpcTransport, Workspace } from "../core/types";
 import { Log } from "./log";
 import { createSession, demoSessions } from "./scenarios";
 import type { DemoSession } from "./session";
@@ -16,12 +16,36 @@ export interface DemoBackend {
 }
 
 /** Demo nano-converted wallet account snapshot. */
-function demoAccount(): AccountSnapshot {
+function demoAccount(): DeviceAccountSnapshot {
   const now = Date.now();
   return {
     displayName: "林枫",
     email: "linfeng@example.com",
     balance: "¥128.40",
+    providerQuotas: [
+      {
+        providerId: "anthropic", displayName: "Claude", email: "linfeng@example.com", plan: "Max", stale: false, fetchedAt: now,
+        windows: [
+          { id: "5h", label: "5h", usedPercent: 32, remainingPercent: 68, resetAt: now + 7_200_000 },
+          { id: "7d", label: "7d", usedPercent: 68, remainingPercent: 32, resetAt: now + 259_200_000 },
+        ],
+      },
+      {
+        providerId: "google-antigravity", displayName: "Antigravity", email: "lin.work@example.org", plan: "Google AI Pro", stale: false, fetchedAt: now,
+        windows: [
+          { id: "gemini-pro", label: "Gemini Pro", usedPercent: 15, remainingPercent: 85, resetAt: now + 10_800_000 },
+          { id: "gemini-flash", label: "Gemini Flash", usedPercent: 5, remainingPercent: 95, resetAt: now + 3_600_000 },
+        ],
+      },
+    ],
+    instant: { status: "available", quotaPercent: 72.5, nextRefreshAt: Math.floor(now / 1000) + 100_000 },
+    subscriptionPools: [
+      { provider: "codex", windows: [
+        { id: "5h", status: "available", remainingPercent: 84, nextResetAt: new Date(now + 3_600_000).toISOString() },
+        { id: "weekly", status: "partial", remainingPercent: 38 },
+      ] },
+      { provider: "claude", windows: [{ id: "5h", status: "stale", remainingPercent: 18 }] },
+    ],
     wallet: {
       balance: "¥108.40",
       bonus: "¥20.00",

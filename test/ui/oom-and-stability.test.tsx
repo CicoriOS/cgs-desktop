@@ -9,6 +9,8 @@ import { StatsPanel } from "../../src/ui/StatsPanel";
 import { RightPanel } from "../../src/ui/right/RightPanel";
 import { SubagentTab } from "../../src/ui/SubagentWindow";
 import { DialogHost } from "../../src/ui/dialogs/DialogHost";
+import { InstantQuotaDecision } from "../../src/ui/InstantQuota";
+import { t } from "../../src/i18n";
 import { Composer } from "../../src/ui/composer/Composer";
 import { DraftController, TabDraftContext } from "../../src/ui/tabs/draft";
 
@@ -192,6 +194,33 @@ test("DialogHost ignores timeouts and Escape when inactive or inside an inert an
   });
   expect(answerDialog).not.toHaveBeenCalled();
   await act(async () => { root.unmount(); });
+});
+
+test("the Instant decision shows the exact paid target only while the current view controls the session", async () => {
+  const { window, document, root } = setupDom();
+  const target = { provider: "cgs-openai", modelId: "main-model" };
+  const wait = vi.fn();
+  const switchModel = vi.fn(async () => {});
+  const { client, update } = makeClient({
+    ...initialState(),
+    model: { provider: "cgs-openai", id: "cgs-instant", name: "Instant", capabilities: { instant: true } },
+    connection: "ready",
+    control: { you: true },
+    instantQuotaChoice: { state: { status: "exhausted", nextRefreshAt: 1_800_000_000, mainAgent: target }, observedAt: 0 },
+  }, { waitForInstantRefresh: wait, switchInstantToMain: switchModel });
+  await act(async () => root.render(<ClientProvider client={client}><InstantQuotaDecision active /></ClientProvider>));
+  const dialog = document.querySelector('[role="alertdialog"]');
+  expect(dialog?.textContent).toContain("cgs-openai/main-model");
+  expect(dialog?.textContent).toContain(t("instant.switchBilling"));
+  expect(dialog?.querySelector(".primary")?.textContent).toBe(t("instant.wait"));
+  await act(async () => dialog?.querySelector(".primary")?.dispatchEvent(new window.Event("click", { bubbles: true })));
+  expect(wait).toHaveBeenCalledTimes(1);
+  expect(switchModel).not.toHaveBeenCalled();
+  await act(async () => [...dialog!.querySelectorAll("button")].at(-1)!.dispatchEvent(new window.Event("click", { bubbles: true })));
+  expect(switchModel).toHaveBeenCalledExactlyOnceWith(target);
+  await act(async () => update({ control: { you: false } }));
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  await act(async () => root.unmount());
 });
 
 test("Composer preserves draftRestore images on remount without duplicating already consumed restores", async () => {

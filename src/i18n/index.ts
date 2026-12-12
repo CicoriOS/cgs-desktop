@@ -9,8 +9,18 @@ export type { MessageKey };
 
 const DICTIONARIES: Record<Locale, Record<MessageKey, string>> = { zh, en };
 
-/** The interface follows the browser/OS language; there is no in-app switch, so the only value here is "system". */
-let preference: LocalePreference = "system";
+const STORAGE_KEY = "cgs.locale";
+function storedLocale(): LocalePreference {
+  if (desktop) {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved === "zh" || saved === "en") return saved;
+    } catch { /* Storage unavailable. */ }
+  }
+  return "system";
+}
+
+let preference = storedLocale();
 const resolveLocale = (): Locale => {
   if (preference !== "system") return preference;
   const lang = desktop?.systemLocale || globalThis.navigator?.language;
@@ -18,12 +28,12 @@ const resolveLocale = (): Locale => {
 };
 let current = resolveLocale();
 const listeners = new Set<() => void>();
+const preferenceListeners = new Set<() => void>();
 
 export const getLocale = (): Locale => current;
 
 /**
- * Effective BCP-47 locale tag for desktop plugins: the raw OS preferred language tag (e.g. `"ja-JP"`, `"zh-TW"`) so
- * plugins can localize beyond CGS's built-in languages.
+ * Plugins use the explicit desktop choice or the full OS language tag in system mode.
  */
 export function getEffectiveLocaleTag(): string {
   if (preference !== "system") return preference;
@@ -41,13 +51,30 @@ function updateLocale(): void {
 
 if (typeof window !== "undefined") {
   window.addEventListener("languagechange", updateLocale);
+  if (desktop) window.addEventListener("storage", (event) => {
+    if (event.key === STORAGE_KEY || event.key === null) applyPreference(storedLocale());
+  });
 }
 
-/** Test and plugin helper: forces a language for this session. No UI calls it; the interface otherwise follows the system. */
-export function setLocale(next: LocalePreference): void {
+function applyPreference(next: LocalePreference): void {
   if (next === preference) return;
   preference = next;
   updateLocale();
+  for (const cb of preferenceListeners) cb();
+}
+
+export function setLocale(next: LocalePreference): void {
+  if (desktop) {
+    try {
+      localStorage.setItem(STORAGE_KEY, next);
+    } catch { /* Keep the choice for this session. */ }
+  }
+  applyPreference(next);
+}
+
+const subscribePreference = (cb: () => void) => (preferenceListeners.add(cb), () => preferenceListeners.delete(cb));
+export function useLocalePreference(): LocalePreference {
+  return useSyncExternalStore(subscribePreference, () => preference);
 }
 
 /** Translates `key`, filling `{name}` placeholders. Not reactive: components use `useT` so they re-render on a language change. */
@@ -59,10 +86,10 @@ export function t(key: MessageKey, params?: Record<string, string | number>): st
 export const subscribeLocale = (cb: () => void) => (listeners.add(cb), () => listeners.delete(cb));
 /** Plugins get the raw OS tag, which can change without the built-in locale changing (en-US -> ja-JP): watch the browser too. */
 export const subscribeEffectiveLocale = (cb: () => void) => {
-  const offLocale = subscribeLocale(cb);
+  const offPreference = subscribePreference(cb);
   if (typeof window !== "undefined") window.addEventListener("languagechange", cb);
   return () => {
-    offLocale();
+    offPreference();
     if (typeof window !== "undefined") window.removeEventListener("languagechange", cb);
   };
 };

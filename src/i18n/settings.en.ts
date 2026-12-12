@@ -207,6 +207,8 @@ export const settingsEn: Record<keyof typeof settingsZh, string> = {
   "set.row.logout": "Sign out",
   "set.row.logout.d": "This device's sign-in will be revoked",
 
+  "set.row.language": "Language",
+  "set.row.language.d": "The language of the desktop interface",
   "set.row.openUrl": "Open links automatically",
   "set.row.openUrl.d": "Open a URL in the browser as soon as the agent gives one",
   "set.row.activeRun": "Message during a run",

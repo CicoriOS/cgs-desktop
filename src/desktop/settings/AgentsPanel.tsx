@@ -6,7 +6,7 @@ import { useReadOnly } from "../../ui/client-context";
 
 function ModelChoices({ models, value }: { models: ModelOption[]; value: string }) {
   return <>
-    {value && !models.some((model) => model.id === value) && <option value={value}>{value}</option>}
+    {value && !models.some((model) => model.id === value) && <option value={value} disabled>{value}</option>}
     {models.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
   </>;
 }
@@ -69,6 +69,9 @@ export function AgentsPanel({ api }: { api?: SettingsApi["agents"] }) {
   if (!api) return <p className="set-card muted">{t("set.ui.agentsUnavailable")}</p>;
   if (!state || !draft) return <p className="set-card muted" role="status">{t(message === "loadFailed" ? "set.ui.loadFailed" : "set.ui.loading")}</p>;
   const { models, saved, defaults } = state;
+  const paidModels = models.filter((model) => !model.capabilities?.instant);
+  const invalidAgent = (model: string) => model === "cgs-openai/cgs-instant" || models.some((item) => item.id === model && item.capabilities?.instant);
+  const invalidLayout = draft.agents.some((agent) => invalidAgent(agent.model));
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
   const edit = (layout: Orchestration) => { setDraft(layout); setMessage(undefined); };
   const mainName = t("set.ui.mainModel");
@@ -104,7 +107,7 @@ export function AgentsPanel({ api }: { api?: SettingsApi["agents"] }) {
       <fieldset className="orc-tree" disabled={busy || readOnly} aria-label={t("set.ui.orchestration")}>
         <div className="orc-node orc-main">
           <div className="orc-head"><GitBranch className="i" /><b>{mainName}</b></div>
-          <RoleFields name={mainName} role={draft.main} models={models} required onChange={(main) => edit({ ...draft, main })} />
+          <RoleFields name={mainName} role={draft.main} models={paidModels} required onChange={(main) => edit({ ...draft, main })} />
         </div>
         <ul className="orc-branches">
           {draft.agents.map((agent, index) => (
@@ -116,8 +119,9 @@ export function AgentsPanel({ api }: { api?: SettingsApi["agents"] }) {
                     onClick={() => edit({ ...draft, agents: draft.agents.filter((a) => a !== agent) })}><X className="i" /></button>
                 )}
               </div>
-              <RoleFields name={agent.name} role={agent} models={models}
+              <RoleFields name={agent.name} role={agent} models={paidModels}
                 onChange={(role) => edit({ ...draft, agents: draft.agents.with(index, { ...agent, ...role }) })} />
+              {invalidAgent(agent.model) && <p className="set-desc" role="alert">{t("instant.reselectSubagent")}</p>}
             </li>
           ))}
           <li className="orc-node">
@@ -125,7 +129,7 @@ export function AgentsPanel({ api }: { api?: SettingsApi["agents"] }) {
             <p className="set-desc">{t("set.ui.webHelp")}</p>
             <select className="set-select orc-web" aria-label={t("set.ui.webSearch")} value={draft.web} onChange={(e) => edit({ ...draft, web: e.target.value })}>
               <option value="">{t("set.ui.webDefault")}</option>
-              <ModelChoices models={models} value={draft.web} />
+              <ModelChoices models={paidModels} value={draft.web} />
             </select>
           </li>
           <li className="orc-node">
@@ -141,7 +145,7 @@ export function AgentsPanel({ api }: { api?: SettingsApi["agents"] }) {
           <button className="set-btn" type="button" onClick={() => edit(defaults)}>{t("set.ui.restore")}</button>
           <span className="grow" />
           <button className="set-btn" type="button" disabled={!dirty} onClick={() => edit(saved)}>{t("set.ui.discard")}</button>
-          <button className="set-btn primary" type="button" disabled={!dirty || !draft.main.model} onClick={() => void save()}>{t("set.ui.save")}</button>
+          <button className="set-btn primary" type="button" disabled={!dirty || !draft.main.model || invalidLayout || invalidAgent(draft.main.model) || invalidAgent(draft.web)} onClick={() => void save()}>{t("set.ui.save")}</button>
         </div>
       </fieldset>
       <p className="set-desc" role="status">{message === "saved" ? t("set.ui.saved") : message === "error" ? t("set.ui.actionFailed") : busy ? t("set.ui.saving") : dirty ? t("set.ui.unsaved") : ""}</p>

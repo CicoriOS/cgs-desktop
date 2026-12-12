@@ -3,6 +3,8 @@ import type { AssistantMessage, NoticeItem, SafeguardCardItem, ToolCall, ToolRes
 /** An omp message as it appears in frames and session entries (only the fields the client reads). */
 export interface RawMessage {
   role: string;
+  model?: string;
+  provider?: string;
   content?: unknown;
   stopReason?: string;
   errorMessage?: string;

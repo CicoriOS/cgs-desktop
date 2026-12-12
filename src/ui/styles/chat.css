@@ -161,6 +161,10 @@
 .dlg-btns button:hover { background: var(--hover); }
 .dlg-btns .primary { background: var(--btn); color: var(--on-btn); border-color: var(--btn); }
 .dlg-btns .primary:hover { background: var(--btn-hover); }
+.instant-decision-body { overflow-wrap: anywhere; }
+.instant-decision-buttons { flex-wrap: wrap; }
+.instant-waiting { padding: 0 14px 8px; color: var(--muted); font-size: 12px; }
+.instant-waiting button { margin-inline-start: 8px; color: var(--accent); }
 .sel-list { display: flex; flex-direction: column; gap: 2px; }
 .sel-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; text-align: left; }
 .sel-row:hover, .sel-row:focus-visible { background: var(--hover); outline: 0; }

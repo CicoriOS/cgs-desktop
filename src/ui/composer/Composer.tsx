@@ -76,6 +76,8 @@ export function Composer() {
   const ringPulse = useClientState((s) => s.run.pulse);
   const level = useClientState((s) => s.thinking.resolved);
   const model = useClientState((s) => s.model);
+  const instant = model?.capabilities?.instant === true;
+  const imageUnsupported = instant && model.input?.includes("image") !== true;
   const modelTooltip = model ? `${model.name} · ${model.provider}` : t("composer.model");
   const restore = useClientState((s) => s.draftRestore);
   const cwd = useClientState((s) => s.activeCwd);
@@ -124,6 +126,12 @@ export function Composer() {
    * has left; what exceeds the count or the budget is reported, the rest still attach.
    */
   const attach = async (files: File[]) => {
+    if (!files.length) return;
+    const active = client.getState().model;
+    if (active?.capabilities?.instant && active.input?.includes("image") !== true) {
+      actions.notify(t("instant.textOnly"));
+      return;
+    }
     const room = MAX_IMAGES - imagesRef.current.length;
     if (files.length > room) actions.notify(t("attach.tooMany", { n: MAX_IMAGES }));
     const wanted = files.slice(0, Math.max(0, room));
@@ -198,6 +206,10 @@ export function Composer() {
   const submit = (inject = false) => {
     if (blocked || (inject && !canInject)) return;
     if (hasInput) {
+      if (images.length && imageUnsupported) {
+        actions.notify(t("instant.textOnly"));
+        return;
+      }
       const sent = images;
       const message = composePasteMessage(mentionText(cwd ?? "", refs), draft, pastes);
       setText("");
@@ -334,7 +346,7 @@ export function Composer() {
           onButton();
         }}
       >
-        {FEATURES.attachButton && (
+        {FEATURES.attachButton && !imageUnsupported && (
           <>
             <button type="button" className="icon" title={t("composer.attach")} aria-label={t("composer.attach")} onClick={() => picker.current?.click()}>
               <PlusIcon />
@@ -381,8 +393,8 @@ export function Composer() {
             }
           }}
         />
-        <button ref={ringBtn} type="button" className="icon" aria-haspopup="dialog" title={modelTooltip} onClick={(e) => (e.stopPropagation(), setPopover((v) => !v))}>
-          <Ring state={ringState} level={level} spin={ringPulse} />
+        <button ref={ringBtn} type="button" className="icon" aria-haspopup="dialog" title={instant ? model?.name + " · " + t("instant.billNote") : modelTooltip} onClick={(e) => (e.stopPropagation(), setPopover((v) => !v))}>
+          <Ring state={ringState} level={instant ? "off" : level} spin={ringPulse} />
         </button>
         <button type="submit" id="send" data-mode={mode} title={BUTTON.title} aria-label={BUTTON.title} disabled={blocked || (mode === "send" && !hasInput)}>
           {BUTTON.icon}

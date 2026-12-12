@@ -1,4 +1,5 @@
 import { useClientState } from "./client-context";
+import { InstantQuota } from "./InstantQuota";
 import { ThirdPartyQuotaList } from "./ThirdPartyQuotaList";
 import { UsageCard } from "./UsageCard";
 
@@ -10,6 +11,7 @@ export function AccountFooter({ now }: { now: number }) {
   const quotas = useClientState((s) => s.providerQuotas);
   return <>
     <ThirdPartyQuotaList quotas={quotas} now={now} />
+    <InstantQuota account={account} sidebar />
     {account && <UsageCard account={account} now={now} />}
   </>;
 }

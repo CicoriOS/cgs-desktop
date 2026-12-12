@@ -3,10 +3,10 @@ import { isReadOnlyFrame } from "./frames";
 import { type EventFrame, applyFrame, initialState, newTurnId, ringFor, subagentsFromTools } from "./reducer";
 import { type HistoryCache, type SessionEntry, activeBranch, resumePoint, turnsFromEntries, turnsFromMessages, turnTailIds } from "./history";
 import type { RawMessage } from "./messages";
-import { buildStats, type SessionTotals, type StatsView, type SubagentSnapshot, type UsageMessage } from "./stats";
+import { buildStats, isInstantUsageModel, type SessionTotals, type StatsView, type SubagentSnapshot, type UsageMessage } from "./stats";
 import { mergeSubagents, reconcileRoster, subagentsFromSnapshot } from "./subagents";
 import { parsePhases } from "./todos";
-import type { Actions, BtwRecord, ChildStatus, ClientState, DeviceAccountSnapshot, DialogAnswer, HistoryWindow, HomeChoice, HostApi, ImageRef, ModelPicker, ModelRef, RawLog, RingState, RpcTransport, SessionClient, SubagentTranscript, ThinkingLevel, ToolCall, Turn } from "./types";
+import type { Actions, BtwRecord, ChildStatus, ClientState, DeviceAccountSnapshot, DialogAnswer, HistoryWindow, HomeChoice, HostApi, ImageRef, InstantMainAgent, InstantSessionState, ModelPicker, ModelRef, RawLog, RingState, RpcTransport, SessionClient, SubagentTranscript, ThinkingLevel, ToolCall, Turn } from "./types";
 import { streamReportContext } from "../desktop/report";
 import { getLocale, subscribeLocale, t } from "../i18n";
 
@@ -94,11 +94,11 @@ function toolsOf(turns: Turn[], tools: Record<string, ToolCall>): Record<string,
 interface PromptResult {
   status?: string;
   sessionSettled?: boolean;
-  error?: { message?: string };
+  error?: { message?: string; code?: string };
 }
 
 interface StateData {
-  model?: { provider: string; id: string; name?: string; input?: readonly string[] };
+  model?: Omit<ModelRef, "name"> & { name?: string };
   thinkingLevel?: ThinkingLevel;
   configuredThinkingLevel?: ThinkingLevel | "auto";
   sessionFile?: string;
@@ -111,6 +111,18 @@ interface StateData {
 
 const toImageContent = (images: ImageRef[] | undefined) => (images?.length ? { images: images.map((i) => ({ type: "image", mimeType: i.mimeType, data: i.data })) } : {});
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const errorCode = (e: unknown) => e instanceof Error && "code" in e && typeof e.code === "string" ? e.code : undefined;
+
+function instantErrorMessage(code: string | undefined): string | undefined {
+  switch (code) {
+    case "instant_quota_exhausted": return t("instant.exhausted");
+    case "instant_request_in_progress": return t("instant.busy");
+    case "instant_recharge_required": return t("instant.rechargeRequired");
+    case "instant_suspended": return t("instant.suspended");
+    case "instant_budget_paused": return t("instant.budgetPaused");
+    case "instant_unavailable": return t("instant.unavailable");
+  }
+}
 
 export function createClient(connect: (childId: string) => RpcTransport, host: HostApi, opts: ClientOptions = {}): SessionClient {
   const now = opts.now ?? Date.now;
@@ -379,7 +391,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
 
   // ------------------------------------------------------------------ run lifecycle
   let runEnded = false;
-  let endInfo: { status?: string; message?: string } | undefined;
+  let endInfo: { status?: string; message?: string; code?: string } | undefined;
   let deliveringQueue = false;
 
   function resetRun(): void {
@@ -434,7 +446,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       return { ...s, turns: r.turns, run: { state: restore ? settledRing(r.turns.at(-1)) : outcome, streaming: false } };
     });
     if (restore) restoreDraft(restore.text, restore.images);
-    if (info?.message && info.status !== "completed") toast(info.message);
+    if (info?.message && info.status !== "completed" && (info.code !== "instant_quota_exhausted" || !state.instantQuotaChoice)) toast(info.message);
     runEnded = true;
     endInfo = undefined;
     remember();
@@ -451,7 +463,9 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       return;
     }
     runEnded = true;
-    endInfo = { status: f.status, message: f.error?.message };
+    endInfo = { status: f.status, message: instantErrorMessage(f.error?.code) ?? f.error?.message, code: f.error?.code };
+    if (f.error?.code === "instant_quota_exhausted") handleInstantExhaustion();
+    else if (instantErrorMessage(f.error?.code)) void refreshAccount(true);
     if (f.sessionSettled) settle(); // an aborted prompt reports its settling here and sends no session_settled frame
     else if (state.run.streaming) {
       resetRing();
@@ -464,7 +478,8 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     const streaming = !(st.isSettled ?? !st.isStreaming);
     set((s) => ({
       ...s,
-      model: st.model ? { provider: st.model.provider, id: st.model.id, name: st.model.name ?? st.model.id, ...(Array.isArray(st.model.input) ? { input: st.model.input } : {}) } : s.model,
+      model: st.model ? { provider: st.model.provider, id: st.model.id, name: st.model.name ?? st.model.id, input: st.model.input, contextWindow: st.model.contextWindow, maxTokens: st.model.maxTokens, capabilities: st.model.capabilities } : s.model,
+      instantQuotaChoice: st.model && !st.model.capabilities?.instant ? undefined : s.instantQuotaChoice,
       thinking: { resolved: st.thinkingLevel ?? s.thinking.resolved, configured: st.configuredThinkingLevel ?? s.thinking.configured },
       sessionFile: st.sessionFile ?? s.sessionFile,
       sessionId: typeof st.sessionId === "string" && st.sessionId ? st.sessionId : s.sessionId,
@@ -510,21 +525,65 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   }
 
   let accountRequest = 0;
+  let accountInFlight: Promise<void> | undefined;
   function applyAccount(snapshot: DeviceAccountSnapshot | null | undefined): void {
     const account = snapshot && "balance" in snapshot ? snapshot : undefined;
-    set((s) => ({ ...s, account, providerQuotas: snapshot?.providerQuotas }));
+    set((s) => {
+      const choice = s.instantQuotaChoice;
+      const recovered = choice && account && !account.stale && account.fetchedAt > choice.observedAt
+        && account.instant !== undefined && account.instant?.status !== "exhausted";
+      return { ...s, account, providerQuotas: snapshot?.providerQuotas, instantQuotaChoice: recovered ? undefined : choice };
+    });
   }
 
   /** Quiet on failure: a host without an account, or one that is briefly unreachable, keeps the last snapshot (marked stale) or none. */
-  async function refreshAccount(): Promise<void> {
-    if (!host.account) return;
+  function refreshAccount(force = false): Promise<void> {
+    if (!host.account) return Promise.resolve();
+    if (accountInFlight) return accountInFlight;
     const request = ++accountRequest;
-    try {
-      const account = await host.account();
+    accountInFlight = host.account(force).then((account) => {
       if (!closed && request === accountRequest) applyAccount(account);
-    } catch {
+    }, () => {
       if (!closed && request === accountRequest) set((s) => (s.account && !s.account.stale ? { ...s, account: { ...s.account, stale: true } } : s));
+    }).finally(() => { accountInFlight = undefined; });
+    return accountInFlight;
+  }
+
+  function showInstantQuota(stateForInstant: InstantSessionState): void {
+    if (stateForInstant.status !== "exhausted") return;
+    set((s) => ({ ...s, instantQuotaChoice: { state: stateForInstant, observedAt: s.account?.fetchedAt ?? 0 } }));
+  }
+
+  async function readInstantState(refresh: boolean): Promise<InstantSessionState | null | undefined> {
+    const current = epoch;
+    const child = state.childId;
+    const snapshot = await rpc<InstantSessionState | null>({ type: "get_instant_state", ...(refresh ? { refresh: true } : {}) });
+    if (closed || epoch !== current || state.childId !== child || !state.model?.capabilities?.instant) return;
+    return snapshot;
+  }
+
+  function reportPromptError(error: unknown): void {
+    const code = errorCode(error);
+    if (code === "instant_quota_exhausted" && handleInstantExhaustion()) return;
+    const message = instantErrorMessage(code);
+    if (message) void refreshAccount(true);
+    toast(message ?? errorMessage(error));
+  }
+
+  function handleInstantExhaustion(): boolean {
+    if (!state.model?.capabilities?.instant) return false;
+    if (!state.instantQuotaChoice) {
+      const shown = { status: "exhausted", nextRefreshAt: state.account?.instant?.nextRefreshAt };
+      showInstantQuota(shown);
+      void readInstantState(true).then((snapshot) => {
+        const choice = state.instantQuotaChoice;
+        if (snapshot?.status === "exhausted" && choice?.state === shown) {
+          set((s) => ({ ...s, instantQuotaChoice: { ...choice, state: snapshot } }));
+        }
+      }, () => {});
+      void refreshAccount(true);
     }
+    return true;
   }
 
   let statusRequest = 0;
@@ -571,7 +630,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     if (!keepView) clearRawStorage();
     set((s) => ({
       ...s,
-      ...(keepView ? {} : { turns: [], tools: {}, subagents: [], title: "" }),
+      ...(keepView ? {} : { turns: [], tools: {}, subagents: [], title: "", instantQuotaChoice: undefined }),
       // An older page on its way when the link dropped will not arrive.
       history: keepView ? { ...s.history, status: "idle" } : NEWEST_WINDOW,
       queue: [], todos: [], dialogs: [], btw: [], loading: true, compacting: false, autoCompactReason: undefined,
@@ -680,7 +739,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         attached?.resolve(true);
       };
       // Apply on the response frame itself, before any subsequent live event. Earlier persisted events are in the entries.
-      const applyEntries = (d: EntriesData, load: HistoryLoad) => applyHistory(turnsFromEntries(d.entries, d.leafId), load, resumePoint(d.entries, d.leafId));
+      const applyEntries = (d: EntriesData, load: HistoryLoad) => applyHistory(turnsFromEntries(d.entries, d.leafId, st.model?.capabilities?.instant), load, resumePoint(d.entries, d.leafId));
       let loaded = !!initial;
       if (initial) applyHistory({ turns: [], tools: {} }, { kind: "whole" }, undefined);
       // A reconnect asks only for the entries after the turn it can pick up at (ADR 0042); anything unexpected loads the conversation afresh.
@@ -736,7 +795,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     try {
       await rpc<EntriesData>({ type: "get_history_page", before }, (d) => {
         if (current !== epoch || state.history.before !== before) return;
-        const built = turnsFromEntries(d.entries, d.leafId);
+        const built = turnsFromEntries(d.entries, d.leafId, state.model?.capabilities?.instant);
         set((s) => {
           const tools = { ...built.tools, ...s.tools };
           const turns = [...built.turns, ...s.turns];
@@ -782,7 +841,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
 
   function attach(child: ChildStatus): void {
     if (state.childId === child.id && state.connection !== "closed") return;
-    const keepView = !!child.sessionPath && child.sessionPath === state.sessionFile && state.turns.length > 0;
+    const keepView = !!child.sessionPath && child.sessionPath === state.sessionFile;
     paging = undefined;
     detach();
     resetSession(keepView);
@@ -955,6 +1014,12 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       set((s) => applyFrame(s, ev, now()));
       return;
     }
+    if (ev.type === "instant_quota_exhausted") {
+      if (state.model && !state.model.capabilities?.instant) return;
+      showInstantQuota(ev as unknown as InstantSessionState);
+      void refreshAccount(true);
+      return;
+    }
     if (ev.type === "bridge_snapshot") {
       if (hydrating) {
         snapshot = ev;
@@ -997,6 +1062,14 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         // What a slash command printed; the compaction in flight is the one this client asked for.
         if (state.compacting) {
           const text = String(ev.text ?? "");
+          if (state.model?.capabilities?.instant) {
+            const failed = compactFailed(text);
+            endCompaction();
+            if (failed) void refreshAccount(true);
+            toast(t(failed ? "instant.compactFailed" : "instant.compactComplete"));
+            void refreshState();
+            return;
+          }
           const next = compactFailed(text) ? compactFallbackMode : undefined;
           compactFallbackMode = undefined;
           if (next) {
@@ -1047,10 +1120,10 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     const current = epoch;
     const model = state.model;
     const key = state.sessionFile ?? state.childId;
-    if (!key || !model) return;
+    if (!key || !model || model.capabilities?.instant) return;
     const idle = () => epoch === current && !closed && policy.enabled() && canWrite() && state.connection === "ready"
       && !state.run.streaming && !state.compacting && !state.progress.compaction && state.queue.length === 0
-      && state.turns.at(-1)?.id === turn && state.model?.id === model.id && state.model.provider === model.provider;
+      && state.turns.at(-1)?.id === turn && state.model?.id === model.id && state.model.provider === model.provider && !state.model.capabilities?.instant;
     const previous = autoAnchors?.get(key);
     if (!idle() || previous?.turn === turn) return;
     try {
@@ -1075,17 +1148,17 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     }
   }
 
-  /** Sends `/compact <mode>`; the result arrives as `command_output`. A refusal frees the button. */
-  async function startCompaction(mode: CompactMode): Promise<void> {
+  /** The result arrives as command_output. An omitted mode leaves Instant routing to the session host. */
+  async function startCompaction(mode?: CompactMode): Promise<void> {
     const current = epoch;
     set((s) => ({ ...s, compacting: true }));
     try {
-      await rpc({ type: "prompt", message: compactCommand(mode) });
+      await rpc({ type: "prompt", message: mode ? compactCommand(mode) : "/compact" });
     } catch (e) {
       if (epoch === current) {
         compactFallbackMode = undefined;
         endCompaction();
-        toast(errorMessage(e));
+        reportPromptError(e);
       }
     }
   }
@@ -1103,7 +1176,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     } catch (e) {
       if (epoch === current && !closed) {
         restoreDraft(text, images);
-        toast(errorMessage(e));
+        reportPromptError(e);
       }
       return false;
     }
@@ -1128,6 +1201,25 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         return;
       }
       const current = epoch;
+      if (!state.run.streaming && state.model?.capabilities?.instant && (state.instantQuotaChoice || state.account?.instant?.status === "exhausted")) {
+        await refreshAccount(true);
+        if (closed || epoch !== current) return;
+        if (!state.model?.capabilities?.instant || !canWrite()) {
+          restoreDraft(textTrimmed, images);
+          if (!canWrite()) toast(t("control.blocked"));
+          return;
+        }
+        if (!state.account?.stale && state.account?.instant?.status === "exhausted") {
+          restoreDraft(textTrimmed, images);
+          const snapshot = await readInstantState(true).catch(() => undefined);
+          if (closed || epoch !== current || !state.model?.capabilities?.instant) return;
+          if (snapshot?.status === "exhausted") showInstantQuota(snapshot);
+          else if (snapshot == null || snapshot.status === "unknown") {
+            showInstantQuota({ status: "exhausted", nextRefreshAt: state.account?.instant?.nextRefreshAt });
+          } else void refreshAccount(true);
+          return;
+        }
+      }
       if (state.run.streaming) {
         await steer(textTrimmed, images);
         return;
@@ -1155,7 +1247,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
           return { ...s, turns, run: { state: settledRing(turns.at(-1)), streaming: false } };
         });
         restoreDraft(textTrimmed, images);
-        toast(errorMessage(e));
+        reportPromptError(e);
       }
     },
     async injectNow(text, images) {
@@ -1221,6 +1313,10 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     compact: (mode) =>
       guard(async () => {
         if (state.compacting || state.run.streaming || state.connection !== "ready") return;
+        if (state.model?.capabilities?.instant) {
+          await startCompaction();
+          return;
+        }
         compactFallbackMode = compactFallback(mode);
         await startCompaction(mode);
       }),
@@ -1288,8 +1384,40 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         await rpc({ type: "set_model", provider, modelId, ...(role ? { role } : {}) });
         await refreshState();
       }),
+    reviewInstantQuota: () => guard(async () => {
+      const snapshot = await readInstantState(true);
+      if (closed || snapshot === undefined) return;
+      if (snapshot?.status === "exhausted") showInstantQuota(snapshot);
+      else if (snapshot?.status !== "unknown") set((s) => ({ ...s, instantQuotaChoice: undefined }));
+      await refreshAccount(true);
+    }),
+    waitForInstantRefresh: () => set((s) => s.instantQuotaChoice ? { ...s, instantQuotaChoice: { ...s.instantQuotaChoice, dismissed: true } } : s),
+    switchInstantToMain: (target: InstantMainAgent) =>
+      guard(async () => {
+        const shown = state.instantQuotaChoice;
+        if (!shown || shown.dismissed || !state.control?.you || state.run.streaming || state.compacting || state.connection !== "ready"
+          || !state.model?.capabilities?.instant || shown.state.mainAgent?.provider !== target.provider || shown.state.mainAgent?.modelId !== target.modelId) return;
+        const current = epoch;
+        try {
+          await rpc({ type: "switch_instant_to_main", ...target });
+        } catch (error) {
+          if (epoch === current && state.instantQuotaChoice === shown) {
+            const latest = await readInstantState(true).catch(() => undefined);
+            if (epoch === current && state.instantQuotaChoice === shown) {
+              if (latest?.status === "exhausted") showInstantQuota(latest);
+              else if (latest !== undefined && latest?.status !== "unknown") set((s) => ({ ...s, instantQuotaChoice: undefined }));
+              else actions.waitForInstantRefresh();
+            }
+          }
+          throw error;
+        }
+        if (epoch !== current) return;
+        set((s) => ({ ...s, instantQuotaChoice: undefined }));
+        await refreshState();
+      }),
     setThinking: (level) =>
       guard(async () => {
+        if (state.model?.capabilities?.instant) return;
         await rpc({ type: "set_thinking_level", level });
         await refreshState();
       }),
@@ -1297,8 +1425,12 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     thinkingLevels: async () => (await rpc<{ levels?: ThinkingLevel[] }>({ type: "get_available_thinking_levels" })).levels ?? [],
     btw: (question) =>
       guard(async () => {
-        const r = await rpc<{ record?: BtwRecord }>({ type: "btw", question });
-        if (r?.record) set((s) => applyFrame(s, { type: "btw_record", record: r.record }, now()));
+        try {
+          const r = await rpc<{ record?: BtwRecord }>({ type: "btw", question });
+          if (r?.record) set((s) => applyFrame(s, { type: "btw_record", record: r.record }, now()));
+        } catch (error) {
+          reportPromptError(error);
+        }
       }),
     btwCancel: () => guard(async () => void (await rpc({ type: "btw_cancel" }))),
     loadBtw: () =>
@@ -1329,7 +1461,9 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
             ),
           ),
         );
-        return buildStats(totals, [main, ...theirs], subagents);
+        const includesInstant = state.model?.capabilities?.instant === true || entries.entries.some((e) =>
+          (e.type === "model_usage" || e.type === "model_change") && isInstantUsageModel(e.model, e.provider));
+        return buildStats(totals, [main, ...theirs], subagents, includesInstant);
       })().finally(() => {
         statsInFlight = undefined;
       });

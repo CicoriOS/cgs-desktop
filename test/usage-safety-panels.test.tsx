@@ -55,6 +55,19 @@ async function mount(node: ReactNode, account: AccountSnapshot | undefined = ACC
   return document as unknown as Document;
 }
 
+test("UsagePanel shows current cloud and free quotas even without historical usage", async () => {
+  const doc = await mount(<UsagePanel />, {
+    ...ACCOUNT_WITH_WALLET,
+    subscriptionPools: [{ provider: "claude", windows: [{ id: "weekly", status: "stale", remainingPercent: 0 }] }],
+    instant: { status: "available", quotaPercent: 73.2, nextRefreshAt: Math.floor(Date.now() / 1000) + 3600 },
+  });
+  expect(doc.querySelector(".cloud-pool")?.textContent).toContain("Claude");
+  expect(doc.querySelector(".cloud-window .cloud-note")?.textContent).toBeTruthy();
+  expect(doc.querySelector(".cloud-window .usage-value")?.textContent).toBe("0%");
+  expect(doc.querySelector(".instant-quota [role=progressbar]")?.getAttribute("aria-valuenow")).toBe("73.2");
+  expect(doc.querySelector(".instant-countdown")?.textContent).toMatch(/\d\d:\d\d:\d\d/);
+});
+
 test("UsagePanel omits redundant Balance header when wallet is present and hides local overlay when server and local match", async () => {
   const now = Date.now();
   const report: UsageReport = {

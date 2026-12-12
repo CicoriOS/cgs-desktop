@@ -118,7 +118,14 @@
 .set-tabs { display: flex; flex-wrap: wrap; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--hover); }
 .set-tabs button { border-radius: 6px; padding: 4px 8px; color: var(--muted); font-size: 12.5px; }
 .set-tabs button[aria-pressed="true"] { background: var(--bg); color: var(--text); }
-.set-wallet-card { padding: 14px 16px; }
+.set-wallet-card, .set-card.cloud-quotas { padding-block: 9px; margin-bottom: 8px; }
+.set-card.cloud-quotas { font-size: 13px; }
+.set-card .cloud-pools { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 8px 24px; padding: 6px 0 0; }
+.set-card .cloud-window time { font-size: 12px; }
+#settings-main .instant-quota { gap: 3px; padding: 5px 16px 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface2); font-size: 13px; }
+#settings-main .instant-quota .usage-bar, .set-card .cloud-window .usage-bar { height: 4px; }
+#settings-main .instant-countdown { flex: 1 1 auto; }
+#settings-main .instant-quota + .usage-filters { margin-top: 8px; }
 .set-wallet-stale { margin: 0 0 10px; }
 .set-wallet-stats { margin-bottom: 0; gap: 12px; }
 .set-stat { min-width: 0; padding: 2px 4px; }

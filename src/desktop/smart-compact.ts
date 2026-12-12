@@ -13,6 +13,7 @@ export function setSmartCompactEnabled(enabled: boolean): void {
 
 export interface ModelCompactionCapability {
   input?: readonly string[];
+  instant?: boolean;
   auto_compact_threshold?: number;
 }
 
@@ -24,6 +25,7 @@ export function smartCompactPolicy(
     async decide(model: ModelRef, used, window) {
       // A third-party model may reuse a CGS model ID; its input modalities come from omp, not CGS.
       const cap = /^cgs-(?:claude|codex|antigravity|openai)$/.test(model.provider) ? await capabilityFor(model.id) : undefined;
+      if (model.capabilities?.instant || cap?.instant) return;
       const declared = cap?.auto_compact_threshold;
       const threshold = declared !== undefined && Number.isInteger(declared) && declared >= 1 && declared <= 100 ? declared : undefined;
       const percent = (used / window) * 100;

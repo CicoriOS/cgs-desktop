@@ -17,6 +17,7 @@ export function CompactSplit() {
   const actions = useActions();
   const mode = useCompactMode();
   const compacting = useClientState((s) => s.compacting);
+  const instant = useClientState((s) => s.model?.capabilities?.instant === true);
   const busy = useCompactBusy();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -38,6 +39,12 @@ export function CompactSplit() {
     setOpen(false);
     void actions.compact(m);
   };
+
+  if (instant) return <div className="split">
+    <button type="button" className="split-main" disabled={busy} onClick={() => void actions.compact(mode)}>
+      {compacting ? t("compact.running") : t("compact.run")}
+    </button>
+  </div>;
 
   return (
     <div className="split" ref={box}>

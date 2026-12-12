@@ -140,6 +140,28 @@ export interface ModelRef {
   id: string;
   name: string;
   input?: readonly string[];
+  contextWindow?: number;
+  maxTokens?: number;
+  capabilities?: ModelCapabilities;
+}
+
+export interface ModelCapabilities {
+  instant?: boolean;
+  subagents_allowed?: boolean;
+  tools?: boolean;
+  auto_compact?: { idle_seconds: number; tool_use_threshold: number };
+}
+
+export interface InstantMainAgent {
+  provider: string;
+  modelId: string;
+}
+
+export interface InstantSessionState {
+  status: string;
+  /** Unix seconds. */
+  nextRefreshAt?: number;
+  mainAgent?: InstantMainAgent;
 }
 
 export interface SessionRow {
@@ -250,6 +272,8 @@ export interface ClientState {
   /** Absent until the host answers, and for hosts that have no account (see `HostApi.account`). */
   account?: AccountSnapshot;
   providerQuotas?: readonly ThirdPartyQuotaSnapshot[];
+  /** A foreground exhaustion decision; account polling never opens one. */
+  instantQuotaChoice?: { state: InstantSessionState; observedAt: number; dismissed?: true };
   /** Workspace and identity of the attached child. */
   activeCwd: string;
   childId?: string;
@@ -299,6 +323,7 @@ export interface ModelPickerRow {
   roles?: string[];
   current?: boolean;
   thinking?: string;
+  capabilities?: ModelCapabilities;
 }
 
 export interface ModelPicker {
@@ -350,6 +375,9 @@ export interface Actions {
   /** Loads the page of turns before the first one on screen (ADR 0042). Does nothing when there is none, or one is on its way. */
   loadOlder(): Promise<void>;
   setModel(provider: string, modelId: string, role?: string): Promise<void>;
+  reviewInstantQuota(): Promise<void>;
+  waitForInstantRefresh(): void;
+  switchInstantToMain(target: InstantMainAgent): Promise<void>;
   setThinking(level: ThinkingLevel | "auto"): Promise<void>;
   pickerRows(query?: string): Promise<ModelPicker>;
   /** Efforts the live model offers, `off` first (`get_available_thinking_levels`). */
@@ -363,7 +391,7 @@ export interface Actions {
   subagentTranscript(id: string, fromByte?: number): Promise<SubagentTranscript>;
   refreshSessions(): Promise<void>;
   /** Fetches the account snapshot now (the client also refreshes it every few minutes). */
-  refreshAccount(): Promise<void>;
+  refreshAccount(force?: boolean): Promise<void>;
   /**
    * Asks the host to make this page the controller of the open conversation (ADR 0047). The host answers by broadcasting
    * `cgs_control`; a failure becomes a toast like other mutations.
@@ -479,7 +507,7 @@ export interface HostApi {
   /** The workspace's files and Git state, for the right panel. A host without it (the dev bridge) leaves the panel with the task's own changes only. */
   workspace?: WorkspaceApi;
   /** The signed-in CGS account (no tokens: the host holds them, ADR 0010). Undefined means signed out; rejection leaves the last snapshot stale. */
-  account?(): Promise<DeviceAccountSnapshot | undefined>;
+  account?(refresh?: boolean): Promise<DeviceAccountSnapshot | undefined>;
   /** The host pushes a new snapshot when it has one (`null`: signed out). Polling `account` alone shows nothing until its next turn, which is minutes away when the first answer came before the server's. */
   watchAccount?(listener: (account: DeviceAccountSnapshot | null) => void): () => void;
   /** Desktop-only push of child startup timings when `stateReady` fires (ADR 0065 §1). */
@@ -508,6 +536,20 @@ export interface AccountSnapshot {
   /** The available balance as the server displays it, e.g. `¥199.99`. */
   balance: string;
   wallet?: AccountWalletSummary;
+  /** Missing on older hosts; null means this site does not currently offer Instant. */
+  instant?: { quotaPercent: number; nextRefreshAt: number; status: string } | null;
+  /** Cloud aggregates, separate from the device's own providerQuotas. Times are ISO 8601. */
+  subscriptionPools?: {
+    provider: "codex" | "claude" | "antigravity" | "workbuddy" | "kiro";
+    windows: {
+      id: string;
+      status: "available" | "partial" | "stale" | "unknown";
+      remainingPercent?: number;
+      nextResetAt?: string;
+      observedAt?: string;
+    }[];
+  }[];
+  safeguardEligible?: boolean;
   /** The host could not refresh; this is the last value it has. */
   stale: boolean;
   /** Unix milliseconds. */
@@ -526,6 +568,8 @@ export interface ProviderQuotaWindow {
 export interface ThirdPartyQuotaSnapshot {
   providerId: string;
   displayName: string;
+  /** Local desktop OAuth account only; remote snapshots are aggregated by provider. */
+  email?: string;
   plan?: string;
   windows: ProviderQuotaWindow[];
   stale: boolean;

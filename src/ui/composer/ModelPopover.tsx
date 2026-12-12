@@ -41,6 +41,7 @@ export function ModelPopover({ anchor, onClose }: { anchor: RefObject<HTMLElemen
   const actions = useActions();
   const configured = useClientState((s) => s.thinking.configured);
   const model = useClientState((s) => s.model);
+  const instant = model?.capabilities?.instant === true;
   const [levels, setLevels] = useState<ThinkingLevel[]>();
   const [picker, setPicker] = useState<ModelPicker>();
   const [query, setQuery] = useState("");
@@ -52,7 +53,7 @@ export function ModelPopover({ anchor, onClose }: { anchor: RefObject<HTMLElemen
     async (q: string) => {
       const mine = ++seq.current;
       try {
-        const [lv, pk] = await Promise.all([actions.thinkingLevels(), actions.pickerRows(q || undefined)]);
+        const [lv, pk] = await Promise.all([instant ? undefined : actions.thinkingLevels(), actions.pickerRows(q || undefined)]);
         if (mine !== seq.current) return;
         setLevels(lv);
         setPicker(pk);
@@ -61,7 +62,7 @@ export function ModelPopover({ anchor, onClose }: { anchor: RefObject<HTMLElemen
         if (mine === seq.current) setError(e instanceof Error ? e.message : String(e));
       }
     },
-    [actions],
+    [actions, instant],
   );
 
   useEffect(() => {
@@ -94,26 +95,33 @@ export function ModelPopover({ anchor, onClose }: { anchor: RefObject<HTMLElemen
   });
 
   const steps = ["off", "auto", ...(levels ?? []).filter((l) => l !== "off")];
+  const freeRows = picker?.rows.filter((r) => r.capabilities?.instant) ?? [];
+  const otherRows = picker?.rows.filter((r) => !r.capabilities?.instant) ?? [];
+  const recent = picker?.rows.slice(0, picker.recent).filter((r) => !r.capabilities?.instant).length ?? 0;
   return (
     <div id="popover" ref={box} role="dialog" aria-label={t("pop.aria")}>
-      <h4>{t("pop.thinking")}</h4>
-      {levels ? <ThinkingSlider steps={steps} current={configured} onPick={(l) => void actions.setThinking(l as ThinkingLevel | "auto")} /> : <div className="muted pad">{error ?? t("common.loading")}</div>}
+      {!instant && <>
+        <h4>{t("pop.thinking")}</h4>
+        {levels ? <ThinkingSlider steps={steps} current={configured} onPick={(l) => void actions.setThinking(l as ThinkingLevel | "auto")} /> : <div className="muted pad">{error ?? t("common.loading")}</div>}
+      </>}
       <h4>{t("pop.model")}</h4>
       <input className="search" placeholder={t("pop.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
       <div>
-        {picker?.rows.map((r, i) => {
+        {[...freeRows, ...otherRows].map((r, i) => {
           return (
             <div key={`${r.provider}/${r.id}/${r.role ?? ""}`}>
-              {i === picker.recent && picker.recent > 0 && <div className="sep" />}
+              {i === freeRows.length + recent && i > 0 && <div className="sep" />}
               <button type="button" className="mrow" onClick={() => void actions.setModel(r.provider, r.id, r.role)}>
                 <span className="n">{r.name || r.id}</span>
-                <span className="p">{r.provider}</span>
+                <span className="p">{r.capabilities?.instant ? t("instant.free") : r.provider}</span>
                 <span className="ck">{r.current && <CheckIcon />}</span>
               </button>
+              {r.capabilities?.instant && <p className="instant-model-note">{t("instant.billNote")}</p>}
             </div>
           );
         })}
         {picker && !picker.rows.length && <div className="muted pad">{t("pop.none")}</div>}
+        {!picker && instant && <div className="muted pad">{error ?? t("common.loading")}</div>}
       </div>
     </div>
   );

@@ -22,6 +22,7 @@
 //   The mux stops reconnecting when the transport is closed, replaced, or the mux is disconnected.
 
 import { FrameAssembler } from "@cgs/wire";
+import type { ModelCompactionCapability } from "../desktop/smart-compact";
 import { isReadOnlyFrame } from "../core/frames";
 import type { ArchivedSession, ChildStatus, HostApi, RpcTransport, Workspace } from "../core/types";
 
@@ -84,9 +85,9 @@ export class RelayMux {
   }
 
   /** ADR 0072, desktop only: omitted model declarations are not errors. */
-  async modelCompactionCapability(id: string): Promise<{ input?: string[]; auto_compact_threshold?: number } | undefined> {
+  async modelCompactionCapability(id: string): Promise<ModelCompactionCapability | undefined> {
     try {
-      const { capability } = await this.#request<{ capability: { input?: string[]; auto_compact_threshold?: number } }>(
+      const { capability } = await this.#request<{ capability: ModelCompactionCapability }>(
         `/api/capabilities?model=${encodeURIComponent(id)}`,
       );
       return capability;
@@ -104,7 +105,7 @@ export class RelayMux {
     addWorkspace: (cwd, home) => this.#request("/api/workspace", { cwd, ...(home ? { home } : {}) }, true),
     children: async () => (await this.#request<{ children: ChildStatus[] }>("/api/children")).children,
     openChild: (cwd, sessionPath, options) => this.#request("/api/children", { ...(cwd || !options?.incognito ? { cwd } : {}), sessionPath, ...options }, true),
-    account: () => this.#request("/api/account"),
+    account: (refresh) => refresh ? this.#request("/api/account/refresh", {}) : this.#request("/api/account"),
     // Per conversation, so the controller of one conversation does not keep the others read-only (ADR 0047). Still a
     // mutation: while another browser controls the device the mux refuses it, and the viewer takes the device over first.
     takeControl: (childId) => this.#request(`/api/children/${encodeURIComponent(childId)}/control`, { take: true }, true),

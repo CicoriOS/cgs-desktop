@@ -1,4 +1,4 @@
-import type { ProviderQuotaWindow, ThirdPartyQuotaSnapshot, ThinkingLevel } from "./types";
+import type { ModelCapabilities, ProviderQuotaWindow, ThirdPartyQuotaSnapshot, ThinkingLevel } from "./types";
 
 export interface UsageEntry {
   at: number;
@@ -33,6 +33,7 @@ export interface ModelOption {
   id: string;
   label: string;
   thinking: ThinkingLevel[];
+  capabilities?: ModelCapabilities;
 }
 
 export interface RoleModel {

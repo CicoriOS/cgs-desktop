@@ -2,8 +2,10 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { SettingsApi, UsageReport } from "../../core/settings";
 import { useLocale, useT } from "../../i18n";
-import { useClientState } from "../../ui/client-context";
+import { useActions, useClientState } from "../../ui/client-context";
+import { InstantQuota } from "../../ui/InstantQuota";
 import { formatTokens } from "../../ui/format";
+import { CloudQuotas } from "../CloudQuotas";
 import type { Dimension } from "./usage";
 import { alignUsageSeries, groupUsage, shouldOverlayLocalUsage, sumUsage, usageWindow } from "./usage";
 
@@ -17,6 +19,7 @@ export function UsagePanel({ load }: { load?: SettingsApi["usage"] }) {
   const t = useT();
   const locale = useLocale();
   const account = useClientState((s) => s.account);
+  const actions = useActions();
   const [range, setRange] = useState<Range>(30);
   const [trendBy, setTrendBy] = useState<(typeof TREND_GROUPS)[number]>("day");
   const [breakdownBy, setBreakdownBy] = useState<(typeof TABLE_GROUPS)[number]>("model");
@@ -102,6 +105,7 @@ export function UsagePanel({ load }: { load?: SettingsApi["usage"] }) {
 
   return (
     <>
+      <CloudQuotas account={account} />
       {account && (
         <section className="set-card set-wallet-card">
           {account.wallet ? (
@@ -122,6 +126,7 @@ export function UsagePanel({ load }: { load?: SettingsApi["usage"] }) {
           )}
         </section>
       )}
+      <InstantQuota account={account} />
       {load ? (
         <>
           <div className="set-actions usage-filters">
@@ -133,7 +138,10 @@ export function UsagePanel({ load }: { load?: SettingsApi["usage"] }) {
             }}>
               {RANGES.map((r) => <option key={r} value={r}>{t(`set.opt.d${r}`)}</option>)}
             </select>
-            <button className="set-btn" type="button" aria-label={t("set.ui.refresh")} disabled={loading} onClick={() => setRevision((n) => n + 1)}><RefreshCw className="i" /></button>
+            <button className="set-btn" type="button" aria-label={t("set.ui.refresh")} disabled={loading} onClick={() => {
+              setRevision((n) => n + 1);
+              void actions.refreshAccount(true);
+            }}><RefreshCw className="i" /></button>
           </div>
           {(failed || loading) && <p className="set-desc" role="status">{t(failed ? "set.ui.loadFailed" : "set.ui.loading")}</p>}
           {snapshot?.report.serverStatus === "error" && (

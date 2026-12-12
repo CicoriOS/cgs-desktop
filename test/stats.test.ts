@@ -40,6 +40,15 @@ test("finished subagents come from the task result, one row per model with the t
   expect(v.other).toBeUndefined();
 });
 
+test("mixed session stats do not disclose Instant usage even after switching models", () => {
+  const totals = { tokens: { input: 500, output: 50, cacheRead: 200 }, cost: 2, contextUsage: { tokens: 600, contextWindow: 1000 } };
+  const v = buildStats(totals, [[reply("cgs-instant", 400, 200, 0), reply("paid", 100, 0, 2)]], []);
+  expect(v.rows.map((row) => row.model)).toEqual(["cgs-openai/paid"]);
+  expect(v.total).toBeUndefined();
+  expect(v.other).toBeUndefined();
+  expect(v.main).toEqual({ used: undefined, window: 1000 });
+});
+
 test("cache hit rate is cached prompt tokens over all prompt tokens, undefined with no prompt", () => {
   expect(cacheHitRate({ input: 100, cacheRead: 900, cacheWrite: 0 })).toBe(0.9);
   expect(cacheHitRate({ input: 100, cacheRead: 700, cacheWrite: 200 })).toBe(0.7);

@@ -825,7 +825,7 @@ export class AppRuntime {
       info: () => this.#infoCall(),
       children: () => this.#childrenCallNow(),
       sessions: () => this.#sessionsCallNow(),
-      account: () => this.#accountCallNow(),
+      account: (refresh) => refresh ? this.#refreshAccount(true) : this.#accountCallNow(),
     };
   }
 
@@ -927,10 +927,10 @@ export class AppRuntime {
     }
   }
 
-  #refreshAccount(): Promise<DeviceAccountSnapshot | undefined> {
+  #refreshAccount(force = false): Promise<DeviceAccountSnapshot | undefined> {
     if (!this.#rawHost.account) return Promise.resolve(this.#account);
     if (this.#accountCall) return this.#accountCall;
-    const call = this.#rawHost.account().then(
+    const call = this.#rawHost.account(force).then(
       (account) => {
         this.#accountCall = undefined;
         this.#accountAt = Date.now();

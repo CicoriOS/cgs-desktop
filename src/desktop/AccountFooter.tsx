@@ -3,8 +3,10 @@ import type { ClientState } from "../core/types";
 import { useT } from "../i18n";
 import { AccountAvatar } from "../ui/AccountAvatar";
 import { desktop } from "../ui/desktop";
+import { InstantQuota } from "../ui/InstantQuota";
 import { ThirdPartyQuotaList } from "../ui/ThirdPartyQuotaList";
 import { UsageCard } from "../ui/UsageCard";
+import { CloudQuotas } from "./CloudQuotas";
 import { coreBadge, useCoreUpdate } from "./core-update";
 import { updateBadge, useUpdaterStatus } from "./updater";
 
@@ -20,8 +22,10 @@ export default function DesktopAccountFooter({ now, onOpenSettings, account, pro
 
   return (
     <>
-      <ThirdPartyQuotaList quotas={providerQuotas} now={now} />
+      <ThirdPartyQuotaList quotas={providerQuotas} now={now} local />
+      <CloudQuotas account={account} sidebar />
       {account && <UsageCard account={account} now={now} />}
+      <InstantQuota account={account} sidebar />
       <div id="side-user">
         {account ? (
           <>

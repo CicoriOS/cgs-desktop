@@ -27,3 +27,14 @@ test("an assistant error marks the turn failed", () => {
   ]);
   expect(turns[0]).toMatchObject({ state: "failed", errorText: "404" });
 });
+
+test("Instant compaction token counts stay hidden in mixed history", () => {
+  const { turns } = turnsFromEntries([
+    { id: "m1", parentId: null, type: "model_change", model: "cgs-openai/cgs-instant" },
+    { id: "c1", parentId: "m1", type: "compaction", summary: "first", tokensBefore: 1000 },
+    msg("u1", "c1", { role: "user", content: "first turn" }),
+    { id: "m2", parentId: "u1", type: "model_change", model: "cgs-openai/main" },
+    { id: "c2", parentId: "m2", type: "compaction", summary: "second", tokensBefore: 2000 },
+  ]);
+  expect(turns.map((turn) => turn.compaction?.tokensBefore)).toEqual([undefined, 2000]);
+});

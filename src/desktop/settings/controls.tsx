@@ -1,6 +1,6 @@
 import { useId } from "react";
 import type { MessageKey } from "../../i18n";
-import { useT } from "../../i18n";
+import { setLocale, useLocalePreference, useT } from "../../i18n";
 import { cx } from "../../ui/format";
 import { setDockAutoClose, useDockAutoClose } from "../../ui/Dock";
 import { setTheme, useTheme } from "../../ui/theme";
@@ -50,11 +50,28 @@ export function ControlView({ control, value, label, onChange, onPress }: { cont
           {t(control.label)}
         </button>
       );
+    case "locale":
+      return <LanguageControl label={label} />;
     case "theme":
       return <ThemeControl label={label} />;
     case "dockAutoClose":
       return <DockAutoCloseControl label={label} />;
   }
+}
+
+function LanguageControl({ label }: { label: string }) {
+  const t = useT();
+  const preference = useLocalePreference();
+  return (
+    <select className="set-select" aria-label={label} value={preference} onChange={(event) => {
+      const next = event.currentTarget.value;
+      if (next === "zh" || next === "en" || next === "system") setLocale(next);
+    }}>
+      <option value="system">{t("set.opt.system")}</option>
+      <option value="zh">简体中文</option>
+      <option value="en">English</option>
+    </select>
+  );
 }
 
 function Segments<T extends OptId>({ options, value, label, onChange }: { options: readonly T[]; value: Value | undefined; label: string; onChange: (option: T) => void }) {

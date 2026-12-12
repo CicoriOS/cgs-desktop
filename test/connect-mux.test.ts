@@ -39,6 +39,22 @@ test("mutating host calls carry the same body the bridge receives", async () => 
   await expect(opened).resolves.toMatchObject({ id: "a", cwd: "/w" });
 });
 
+test("Instant quota checks use the forced account refresh route while normal polling reads the cache", async () => {
+  const { mux, sent } = harness();
+  const cached = mux.host.account!();
+  const get = lastRequest(sent);
+  expect(get).toEqual({ type: "req", id: get.id, path: "/api/account" });
+  const refreshing = mux.host.account!(true);
+  const refresh = lastRequest(sent);
+  expect(refresh).toEqual({ type: "req", id: refresh.id, path: "/api/account/refresh", body: {} });
+  const account = { displayName: "alice", balance: "¥0.00", stale: false, fetchedAt: 1,
+    instant: { status: "available", quotaPercent: 0, nextRefreshAt: 1_800_000_000 } };
+  mux.receive({ type: "res", id: get.id, status: 200, body: account });
+  mux.receive({ type: "res", id: refresh.id, status: 200, body: account });
+  await expect(cached).resolves.toEqual(account);
+  await expect(refreshing).resolves.toEqual(account);
+});
+
 test("a res with status 400 or more rejects with the device's error", async () => {
   const { mux, sent } = harness();
   const added = mux.host.addWorkspace("relative");

@@ -1,5 +1,6 @@
 import { assistantFrom, imagesOf, isReply, noticeFrom, type RawMessage, resultFrom, safeguardFrom, textOf } from "./messages";
 import { newTurnId } from "./reducer";
+import { isInstantUsageModel } from "./stats";
 import type { CompactionMark, ToolCall, Turn } from "./types";
 
 export interface SessionEntry {
@@ -8,6 +9,9 @@ export interface SessionEntry {
   type: string;
   timestamp?: string;
   message?: RawMessage;
+  role?: string;
+  model?: string;
+  provider?: string;
   /** `custom_message` entries carry their message fields at the top level. */
   customType?: string;
   content?: unknown;
@@ -112,9 +116,11 @@ export function turnsFromMessages(items: Item[]): { turns: Turn[]; tools: Record
 }
 
 /** From `get_tree`-style entries: only the active branch, only message entries, with entry ids. */
-export function turnsFromEntries(entries: SessionEntry[], leafId?: string | null) {
+export function turnsFromEntries(entries: SessionEntry[], leafId?: string | null, instant = false) {
   const items = activeBranch(entries, leafId).flatMap((e): Item[] => {
-    if (e.type === "compaction") return [{ id: e.id, compaction: { id: e.id, summary: e.summary ?? "", ...(e.shortSummary ? { shortSummary: e.shortSummary } : {}), ...(e.tokensBefore === undefined ? {} : { tokensBefore: e.tokensBefore }) } }];
+    if (e.type === "model_change" && (!e.role || e.role === "default")) instant = isInstantUsageModel(e.model, e.provider);
+    if (e.type === "message" && e.message?.role === "assistant" && isInstantUsageModel(e.message.model, e.message.provider)) instant = true;
+    if (e.type === "compaction") return [{ id: e.id, compaction: { id: e.id, summary: e.summary ?? "", ...(e.shortSummary ? { shortSummary: e.shortSummary } : {}), ...(instant || e.tokensBefore === undefined ? {} : { tokensBefore: e.tokensBefore }) } }];
     if (e.type === "message" && e.message) return [{ id: e.id, message: e.message }];
     // A custom message (a rule injected after a rewind) is stored beside the entry's own fields, not under `message`.
     if (e.type === "custom_message") return [{ id: e.id, message: { role: "custom", customType: e.customType, content: e.content, details: e.details } }];

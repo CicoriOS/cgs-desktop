@@ -13,6 +13,7 @@ export const READ_ONLY_FRAMES: Record<string, true> = {
   // Changes only which frames omp forwards to this stream, not the session.
   set_subagent_subscription: true,
   get_model_picker: true,
+  get_instant_state: true,
   get_available_thinking_levels: true,
   get_btw_history: true,
 };

@@ -64,7 +64,7 @@ export interface SubagentGauge extends ContextGauge {
 }
 
 export interface StatsView {
-  total: Tokens;
+  total?: Tokens;
   /** Per model, main agent and listed subagents together, biggest cost first. */
   rows: ModelUsage[];
   /** Part of the total no listed message accounts for: titles, side questions, subagent runs omp no longer reports. Absent when it is zero. */
@@ -91,6 +91,10 @@ export function addUsage(into: Record<string, ModelUsage>, messages: readonly Us
 }
 
 const LEVEL_SUFFIX = /:(off|minimal|low|medium|high|xhigh|max)$/;
+
+/** Persisted usage has the wire provider and model but no catalog capabilities. */
+export const isInstantUsageModel = (model?: string, provider?: string): boolean =>
+  model === "cgs-openai/cgs-instant" || (model === "cgs-instant" && provider === "cgs-openai");
 
 /** Adds the usage of the subagents a `task` tool result reports (finished runs; omp no longer lists them live). */
 export function addTaskResults(into: Record<string, ModelUsage>, messages: readonly UsageMessage[]): void {
@@ -124,10 +128,15 @@ export function fill(g: ContextGauge): number | undefined {
   return Math.min(1, Math.max(0, g.used / g.window));
 }
 
-export function buildStats(totals: SessionTotals, perAgentMessages: readonly (readonly UsageMessage[])[], subagents: readonly SubagentSnapshot[]): StatsView {
+export function buildStats(totals: SessionTotals, perAgentMessages: readonly (readonly UsageMessage[])[], subagents: readonly SubagentSnapshot[], instant = false): StatsView {
   const byModel: Record<string, ModelUsage> = {};
   for (const messages of perAgentMessages) {
-    addUsage(byModel, messages);
+    const visible = messages.filter((m) => {
+      if (m.role !== "assistant" || !isInstantUsageModel(m.model, m.provider)) return true;
+      instant = true;
+      return false;
+    });
+    addUsage(byModel, visible);
     addTaskResults(byModel, messages);
   }
   const rows = Object.values(byModel).sort((a, b) => b.cost - a.cost || b.input + b.output - (a.input + a.output));
@@ -158,10 +167,10 @@ export function buildStats(totals: SessionTotals, perAgentMessages: readonly (re
 
   const cu = totals.contextUsage;
   return {
-    total,
+    total: instant ? undefined : total,
     rows,
-    other: hasRest ? rest : undefined,
-    main: { used: cu?.tokens ?? undefined, window: cu?.contextWindow },
+    other: !instant && hasRest ? rest : undefined,
+    main: { used: instant ? undefined : cu?.tokens ?? undefined, window: cu?.contextWindow },
     subagents: subagents.map((s) => ({
       id: s.id,
       agent: s.agent,

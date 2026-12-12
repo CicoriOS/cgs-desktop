@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useActions, useClientState, useReadOnly } from "./client-context";
 import { CompactSplit } from "./CompactButton";
+import { InstantQuota } from "./InstantQuota";
 import { formatCost, formatPercent, formatTokens } from "./format";
 import { cacheHitRate, type ContextGauge, fill, type StatsView, type Tokens } from "../core/stats";
 import { useT } from "../i18n";
@@ -43,6 +44,8 @@ export function StatsPanel({ active = true }: { active?: boolean }) {
   const t = useT();
   const actions = useActions();
   const readOnly = useReadOnly();
+  const account = useClientState((s) => s.account);
+  const instant = useClientState((s) => s.model?.capabilities?.instant === true);
   const streaming = useClientState((s) => s.run.streaming);
   const compacting = useClientState((s) => s.compacting);
   const turnsCount = useClientState((s) => s.turns.length);
@@ -87,19 +90,20 @@ export function StatsPanel({ active = true }: { active?: boolean }) {
       clearTimeout(timer);
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [actions, active, busy, turnsCount]);
+  }, [actions, active, busy, instant, turnsCount]);
 
   return (
     <div className="stats-pane">
       <div className="st-body">
+        <InstantQuota account={account} />
         {!view && <div className="right-note">{failed ? t("stats.failed") : t("right.loading")}</div>}
         {view && (
           <>
-            <section>
+            {!instant && view.total && <section>
               <h4>{t("stats.total")}</h4>
               <Counts u={view.total} />
-            </section>
-            <section>
+            </section>}
+            {(view.rows.length > 0 || (!instant && view.other)) && <section>
               <h4>{t("stats.models")}</h4>
               {view.rows.map((r) => (
                 <div key={r.model} className="st-model">
@@ -110,7 +114,7 @@ export function StatsPanel({ active = true }: { active?: boolean }) {
                   <Counts u={r} />
                 </div>
               ))}
-              {view.other && (
+              {!instant && view.other && (
                 <div className="st-model">
                   <div className="st-name">
                     <span>{t("stats.other")}</span>
@@ -119,7 +123,7 @@ export function StatsPanel({ active = true }: { active?: boolean }) {
                 </div>
               )}
               <div className="muted note">{t("stats.costNote")}</div>
-            </section>
+            </section>}
             <section>
               <div className="st-head">
                 <h4>{t("stats.context")}</h4>
@@ -127,7 +131,7 @@ export function StatsPanel({ active = true }: { active?: boolean }) {
               </div>
               <div className="st-agent">
                 <span className="st-name">{t("stats.main")}</span>
-                <Bar gauge={view.main} />
+                {instant ? <span className="muted">{t("stats.unknown")}</span> : <Bar gauge={view.main} />}
               </div>
               {view.subagents.length === 0 && <div className="muted">{t("stats.noSubagents")}</div>}
               {view.subagents.map((s) => (

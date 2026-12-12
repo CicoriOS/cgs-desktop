@@ -7,9 +7,9 @@ import { childA, fakeHost, fakeTransport, tick } from "./fake";
 const clients = new Set<{ close(): void }>();
 afterEach(() => { for (const c of clients) c.close(); clients.clear(); vi.useRealTimers(); });
 
-async function connected(holdMs = 0, options?: ClientOptions) {
+async function connected(holdMs = 0, options?: ClientOptions, host = fakeHost) {
   const t = fakeTransport();
-  const c = createClient(() => t.transport, fakeHost, { holdMs, ...options });
+  const c = createClient(() => t.transport, host, { holdMs, ...options });
   clients.add(c);
   await tick();
   t.open();
@@ -235,6 +235,124 @@ test("custom model compaction uses runtime modality and only the local threshold
   expect(await policy.decide(model, 400_000, 800_000)).toBeUndefined();
   expect(await policy.decide(model, 400_001, 2_000_000)).toMatchObject({ mode: "soft" });
   expect(await policy.decide({ ...model, input: ["text", "image"] }, 400_001, 800_000)).toMatchObject({ mode: "snapcompact" });
+});
+
+const instantModel = { provider: "cgs-openai", id: "cgs-instant", capabilities: { instant: true } };
+const mainAgent = { provider: "cgs-openai", modelId: "main" };
+const exhausted = { type: "instant_quota_exhausted", status: "exhausted", nextRefreshAt: 1_800_000_000, mainAgent };
+
+async function connectedInstant(options?: ClientOptions, host = fakeHost) {
+  const { t, c } = await connected(0, options, host);
+  t.push({ type: "model_changed" });
+  t.respond("get_state", { model: instantModel });
+  await tick();
+  t.push({ type: "cgs_control", childId: "a", you: true });
+  return { t, c };
+}
+
+test("waiting or losing write control cannot switch or replay an exhausted Instant draft", async () => {
+  const { t, c } = await connectedInstant();
+  const sent = c.actions.send("retain this draft");
+  t.push(exhausted);
+  t.fail("prompt", "exhausted", "instant_quota_exhausted");
+  await sent;
+  expect(c.getState().draftRestore?.text).toBe("retain this draft");
+  c.actions.waitForInstantRefresh();
+  await c.actions.switchInstantToMain(mainAgent);
+  t.push(exhausted);
+  t.push({ type: "cgs_control", childId: "a", you: false });
+  await c.actions.switchInstantToMain(mainAgent);
+  expect(t.sent.filter((f) => f.type === "prompt")).toHaveLength(1);
+  expect(t.sent.some((f) => f.type === "switch_instant_to_main" || f.type === "set_model")).toBe(false);
+});
+
+test("a rejected, changed Main Agent target must be explicitly confirmed again", async () => {
+  const { t, c } = await connectedInstant();
+  t.push(exhausted);
+  const switching = c.actions.switchInstantToMain(mainAgent);
+  t.fail("switch_instant_to_main", "Target changed");
+  await tick();
+  const next = { ...mainAgent, modelId: "new-main" };
+  t.respond("get_instant_state", { status: "exhausted", mainAgent: next });
+  await switching;
+  expect(c.getState().instantQuotaChoice?.state.mainAgent).toEqual(next);
+  await c.actions.switchInstantToMain(mainAgent);
+  const accepted = c.actions.switchInstantToMain(next);
+  t.respond("switch_instant_to_main");
+  await tick();
+  t.respond("get_state", { model: { provider: next.provider, id: next.modelId } });
+  await accepted;
+  expect(t.sent.filter((f) => f.type === "switch_instant_to_main").map((f) => f.modelId)).toEqual(["main", "new-main"]);
+  expect(t.sent.some((f) => f.type === "prompt" || f.type === "set_model")).toBe(false);
+  expect(c.getState().instantQuotaChoice).toBeUndefined();
+});
+
+test("a structured foreground failure preserves the Instant draft without the companion event", async () => {
+  const { t, c } = await connectedInstant();
+  const sending = c.actions.send("keep this message");
+  t.fail("prompt", "exhausted", "instant_quota_exhausted");
+  await sending;
+  expect(c.getState().draftRestore?.text).toBe("keep this message");
+  expect(c.getState().instantQuotaChoice?.state.status).toBe("exhausted");
+  c.actions.waitForInstantRefresh();
+  t.respond("get_instant_state", { status: "exhausted", mainAgent });
+  await tick();
+  expect(c.getState().instantQuotaChoice).toMatchObject({ dismissed: true, state: { mainAgent } });
+});
+
+test.each(["instant_request_in_progress", "instant_budget_paused", "instant_recharge_required", "instant_suspended", "instant_unavailable"])(
+  "%s preserves the draft without opening a paid switch", async (code) => {
+    const { t, c } = await connectedInstant();
+    const sending = c.actions.send("keep this message");
+    t.fail("prompt", "instant refused", code);
+    await sending;
+    expect(c.getState().draftRestore?.text).toBe("keep this message");
+    expect(c.getState().instantQuotaChoice).toBeUndefined();
+  },
+);
+
+test("Instant suppresses desktop compaction scheduling and ignores thinking changes", async () => {
+  const { t, c } = await connectedInstant({ autoCompact: { enabled: () => true, decide: async () => ({ mode: "soft", percent: 95 }) } });
+  await c.actions.setThinking("high");
+  t.push({ type: "agent_start" });
+  t.push({ type: "message_start", message: { role: "user", content: "instant prompt" } });
+  t.push({ type: "prompt_result", status: "completed" });
+  t.push({ type: "session_settled" });
+  expect(t.sent.some((f) => f.type === "get_session_stats" || f.type === "set_thinking_level")).toBe(false);
+});
+
+test("an exhausted snapshot blocks submission with a preserved draft; reset permits the next explicit submission", async () => {
+  let fetchedAt = 0;
+  let status = "exhausted";
+  const { t, c } = await connectedInstant(undefined, { ...fakeHost, account: async () => ({
+    displayName: "Alice", balance: "¥0.00", stale: false, fetchedAt: ++fetchedAt,
+    instant: { status, quotaPercent: 0, nextRefreshAt: 1_800_000_000 },
+  }) });
+  expect(c.getState().instantQuotaChoice).toBeUndefined();
+  const blocked = c.actions.send("retain draft");
+  await tick();
+  t.respond("get_instant_state", exhausted);
+  await blocked;
+  expect(c.getState().draftRestore?.text).toBe("retain draft");
+  expect(t.sent.some((f) => f.type === "prompt")).toBe(false);
+  status = "available";
+  const sending = c.actions.send("retain draft");
+  await tick();
+  t.respond("prompt");
+  await sending;
+  expect(t.sent.filter((f) => f.type === "prompt").map((f) => f.message)).toEqual(["retain draft"]);
+  expect(c.getState().instantQuotaChoice).toBeUndefined();
+});
+
+test("Instant manual compaction lets the host choose and does not retry", async () => {
+  const { t, c } = await connectedInstant();
+  const compacting = c.actions.compact("remote");
+  t.push({ type: "command_output", text: "Compaction failed: try again" });
+  t.respond("prompt");
+  await compacting;
+  expect(c.getState().compacting).toBe(false);
+  expect(t.sent.filter((f) => f.type === "prompt").map((f) => f.message)).toEqual(["/compact"]);
+  expect(c.getState().instantQuotaChoice).toBeUndefined();
 });
 
 test("a failed prompt removes the message and hands the text back", async () => {
