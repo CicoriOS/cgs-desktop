@@ -348,6 +348,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "tower",
  "ttf-parser 0.20.0",
  "url",
  "uuid",

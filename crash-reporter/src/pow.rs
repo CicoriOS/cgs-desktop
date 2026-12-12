@@ -1,6 +1,6 @@
 use crate::uploader::Failure;
 use chrono::{DateTime, Utc};
-use reqwest::{Url, blocking::Client};
+use reqwest::{StatusCode, Url, blocking::{Client, Response}};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -30,10 +30,12 @@ pub struct Proof {
     fp_hash: String,
 }
 
-pub fn solve(http: &Client, origin: &Url) -> Result<Proof, Failure> {
+pub fn solve(http: &Client, origin: &Url, observe: impl FnOnce(Option<StatusCode>)) -> Result<Proof, Failure> {
     let response = http.post(origin.join("/cgi/risk/challenge").expect("absolute API path"))
         .json(&json!({ "action": "support_ticket" }))
-        .send().map_err(|_| CHALLENGE_FAILED)?;
+        .send();
+    observe(response.as_ref().ok().map(Response::status));
+    let response = response.map_err(|_| CHALLENGE_FAILED)?;
     if !response.status().is_success() {
         return Err(CHALLENGE_FAILED.with_status(response.status()));
     }
