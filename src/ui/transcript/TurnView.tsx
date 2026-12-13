@@ -125,7 +125,7 @@ export const TurnView = memo(function TurnView({ turn, index, isLast, tools }: {
   const actions = useActions();
   const inSubagent = useInSubagent();
   const readOnly = useReadOnly() || inSubagent;
-  const mainRun = useClientState((s) => (isLast && !inSubagent ? s.run : undefined));
+  const mainRun = useClientState((s) => (isLast && !inSubagent && turn !== s.autoPreview ? s.run : undefined));
   const { streaming, level } = useRunScope();
   const view = useMemo(() => viewTurn(turn, tools), [turn, tools]);
 
@@ -232,7 +232,7 @@ export const TurnView = memo(function TurnView({ turn, index, isLast, tools }: {
   return (
     <>
       {turn.compaction && <CompactionNote mark={turn.compaction} />}
-      {turn.user.text && (
+      {(turn.user.text || !!turn.user.images?.length) && (
         <div className="msg user">
           <div className="bubble">
             {turn.user.images?.map((im, i) => (

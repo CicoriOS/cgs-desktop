@@ -6,7 +6,7 @@ import type { RawMessage } from "./messages";
 import { buildStats, isInstantUsageModel, type SessionTotals, type StatsView, type SubagentSnapshot, type UsageMessage } from "./stats";
 import { mergeSubagents, reconcileRoster, subagentsFromSnapshot } from "./subagents";
 import { parsePhases } from "./todos";
-import type { Actions, BtwRecord, ChildStatus, ClientState, DeviceAccountSnapshot, DialogAnswer, HistoryWindow, HomeChoice, HostApi, ImageRef, InstantMainAgent, InstantSessionState, ModelPicker, ModelRef, RawLog, RingState, RpcTransport, SessionClient, SubagentTranscript, ThinkingLevel, ToolCall, Turn } from "./types";
+import type { Actions, BtwRecord, ChildStatus, ClientState, DesktopAutoMode, DeviceAccountSnapshot, DialogAnswer, HistoryWindow, HomeChoice, HostApi, ImageRef, InstantMainAgent, InstantSessionState, ModelPicker, ModelRef, RawLog, RingState, RpcTransport, SessionClient, SubagentTranscript, ThinkingLevel, ToolCall, Turn } from "./types";
 import { streamReportContext } from "../desktop/report";
 import { getLocale, subscribeLocale, t } from "../i18n";
 
@@ -113,8 +113,8 @@ const toImageContent = (images: ImageRef[] | undefined) => (images?.length ? { i
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const errorCode = (e: unknown) => e instanceof Error && "code" in e && typeof e.code === "string" ? e.code : undefined;
 
-function instantErrorMessage(code: string | undefined): string | undefined {
-  switch (code) {
+function instantErrorMessage(codeOrMessage: string | undefined): string | undefined {
+  switch (codeOrMessage) {
     case "instant_quota_exhausted": return t("instant.exhausted");
     case "instant_request_in_progress": return t("instant.busy");
     case "instant_recharge_required": return t("instant.rechargeRequired");
@@ -122,6 +122,31 @@ function instantErrorMessage(code: string | undefined): string | undefined {
     case "instant_budget_paused": return t("instant.budgetPaused");
     case "instant_unavailable": return t("instant.unavailable");
   }
+}
+
+const DESKTOP_AUTO_MODES: Record<DesktopAutoMode, true> = {
+  manual: true,
+  instant: true,
+  auto: true,
+  eco: true,
+  daily: true,
+  pro: true,
+  mad_dog: true,
+};
+
+function parseDesktopAuto(data: unknown): { available: boolean; mode: DesktopAutoMode } | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  const rec = data as { available?: unknown; mode?: unknown };
+  if (typeof rec.available !== "boolean") return undefined;
+  if (typeof rec.mode !== "string" || !Object.hasOwn(DESKTOP_AUTO_MODES, rec.mode)) return undefined;
+  return { available: rec.available, mode: rec.mode as DesktopAutoMode };
+}
+
+function desktopAutoErrorMessage(error: unknown): string {
+  const code = errorCode(error);
+  const msg = errorMessage(error);
+  if (code === "desktop_auto_failed" || msg === "desktop_auto_failed") return t("auto.failed");
+  return instantErrorMessage(code) ?? instantErrorMessage(msg) ?? msg;
 }
 
 export function createClient(connect: (childId: string) => RpcTransport, host: HostApi, opts: ClientOptions = {}): SessionClient {
@@ -509,6 +534,58 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     if (!transportReady || !opts.safeguardLanguage) return;
     void rpc({ type: "set_safeguard_language", language: opts.safeguardLanguage.get() }).catch(() => {});
   }
+
+  let desktopAutoEnabled = false;
+  let desktopAutoVersion = 0;
+  let resolveSeq = 0;
+  let pendingResolve: { id: number; restore: () => void } | undefined;
+  let modeSwitchSeq = 0;
+  let pendingModeSwitch: { seq: number; mode?: DesktopAutoMode; promise: Promise<boolean>; settle: (ok: boolean) => void } | undefined;
+
+  function beginModeSwitch(mode?: DesktopAutoMode): { seq: number; finish: (ok: boolean) => void } {
+    const seq = ++modeSwitchSeq;
+    const prev = pendingModeSwitch;
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    let settled = false;
+    const settle = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (pendingModeSwitch?.seq === seq) pendingModeSwitch = undefined;
+      resolve(ok);
+    };
+    pendingModeSwitch = { seq, mode, promise, settle };
+    prev?.settle(true);
+    return { seq, finish: settle };
+  }
+
+  function cancelPendingResolve(restoreDraftOnCancel: boolean): void {
+    ++resolveSeq;
+    const current = pendingResolve;
+    pendingResolve = undefined;
+    if (state.autoPreview) set((s) => ({ ...s, autoPreview: undefined }));
+    if (current && restoreDraftOnCancel) current.restore();
+  }
+
+  async function refreshDesktopAuto(): Promise<void> {
+    if (!desktopAutoEnabled || !transportReady || !canWrite()) return;
+    const current = epoch;
+    const version = ++desktopAutoVersion;
+    try {
+      const raw = await rpc({ type: "get_desktop_auto" });
+      if (closed || current !== epoch || version !== desktopAutoVersion || !desktopAutoEnabled || !canWrite()) return;
+      const parsed = parseDesktopAuto(raw);
+      if (!parsed) return;
+      set((s) => ({
+        ...s,
+        desktopAuto: {
+          available: parsed.available,
+          mode: parsed.available ? parsed.mode : "manual",
+        },
+      }));
+    } catch {
+      /* older omp or disabled desktop_auto: keep manual/unavailable quietly */
+    }
+  }
   let listRequest = 0;
   async function refreshSessions(): Promise<void> {
     const request = ++listRequest;
@@ -564,10 +641,11 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
 
   function reportPromptError(error: unknown): void {
     const code = errorCode(error);
-    if (code === "instant_quota_exhausted" && handleInstantExhaustion()) return;
-    const message = instantErrorMessage(code);
+    const msg = errorMessage(error);
+    if ((code === "instant_quota_exhausted" || msg === "instant_quota_exhausted") && handleInstantExhaustion()) return;
+    const message = instantErrorMessage(code) ?? instantErrorMessage(msg);
     if (message) void refreshAccount(true);
-    toast(message ?? errorMessage(error));
+    toast(message ?? (code === "desktop_auto_failed" || msg === "desktop_auto_failed" ? t("auto.failed") : msg));
   }
 
   function handleInstantExhaustion(): boolean {
@@ -621,6 +699,9 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   /** Starts a history load. `keepView` leaves the conversation on screen (a cached copy, or the last one before a reconnect) until the load replaces it. */
   function resetSession(keepView = false): void {
     cancelLocalDialogs();
+    cancelPendingResolve(false);
+    pendingModeSwitch?.settle(false);
+    ++desktopAutoVersion;
     resetRun();
     deliveringQueue = false;
     compactFallbackMode = undefined;
@@ -630,7 +711,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     if (!keepView) clearRawStorage();
     set((s) => ({
       ...s,
-      ...(keepView ? {} : { turns: [], tools: {}, subagents: [], title: "", instantQuotaChoice: undefined }),
+      ...(!keepView && { turns: [], tools: {}, subagents: [], title: "", instantQuotaChoice: undefined, desktopAuto: { available: false, mode: "manual" } }),
       // An older page on its way when the link dropped will not arrive.
       history: keepView ? { ...s.history, status: "idle" } : NEWEST_WINDOW,
       queue: [], todos: [], dialogs: [], btw: [], loading: true, compacting: false, autoCompactReason: undefined,
@@ -782,7 +863,10 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       attached?.resolve(false);
       toast(errorMessage(e));
     }
-    if (current === epoch && state.connection === "ready") void syncSubagents();
+    if (current === epoch && state.connection === "ready") {
+      void syncSubagents();
+      if (desktopAutoEnabled && canWrite()) void refreshDesktopAuto();
+    }
     if (current === epoch) void refreshSessions();
   }
 
@@ -828,6 +912,9 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
 
   function detach(): void {
     ++epoch;
+    pendingModeSwitch?.settle(false);
+    ++desktopAutoVersion;
+    cancelPendingResolve(false);
     transportReady = false;
     awaitingInitialSnapshot = false;
     attached?.resolve(false);
@@ -1009,9 +1096,19 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       }
     }
     if (ev.type === "cgs_control") {
+      const wasWritable = canWrite();
       // Control is independent of the history load: the host sends it right after the stream opens, and a page that
       // dropped it while hydrating would keep writing into a conversation it no longer controls (ADR 0047).
       set((s) => applyFrame(s, ev, now()));
+      if (wasWritable && !canWrite()) {
+        ++desktopAutoVersion;
+        cancelPendingResolve(true);
+        set((s) => (s.desktopAuto.mode === "auto"
+          ? { ...s, desktopAuto: { ...s.desktopAuto, mode: "manual" } }
+          : s));
+      } else if (!wasWritable && canWrite() && desktopAutoEnabled && transportReady && !hydrating) {
+        void refreshDesktopAuto();
+      }
       return;
     }
     if (ev.type === "instant_quota_exhausted") {
@@ -1057,6 +1154,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         return;
       case "model_changed":
         void refreshState();
+        if (desktopAutoEnabled && canWrite() && !pendingResolve) void refreshDesktopAuto();
         return;
       case "command_output":
         // What a slash command printed; the compaction in flight is the one this client asked for.
@@ -1194,23 +1292,126 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
           return;
         }
       }
+      const current = epoch;
+      const sendNav = navigation;
+      const makeTurn = (): Turn => ({
+        id: newTurnId(), user: { text: textTrimmed, ...(images?.length ? { images } : {}) },
+        assistant: [], state: "running", startedAt: now(), pending: true,
+      });
+      let preview: Turn | undefined;
+      let activeResolveId: number | undefined;
+      let restored = false;
+      const restoreOnce = () => {
+        if (restored) return;
+        restored = true;
+        if (preview && state.autoPreview === preview) set((s) => ({ ...s, autoPreview: undefined }));
+        restoreDraft(textTrimmed, images);
+      };
+      const entryResolveSeq = resolveSeq;
+      if (state.autoPreview || pendingResolve) {
+        restoreOnce();
+        return;
+      }
+      // Also cover Enter before the acknowledgement of the user's Auto selection.
+      if (pendingModeSwitch?.mode === "auto" && !state.run.streaming && canWrite() && !textTrimmed.startsWith("/")) {
+        preview = makeTurn();
+        set((s) => ({ ...s, autoPreview: preview }));
+      }
+      while (pendingModeSwitch) {
+        const ok = await pendingModeSwitch.promise;
+        if (closed || epoch !== current || navigation !== sendNav || entryResolveSeq !== resolveSeq || !ok) {
+          if (epoch === current && !closed) restoreOnce();
+          return;
+        }
+      }
       if (!canWrite()) {
         // Another client controls the conversation (ADR 0047): the text goes back to the editor, nothing is sent.
-        restoreDraft(textTrimmed, images);
+        restoreOnce();
         toast(t("control.blocked"));
         return;
       }
-      const current = epoch;
+      if (!state.run.streaming && desktopAutoEnabled && state.desktopAuto.available && state.desktopAuto.mode === "auto" && !textTrimmed.startsWith("/")) {
+        const myResolveId = ++resolveSeq;
+        activeResolveId = myResolveId;
+        ++desktopAutoVersion;
+        pendingResolve = { id: myResolveId, restore: restoreOnce };
+        if (!preview) {
+          preview = makeTurn();
+          set((s) => ({ ...s, autoPreview: preview }));
+        }
+        let resolvedRaw: unknown;
+        try {
+          resolvedRaw = await rpc({ type: "resolve_desktop_auto", text: textTrimmed });
+        } catch (error) {
+          const stillCurrent = !closed && epoch === current && navigation === sendNav && myResolveId === resolveSeq;
+          if (pendingResolve?.id === myResolveId) pendingResolve = undefined;
+          if (stillCurrent) {
+            restoreOnce();
+            if (desktopAutoEnabled && canWrite()) {
+              void refreshDesktopAuto();
+              void refreshState();
+            }
+            reportPromptError(error);
+          } else if (epoch === current && !closed) {
+            restoreOnce();
+          }
+          return;
+        }
+        const stillValid = !closed && epoch === current && navigation === sendNav && myResolveId === resolveSeq && desktopAutoEnabled && canWrite() && !state.run.streaming;
+        if (!stillValid) {
+          if (pendingResolve?.id === myResolveId) pendingResolve = undefined;
+          if (epoch === current && !closed) restoreOnce();
+          return;
+        }
+        const parsed = parseDesktopAuto(resolvedRaw);
+        if (!parsed || !parsed.available || parsed.mode === "auto" || parsed.mode === "manual") {
+          if (pendingResolve?.id === myResolveId) pendingResolve = undefined;
+          ++desktopAutoVersion;
+          set((s) => ({
+            ...s,
+            desktopAuto: {
+              available: parsed?.available ?? s.desktopAuto.available,
+              mode: parsed?.available ? parsed.mode : "manual",
+            },
+          }));
+          restoreOnce();
+          toast(t("auto.failed"));
+          return;
+        }
+        ++desktopAutoVersion;
+        set((s) => ({
+          ...s,
+          desktopAuto: parsed,
+        }));
+        await refreshState();
+        if (closed || epoch !== current || navigation !== sendNav || myResolveId !== resolveSeq || !desktopAutoEnabled || !canWrite() || state.run.streaming) {
+          if (pendingResolve?.id === myResolveId) pendingResolve = undefined;
+          if (epoch === current && !closed) restoreOnce();
+          return;
+        }
+        if (parsed.mode === "instant" && images?.length && state.model?.capabilities?.instant && state.model.input?.includes("image") !== true) {
+          if (pendingResolve?.id === myResolveId) pendingResolve = undefined;
+          restoreOnce();
+          toast(t("instant.textOnly"));
+          return;
+        }
+      }
       if (!state.run.streaming && state.model?.capabilities?.instant && (state.instantQuotaChoice || state.account?.instant?.status === "exhausted")) {
         await refreshAccount(true);
-        if (closed || epoch !== current) return;
+        if (closed || epoch !== current || (activeResolveId !== undefined && (navigation !== sendNav || activeResolveId !== resolveSeq))) {
+          if (activeResolveId !== undefined && pendingResolve?.id === activeResolveId) pendingResolve = undefined;
+          if (activeResolveId !== undefined && epoch === current && !closed) restoreOnce();
+          return;
+        }
         if (!state.model?.capabilities?.instant || !canWrite()) {
-          restoreDraft(textTrimmed, images);
+          if (activeResolveId !== undefined && pendingResolve?.id === activeResolveId) pendingResolve = undefined;
+          restoreOnce();
           if (!canWrite()) toast(t("control.blocked"));
           return;
         }
         if (!state.account?.stale && state.account?.instant?.status === "exhausted") {
-          restoreDraft(textTrimmed, images);
+          if (activeResolveId !== undefined && pendingResolve?.id === activeResolveId) pendingResolve = undefined;
+          restoreOnce();
           const snapshot = await readInstantState(true).catch(() => undefined);
           if (closed || epoch !== current || !state.model?.capabilities?.instant) return;
           if (snapshot?.status === "exhausted") showInstantQuota(snapshot);
@@ -1220,13 +1421,21 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
           return;
         }
       }
+      if (activeResolveId !== undefined) {
+        if (pendingResolve?.id === activeResolveId) pendingResolve = undefined;
+        if (closed || epoch !== current || navigation !== sendNav || activeResolveId !== resolveSeq || !canWrite()) {
+          if (epoch === current && !closed) restoreOnce();
+          return;
+        }
+      }
       if (state.run.streaming) {
+        if (preview) set((s) => ({ ...s, autoPreview: undefined }));
         await steer(textTrimmed, images);
         return;
       }
-      const turn: Turn = { id: newTurnId(), user: { text: textTrimmed, ...(images?.length ? { images } : {}) }, assistant: [], state: "running", startedAt: now(), pending: true };
+      const turn = preview ?? makeTurn();
       resetRun();
-      set((s) => ({ ...s, turns: [...s.turns, turn], title: s.title || textTrimmed.slice(0, 60) || "…", run: { state: "work", streaming: true } }));
+      set((s) => ({ ...s, autoPreview: undefined, turns: [...s.turns, turn], title: s.title || textTrimmed.slice(0, 60) || "…", run: { state: "work", streaming: true } }));
       try {
         const r = await rpc<{ agentInvoked?: boolean }>({ type: "prompt", message: textTrimmed, ...toImageContent(images) });
         if (epoch !== current) return;
@@ -1261,7 +1470,33 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         await actions.deliverQueueNow();
       }
     },
-    stop: () => guard(async () => void (await rpc({ type: "abort" }))),
+    stop: () =>
+      guard(async () => {
+        if (pendingResolve || state.autoPreview) {
+          cancelPendingResolve(true);
+          if (desktopAutoEnabled && canWrite() && transportReady) {
+            const current = epoch;
+            const version = ++desktopAutoVersion;
+            const sw = beginModeSwitch();
+            try {
+              const data = await rpc({ type: "set_desktop_auto", mode: "manual" }).catch(() => undefined);
+              if (!closed && current === epoch && version === desktopAutoVersion && desktopAutoEnabled && canWrite()) {
+                const parsed = parseDesktopAuto(data);
+                if (parsed) {
+                  set((s) => ({
+                    ...s,
+                    desktopAuto: { available: parsed.available, mode: parsed.available ? parsed.mode : "manual" },
+                  }));
+                }
+              }
+            } finally {
+              sw.finish(true);
+            }
+          }
+          if (!state.run.streaming) return;
+        }
+        await rpc({ type: "abort" });
+      }),
     deliverQueueNow: () =>
       guard(async () => {
         deliveringQueue = true;
@@ -1381,8 +1616,62 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       }),
     setModel: (provider, modelId, role) =>
       guard(async () => {
-        await rpc({ type: "set_model", provider, modelId, ...(role ? { role } : {}) });
-        await refreshState();
+        cancelPendingResolve(true);
+        const current = epoch;
+        const version = ++desktopAutoVersion;
+        const sw = beginModeSwitch();
+        let succeeded = false;
+        try {
+          await rpc({ type: "set_model", provider, modelId, ...(role ? { role } : {}) });
+          if (closed || current !== epoch) return;
+          await refreshState();
+          if (closed || current !== epoch || version !== desktopAutoVersion) return;
+          if (desktopAutoEnabled && canWrite()) await refreshDesktopAuto();
+          succeeded = true;
+        } finally {
+          sw.finish(succeeded);
+        }
+      }),
+    setDesktopAuto: (mode) =>
+      guard(async () => {
+        if (!desktopAutoEnabled) return;
+        if (!canWrite()) {
+          toast(t("control.blocked"));
+          return;
+        }
+        cancelPendingResolve(true);
+        const current = epoch;
+        const version = ++desktopAutoVersion;
+        const sw = beginModeSwitch(mode);
+        let succeeded = false;
+        try {
+          let data: unknown;
+          try {
+            data = await rpc({ type: "set_desktop_auto", mode });
+          } catch (error) {
+            if (closed || current !== epoch) return;
+            if (version === desktopAutoVersion && desktopAutoEnabled && canWrite()) {
+              void refreshDesktopAuto();
+              void refreshState();
+            }
+            throw new Error(desktopAutoErrorMessage(error));
+          }
+          if (closed || current !== epoch || version !== desktopAutoVersion || !desktopAutoEnabled || !canWrite()) return;
+          const parsed = parseDesktopAuto(data);
+          if (parsed) {
+            set((s) => ({
+              ...s,
+              desktopAuto: {
+                available: parsed.available,
+                mode: parsed.available ? parsed.mode : "manual",
+              },
+            }));
+          }
+          await refreshState();
+          succeeded = !closed && current === epoch && version === desktopAutoVersion;
+        } finally {
+          sw.finish(succeeded);
+        }
       }),
     reviewInstantQuota: () => guard(async () => {
       const snapshot = await readInstantState(true);
@@ -1397,23 +1686,35 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         const shown = state.instantQuotaChoice;
         if (!shown || shown.dismissed || !state.control?.you || state.run.streaming || state.compacting || state.connection !== "ready"
           || !state.model?.capabilities?.instant || shown.state.mainAgent?.provider !== target.provider || shown.state.mainAgent?.modelId !== target.modelId) return;
+        cancelPendingResolve(true);
         const current = epoch;
+        const version = ++desktopAutoVersion;
+        const sw = beginModeSwitch();
+        let succeeded = false;
         try {
-          await rpc({ type: "switch_instant_to_main", ...target });
-        } catch (error) {
-          if (epoch === current && state.instantQuotaChoice === shown) {
-            const latest = await readInstantState(true).catch(() => undefined);
+          try {
+            await rpc({ type: "switch_instant_to_main", ...target });
+          } catch (error) {
             if (epoch === current && state.instantQuotaChoice === shown) {
-              if (latest?.status === "exhausted") showInstantQuota(latest);
-              else if (latest !== undefined && latest?.status !== "unknown") set((s) => ({ ...s, instantQuotaChoice: undefined }));
-              else actions.waitForInstantRefresh();
+              const latest = await readInstantState(true).catch(() => undefined);
+              if (epoch === current && state.instantQuotaChoice === shown) {
+                if (latest?.status === "exhausted") showInstantQuota(latest);
+                else if (latest !== undefined && latest?.status !== "unknown") set((s) => ({ ...s, instantQuotaChoice: undefined }));
+                else actions.waitForInstantRefresh();
+              }
             }
+            throw error;
           }
-          throw error;
+          if (epoch !== current) return;
+          set((s) => ({ ...s, instantQuotaChoice: undefined }));
+          await refreshState();
+          if (!closed && epoch === current && version === desktopAutoVersion && desktopAutoEnabled && canWrite()) {
+            await refreshDesktopAuto();
+          }
+          succeeded = !closed && epoch === current && version === desktopAutoVersion;
+        } finally {
+          sw.finish(succeeded);
         }
-        if (epoch !== current) return;
-        set((s) => ({ ...s, instantQuotaChoice: undefined }));
-        await refreshState();
       }),
     setThinking: (level) =>
       guard(async () => {
@@ -1421,7 +1722,11 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         await rpc({ type: "set_thinking_level", level });
         await refreshState();
       }),
-    pickerRows: (query) => rpc<ModelPicker>({ type: "get_model_picker", ...(query ? { query } : {}), limit: 60 }),
+    pickerRows: (query) => {
+      // Hydration can precede the background bootstrap. Recheck the local core on open, not on each keystroke.
+      if (!query && !state.desktopAuto.available && !pendingModeSwitch && !pendingResolve) void refreshDesktopAuto();
+      return rpc<ModelPicker>({ type: "get_model_picker", ...(query ? { query } : {}), limit: 60 });
+    },
     thinkingLevels: async () => (await rpc<{ levels?: ThinkingLevel[] }>({ type: "get_available_thinking_levels" })).levels ?? [],
     btw: (question) =>
       guard(async () => {
@@ -1503,7 +1808,31 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   const stopAccountWatch = host.watchAccount?.((account) => {
     // Pushed by the host the moment its poll answers; a request still in flight must not overwrite it with an older answer.
     accountRequest++;
-    if (!closed) applyAccount(account);
+    if (closed) return;
+    const previous = state.account?.fetchedAt;
+    applyAccount(account);
+    // The daemon's account poll follows its bootstrap sync, even if the picker is already open.
+    if (state.account && !state.account.stale && state.account.fetchedAt !== previous && !hydrating
+        && !state.desktopAuto.available && !pendingModeSwitch && !pendingResolve) void refreshDesktopAuto();
+  });
+  const stopDesktopAutoWatch = host.watchDesktopAuto?.((enabled) => {
+    if (closed) return;
+    if (!enabled) {
+      desktopAutoEnabled = false;
+      ++desktopAutoVersion;
+      cancelPendingResolve(true);
+      set((s) => (
+        s.desktopAuto.available || s.desktopAuto.mode !== "manual"
+          ? { ...s, desktopAuto: { available: false, mode: "manual" } }
+          : s
+      ));
+      return;
+    }
+    const becameEnabled = !desktopAutoEnabled;
+    desktopAutoEnabled = true;
+    if (becameEnabled && transportReady && !hydrating && canWrite()) {
+      void refreshDesktopAuto();
+    }
   });
   const bootstrap = Promise.all([host.info(), host.children(), host.sessions()]).then(
     ([info, children, workspaces]) => {
@@ -1544,6 +1873,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     suspend: () => {
       if (closed || opts.incognito) return;
       ++navigation;
+      cancelPendingResolve(true);
       detach();
       clearRawStorage();
       newSessionStartedAt = undefined;
@@ -1559,6 +1889,8 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       clearInterval(poll);
       clearInterval(accountPoll);
       stopAccountWatch?.();
+      stopDesktopAutoWatch?.();
+      pendingModeSwitch?.settle(false);
       resetRing();
       clearTimeout(toastTimer);
       toastTimer = undefined;

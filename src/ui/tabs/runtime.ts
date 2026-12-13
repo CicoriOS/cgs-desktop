@@ -149,7 +149,7 @@ export class TabSession {
   }
   busy(): boolean {
     const s = this.state;
-    return (s.loading && s.turns.length > 0) || s.compacting || s.run.streaming || s.dialogs.length > 0 || s.queue.length > 0;
+    return (s.loading && s.turns.length > 0) || s.compacting || s.run.streaming || !!s.autoPreview || s.dialogs.length > 0 || s.queue.length > 0;
   }
   suspend(): void {
     if (this.incognito || this.suspended) return;
@@ -790,7 +790,7 @@ export class AppRuntime {
     if (isActive) this.touchActiveWorkspace();
     const identityChanged = pathBefore !== tab.sessionPath || cwdBefore !== tab.cwd;
     if (identityChanged || previous.title !== state.title) this.report();
-    if (identityChanged || unseenBefore !== tab.unseen || previous.run !== state.run || previous.thinking.resolved !== state.thinking.resolved) {
+    if (identityChanged || unseenBefore !== tab.unseen || previous.run !== state.run || previous.thinking.resolved !== state.thinking.resolved || previous.desktopAuto !== state.desktopAuto) {
       this.bump();
     }
   }

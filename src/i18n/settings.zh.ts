@@ -117,6 +117,7 @@ export const settingsZh = {
   "set.ui.orchestration": "智能体编排",
   "set.ui.mainModel": "主模型",
   "set.ui.agentHelp": "主模型分派任务。每个子智能体可使用自己的模型和推理强度。",
+  "set.ui.autoManagedNote": "此处编辑手动选择主模型时使用的普通编排；不会修改「即刻」或「自动」各托管档位的配置。",
   "set.ui.agentDefault": "使用智能体默认模型",
   "set.ui.webSearch": "网络搜索方式",
   "set.ui.webHelp": "使用默认搜索策略，或指定用于网络搜索的模型。",

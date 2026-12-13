@@ -22,7 +22,7 @@ const SettingsPage = import.meta.env.MODE === "connect" ? undefined : lazy(() =>
 /** The single-conversation app: the web client and the PWA. The desktop's multi-tab shell is `ui/tabs/TabsApp`. */
 export function App({ profileUrl, settingsApi }: { profileUrl?: string; settingsApi?: SettingsApi }) {
   const t = useT();
-  const empty = useClientState((s) => s.turns.length === 0 && !s.loading); // while a history loads the page is not "new"
+  const empty = useClientState((s) => !s.autoPreview && s.turns.length === 0 && !s.loading);
   // Before the first workspace there is nothing to work in: the message box gives way to the path box, and the chrome that needs a workspace goes.
   const noWorkspace = useClientState((s) => s.workspacesLoaded && s.workspaces.length === 0 && !s.activeCwd);
   const [side, setSide] = useState(() => !isMobile()); // a drawer on narrow screens: closed until asked for

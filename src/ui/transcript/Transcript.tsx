@@ -1,4 +1,5 @@
 import { type RefObject, useLayoutEffect, useEffect, useRef } from "react";
+import type { Turn } from "../../core/types";
 import { useActions, useClientState } from "../client-context";
 import { HistoryEdge } from "./HistoryEdge";
 import { TurnView } from "./TurnView";
@@ -49,8 +50,7 @@ function useKeepPosition(root: RefObject<HTMLElement | null>, turnIds: string[])
   });
 }
 
-export function Transcript() {
-  const turns = useClientState((s) => s.turns);
+export function Transcript({ turns }: { turns: Turn[] }) {
   const tools = useClientState((s) => s.tools);
   const ref = useRef<HTMLDivElement>(null);
   useKeepPosition(ref, turns.map((t) => t.id));

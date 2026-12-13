@@ -12,7 +12,7 @@ import { mentionText } from "../mentions";
 import { ArrowUpIcon, BoltIcon, CloseIcon, PlusIcon, StopIcon } from "../icons";
 import { ImageZoom, previewItemsFromRefs } from "../image-preview";
 import { useDraftField } from "../tabs/draft";
-import { Ring } from "../ring";
+import { Ring, tierName } from "../ring";
 import { ControlLock } from "./ControlLock";
 import { ModelPopover } from "./ModelPopover";
 import { composePasteMessage, foldedPaste, pastePreview } from "./paste";
@@ -76,9 +76,26 @@ export function Composer() {
   const ringPulse = useClientState((s) => s.run.pulse);
   const level = useClientState((s) => s.thinking.resolved);
   const model = useClientState((s) => s.model);
-  const instant = model?.capabilities?.instant === true;
-  const imageUnsupported = instant && model.input?.includes("image") !== true;
-  const modelTooltip = model ? `${model.name} · ${model.provider}` : t("composer.model");
+  const desktopAuto = useClientState((s) => s.desktopAuto);
+  const autoAvailable = desktopAuto?.available === true;
+  const autoMode = desktopAuto?.mode ?? "manual";
+  const resolving = useClientState((s) => !!s.autoPreview);
+  const instant = autoAvailable ? autoMode === "instant" : model?.capabilities?.instant === true;
+  const imageUnsupported = (instant || (autoAvailable && autoMode === "manual" && model?.capabilities?.instant === true))
+    && model?.capabilities?.instant === true
+    && model.input?.includes("image") !== true;
+  const modelName = model ? (model.capabilities?.instant ? t("instant.name") : model.name) : undefined;
+  const modelTooltip = autoAvailable && autoMode !== "manual"
+    ? autoMode === "instant"
+      ? `${t("instant.name")} · ${t("instant.billNote")}`
+      : autoMode === "auto"
+        ? `${t("auto.name")} · ${t("auto.billNote")}`
+        : `${tierName(autoMode)}${modelName ? ` · ${modelName}` : ""}`
+    : model
+      ? instant
+        ? `${modelName} · ${t("instant.billNote")}`
+        : `${modelName} · ${model.provider}`
+      : t("composer.model");
   const restore = useClientState((s) => s.draftRestore);
   const cwd = useClientState((s) => s.activeCwd);
   const control = useClientState((s) => s.control);
@@ -127,8 +144,10 @@ export function Composer() {
    */
   const attach = async (files: File[]) => {
     if (!files.length) return;
-    const active = client.getState().model;
-    if (active?.capabilities?.instant && active.input?.includes("image") !== true) {
+    const st = client.getState();
+    const active = st.model;
+    const inInstant = st.desktopAuto?.available ? (st.desktopAuto.mode === "instant" || st.desktopAuto.mode === "manual") : active?.capabilities?.instant === true;
+    if (inInstant && active?.capabilities?.instant && active.input?.includes("image") !== true) {
       actions.notify(t("instant.textOnly"));
       return;
     }
@@ -183,7 +202,7 @@ export function Composer() {
   const draft = text.trim();
   const hasInput = !!draft || images.length > 0 || refs.length > 0 || pastes.length > 0;
   const previews = previewItemsFromRefs(images, (i) => t("preview.image", { n: i + 1 }));
-  const mode = streaming ? (hasInput ? "steer" : queue.length ? "deliver" : "stop") : "send";
+  const mode = (streaming || resolving) ? (streaming && hasInput ? "steer" : streaming && queue.length ? "deliver" : "stop") : "send";
   const blocked = readOnly || reconnecting || (!!control && !control.you);
   const canInject = streaming && ready && !blocked;
   const firstQueued = queue[0];
@@ -204,7 +223,7 @@ export function Composer() {
   };
 
   const submit = (inject = false) => {
-    if (blocked || (inject && !canInject)) return;
+    if (blocked || resolving || (inject && !canInject)) return;
     if (hasInput) {
       if (images.length && imageUnsupported) {
         actions.notify(t("instant.textOnly"));
@@ -369,7 +388,7 @@ export function Composer() {
           ref={area}
           rows={1}
           value={text}
-          readOnly={blocked}
+          readOnly={blocked || resolving}
           placeholder={streaming ? t("composer.placeholderBusy") : t("composer.placeholder")}
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => {
@@ -379,7 +398,7 @@ export function Composer() {
               void attach(files);
               return;
             }
-            if (blocked) return;
+            if (blocked || resolving) return;
             const el = e.currentTarget;
             const paste = foldedPaste(e.clipboardData.getData("text/plain"), el.value, el.selectionStart);
             if (paste === undefined) return;
@@ -393,10 +412,10 @@ export function Composer() {
             }
           }}
         />
-        <button ref={ringBtn} type="button" className="icon" aria-haspopup="dialog" title={instant ? model?.name + " · " + t("instant.billNote") : modelTooltip} onClick={(e) => (e.stopPropagation(), setPopover((v) => !v))}>
-          <Ring state={ringState} level={instant ? "off" : level} spin={ringPulse} />
+        <button ref={ringBtn} type="button" className="icon" aria-haspopup="dialog" aria-label={modelTooltip} title={modelTooltip} onClick={(e) => (e.stopPropagation(), setPopover((v) => !v))}>
+          <Ring state={resolving ? "work" : ringState} level={instant ? "off" : autoAvailable && autoMode === "auto" ? "auto" : level} spin={ringPulse} />
         </button>
-        <button type="submit" id="send" data-mode={mode} title={BUTTON.title} aria-label={BUTTON.title} disabled={blocked || (mode === "send" && !hasInput)}>
+        <button type="submit" id="send" data-mode={mode} title={BUTTON.title} aria-label={BUTTON.title} disabled={blocked || (!resolving && mode === "send" && !hasInput)}>
           {BUTTON.icon}
         </button>
       </form>

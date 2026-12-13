@@ -117,6 +117,7 @@ export const settingsEn: Record<keyof typeof settingsZh, string> = {
   "set.ui.orchestration": "Agent orchestration",
   "set.ui.mainModel": "Main model",
   "set.ui.agentHelp": "The main model delegates tasks. Subagents can use their own model and reasoning level.",
+  "set.ui.autoManagedNote": "Edits here apply to sessions with a manually selected main model and do not change Instant or Auto managed tiers.",
   "set.ui.agentDefault": "Use the agent's default model",
   "set.ui.webSearch": "Web search method",
   "set.ui.webHelp": "Use the default search strategy or pick a model for web search.",

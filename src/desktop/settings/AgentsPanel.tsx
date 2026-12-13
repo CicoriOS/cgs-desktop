@@ -2,12 +2,14 @@ import { Bot, GitBranch, Globe, Plus, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ModelOption, Orchestration, RoleModel, SettingsApi } from "../../core/settings";
 import { useT } from "../../i18n";
-import { useReadOnly } from "../../ui/client-context";
+import { useClientState, useReadOnly } from "../../ui/client-context";
 
 function ModelChoices({ models, value }: { models: ModelOption[]; value: string }) {
+  const t = useT();
+  const isInstant = value === "cgs-openai/cgs-instant" || value === "cgs-instant";
   return <>
-    {value && !models.some((model) => model.id === value) && <option value={value} disabled>{value}</option>}
-    {models.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+    {value && !models.some((model) => model.id === value) && <option value={value} disabled>{isInstant ? t("instant.name") : value}</option>}
+    {models.map((model) => <option key={model.id} value={model.id}>{model.capabilities?.instant ? t("instant.name") : model.label}</option>)}
   </>;
 }
 
@@ -48,6 +50,7 @@ function RoleFields({ name, role, models, required, onChange }: { name: string; 
 export function AgentsPanel({ api }: { api?: SettingsApi["agents"] }) {
   const t = useT();
   const readOnly = useReadOnly();
+  const desktopAuto = useClientState((s) => s.desktopAuto);
   const [state, setState] = useState<{ models: ModelOption[]; saved: Orchestration; defaults: Orchestration }>();
   const [draft, setDraft] = useState<Orchestration>();
   const [name, setName] = useState("");
@@ -70,7 +73,7 @@ export function AgentsPanel({ api }: { api?: SettingsApi["agents"] }) {
   if (!state || !draft) return <p className="set-card muted" role="status">{t(message === "loadFailed" ? "set.ui.loadFailed" : "set.ui.loading")}</p>;
   const { models, saved, defaults } = state;
   const paidModels = models.filter((model) => !model.capabilities?.instant);
-  const invalidAgent = (model: string) => model === "cgs-openai/cgs-instant" || models.some((item) => item.id === model && item.capabilities?.instant);
+  const invalidAgent = (model: string) => model === "cgs-openai/cgs-instant" || model === "cgs-instant" || models.some((item) => item.id === model && item.capabilities?.instant);
   const invalidLayout = draft.agents.some((agent) => invalidAgent(agent.model));
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
   const edit = (layout: Orchestration) => { setDraft(layout); setMessage(undefined); };
@@ -104,10 +107,12 @@ export function AgentsPanel({ api }: { api?: SettingsApi["agents"] }) {
     <section className="set-section">
       <h3 className="set-sec">{t("set.ui.orchestration")}</h3>
       <p className="set-note">{t("set.ui.agentHelp")}</p>
+      {desktopAuto?.available && desktopAuto.mode !== "manual" && <p className="set-note">{t("set.ui.autoManagedNote")}</p>}
       <fieldset className="orc-tree" disabled={busy || readOnly} aria-label={t("set.ui.orchestration")}>
         <div className="orc-node orc-main">
           <div className="orc-head"><GitBranch className="i" /><b>{mainName}</b></div>
           <RoleFields name={mainName} role={draft.main} models={paidModels} required onChange={(main) => edit({ ...draft, main })} />
+          {invalidAgent(draft.main.model) && <p className="set-desc" role="alert">{t("instant.reselectModel")}</p>}
         </div>
         <ul className="orc-branches">
           {draft.agents.map((agent, index) => (
@@ -131,6 +136,7 @@ export function AgentsPanel({ api }: { api?: SettingsApi["agents"] }) {
               <option value="">{t("set.ui.webDefault")}</option>
               <ModelChoices models={paidModels} value={draft.web} />
             </select>
+            {invalidAgent(draft.web) && <p className="set-desc" role="alert">{t("instant.reselectModel")}</p>}
           </li>
           <li className="orc-node">
             <form className="orc-add" onSubmit={(e) => { e.preventDefault(); if (!busy && !readOnly) add(); }}>

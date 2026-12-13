@@ -43,7 +43,7 @@ export function ConversationView({ active = true, dialogActive, tab, ui, onClose
   onAddWorkspace?: (cwd: string) => Promise<DraftController | undefined>;
 }) {
   const t = useT();
-  const empty = useClientState((s) => s.turns.length === 0 && !s.loading); // while a history loads the page is not "new"
+  const empty = useClientState((s) => !s.autoPreview && s.turns.length === 0 && (!s.loading || !!tab?.incognito));
   // Before the first workspace there is nothing to work in: the message box gives way to the path box, and the chrome that needs a workspace goes.
   const noWorkspace = useClientState((s) => s.workspacesLoaded && s.workspaces.length === 0 && !s.activeCwd);
   const workspacesPending = useClientState((s) => !s.workspacesLoaded && s.connection !== "closed");
@@ -52,6 +52,7 @@ export function ConversationView({ active = true, dialogActive, tab, ui, onClose
   const session = useClientState((s) => s.sessionFile);
   const activeCwd = useClientState((s) => s.activeCwd);
   const turns = useClientState((s) => s.turns);
+  const preview = useClientState((s) => s.autoPreview);
   const tools = useClientState((s) => s.tools);
   const subagentList = useClientState((s) => s.subagents);
   const historyLoading = useClientState((s) => s.loading);
@@ -266,12 +267,11 @@ export function ConversationView({ active = true, dialogActive, tab, ui, onClose
     if (!active) return;
     if (autoFollowRef.current) pinToBottom(el);
     else syncBottomButton(el);
-  }, [tab, loading, turns, tools, empty, noWorkspace, active, activeSubagent, pinToBottom, syncBottomButton]);
+  }, [tab, loading, turns, preview, tools, empty, noWorkspace, active, activeSubagent, pinToBottom, syncBottomButton]);
 
   const displayCwd = activeCwd || (!tab?.incognito ? tab?.cwd : "") || "";
-  const showEmpty = empty || (Boolean(tab?.incognito) && turns.length === 0);
-  const showWorkspaceHint = Boolean(desktop && showEmpty && !noWorkspace && !workspacesPending && !tab?.incognito && displayCwd);
-  const emptyView = showEmpty || noWorkspace;
+  const showWorkspaceHint = Boolean(desktop && empty && !noWorkspace && !workspacesPending && !tab?.incognito && displayCwd);
+  const emptyView = empty || noWorkspace;
 
   return (
     <>
@@ -279,12 +279,12 @@ export function ConversationView({ active = true, dialogActive, tab, ui, onClose
         <SubTabs tabs={tabs} subagents={subagentList} onMain={showMain} onActivate={openSubagent} onClose={closeSubagent} />
         <section className="scroller" ref={scrollerRef}>
           {emptyView ? (
-            showEmpty && <div className="empty-hello">{t(noWorkspace ? "empty.noWorkspace" : "empty.hello")}</div>
+            empty && <div className="empty-hello">{t(noWorkspace ? "empty.noWorkspace" : "empty.hello")}</div>
           ) : activeSubagent ? (
             <SubagentTab key={activeSubagent} id={activeSubagent} active={active} />
           ) : (
             <>
-              <Transcript />
+              <Transcript turns={preview ? [...turns, preview] : turns} />
               <HistoryLoading />
             </>
           )}

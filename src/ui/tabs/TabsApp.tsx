@@ -138,10 +138,10 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
   settingsApi?: SettingsApi;
 }) {
   const t = useT();
-  const empty = useClientState((s) => s.turns.length === 0 && !s.loading);
+  const active = runtime.active;
+  const empty = useClientState((s) => !s.autoPreview && s.turns.length === 0 && (!s.loading || !!active?.incognito));
   const noWorkspace = useClientState((s) => s.workspacesLoaded && s.workspaces.length === 0 && !s.activeCwd);
   const title = useClientState((s) => s.title);
-  const active = runtime.active;
   const [side, setSide] = useState(() => !isMobile());
   const [uiByTab, setUiByTab] = useState<Record<string, ViewUi>>({});
   const [workspaceDialog, setWorkspaceDialog] = useState(false);
@@ -317,7 +317,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
   const overlayOpen = settings || archive || workspaceDialog || Boolean(homeChoice) || Boolean(confirmIncognito) || Boolean(busyArchive) || Boolean(trashRequest);
 
   return (
-    <div id="app" className={cx((empty || active.incognito && !active.state.turns.length) && "empty", !side && !noWorkspace && "side-hidden")}>
+    <div id="app" className={cx(empty && "empty", !side && !noWorkspace && "side-hidden")}>
       <div className="app-workspace" inert={settings}>
         <Sidebar onAddWorkspace={addWorkspace} onNavigate={() => isMobile() && setSide(false)} onOpenSettings={openSettings} tabs={tabs} />
         <div className="side-scrim" onClick={() => setSide(false)} />

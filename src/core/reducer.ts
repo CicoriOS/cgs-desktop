@@ -25,6 +25,7 @@ export function initialState(): ClientState {
     activeCwd: "",
     title: "",
     thinking: { resolved: "high", configured: "auto" },
+    desktopAuto: { available: false, mode: "manual" },
     turns: [],
     tools: {},
     run: { state: "idle", streaming: false },

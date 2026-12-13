@@ -164,6 +164,13 @@ export interface InstantSessionState {
   mainAgent?: InstantMainAgent;
 }
 
+export type DesktopAutoMode = "manual" | "instant" | "auto" | "eco" | "daily" | "pro" | "mad_dog";
+
+export interface DesktopAutoState {
+  available: boolean;
+  mode: DesktopAutoMode;
+}
+
 export interface SessionRow {
   path: string;
   id: string;
@@ -283,6 +290,10 @@ export interface ClientState {
   model?: ModelRef;
   /** Level omp resolved for the running model, and the level the user configured (`auto` possible). */
   thinking: { resolved: ThinkingLevel; configured: ThinkingLevel | "auto" };
+  /** Desktop Auto six-tier selector and classification state (ADR 0105). */
+  desktopAuto: DesktopAutoState;
+  /** Visible during Auto selection and admission checks, not yet part of the session history. */
+  autoPreview?: Turn;
   turns: Turn[];
   /** toolCallId -> call. Turn items refer to it by id. */
   tools: Record<string, ToolCall>;
@@ -383,6 +394,8 @@ export interface Actions {
   /** Efforts the live model offers, `off` first (`get_available_thinking_levels`). */
   thinkingLevels(): Promise<ThinkingLevel[]>;
   btw(question: string): Promise<void>;
+  /** Sets the session-local Desktop Auto mode (`set_desktop_auto`), or `"manual"` to exit managed/cancel classification. */
+  setDesktopAuto(mode: DesktopAutoMode): Promise<void>;
   btwCancel(): Promise<void>;
   loadBtw(): Promise<void>;
   /** Token and cost use per model, cache hit rate, context fill per agent (`get_session_stats`, `get_entries`, `get_subagents`). */
@@ -512,6 +525,8 @@ export interface HostApi {
   watchAccount?(listener: (account: DeviceAccountSnapshot | null) => void): () => void;
   /** Desktop-only push of child startup timings when `stateReady` fires (ADR 0065 §1). */
   watchTiming?(listener: (timing: ChildTiming) => void): () => void;
+  /** Desktop-only push of whether the built-in plugin enabling Desktop Auto is active (ADR 0105). */
+  watchDesktopAuto?(listener: (enabled: boolean) => void): () => void;
   /** Makes this connection the controller of one conversation (`/api/children/<id>/control`, ADR 0047); a host without control leaves it out. */
   takeControl?(childId: string): Promise<void>;
   settings?: SettingsApi;

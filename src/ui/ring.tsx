@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import type { RingState, ThinkingLevel } from "../core/types";
+import type { DesktopAutoMode, RingState, ThinkingLevel } from "../core/types";
 import { type MessageKey, t, useT } from "../i18n";
 import type { TabSession } from "./tabs/runtime";
 
@@ -9,6 +9,30 @@ const BLUE_TO = [0x1d, 0x4e, 0xd8];
 const LEVEL_T: Partial<Record<string, number>> = { auto: 0, minimal: 0.2, low: 0.4, medium: 0.7, high: 1 };
 const ORANGE = "#ff8c1a";
 const GREY = "#8a8a8a";
+const TEAL = "#14b8a6";
+const BLUE_DAILY = "#2563eb";
+const ORANGE_RED = "#f04438";
+export const AUTO_TIERS = ["instant", "auto", "eco", "daily", "pro", "mad_dog"] as const;
+export type AutoTier = (typeof AUTO_TIERS)[number];
+const TIER_KEYS: Record<Exclude<DesktopAutoMode, "manual">, MessageKey> = {
+  instant: "auto.tier.instant",
+  auto: "auto.tier.auto",
+  eco: "auto.tier.eco",
+  daily: "auto.tier.daily",
+  pro: "auto.tier.pro",
+  mad_dog: "auto.tier.mad_dog",
+};
+export const tierName = (tier: Exclude<DesktopAutoMode, "manual">) => t(TIER_KEYS[tier]);
+export function tierColor(tier: Exclude<DesktopAutoMode, "manual">): string {
+  switch (tier) {
+    case "instant": return GREY;
+    case "auto": return levelColor("auto");
+    case "eco": return TEAL;
+    case "daily": return BLUE_DAILY;
+    case "pro": return ORANGE;
+    case "mad_dog": return ORANGE_RED;
+  }
+}
 const MOTION: Record<string, [base: number, breath: number, brighter: string]> = {
   work: [3.2, 2, "#eef4fc"],
   tool: [2.8, 1.8, "color-mix(in srgb, var(--accent) 32%, #fff)"],
@@ -49,12 +73,14 @@ export function ringName(state: RingState, level: string): string {
 
 /** Window chrome shares one view of a local tab's activity. Reading a settled tab removes its marker. */
 export function tabRing(tab: TabSession, active: boolean): { ring: RingState; level: ThinkingLevel; unseen: boolean; spin: boolean } {
-  const { run, thinking, dialogs } = tab.state;
+  const { run, thinking, dialogs, autoPreview } = tab.state;
   const unseen = !active && (tab.unseen || dialogs.length > 0);
-  const ring = run.state === "done"
-    ? (!active && (unseen || run.streaming) ? "done" : "idle")
-    : run.streaming ? run.state : "idle";
-  return { ring, level: thinking.resolved, unseen, spin: run.pulse === true };
+  const ring = autoPreview
+    ? "work"
+    : run.state === "done"
+      ? (!active && (unseen || run.streaming) ? "done" : "idle")
+      : run.streaming ? run.state : "idle";
+  return { ring, level: tab.state.model?.capabilities?.instant ? "off" : thinking.resolved, unseen, spin: run.pulse === true };
 }
 
 export function Ring({ state, level, small, spin }: { state: RingState; level: ThinkingLevel | string; small?: boolean; spin?: boolean }) {

@@ -265,6 +265,9 @@ input, textarea, select { font: inherit; color: inherit; }
 .mrow .p { color: var(--faint); font-size: 12px; }
 .mrow .ck { width: 16px; color: var(--accent); display: inline-flex; }
 .instant-model-note { margin: 0 8px 8px; color: var(--muted); font-size: 12px; }
+.tier-free { display: inline-block; padding: 1px 6px; border-radius: 999px; background: var(--add-bg); color: var(--add-fg); font-size: 10.5px; font-weight: 600; line-height: 1.4; }
+.mrow .billing { color: var(--muted); font-size: 11.5px; text-align: right; max-width: 72%; }
+.mrow .i { color: var(--muted); width: 16px; height: 16px; }
 #popover { max-width: calc(100vw - 16px); }
 .sep { height: 1px; background: var(--line); margin: 6px 8px; }
 .think { padding: 2px 14px 12px; }
@@ -291,10 +294,14 @@ input, textarea, select { font: inherit; color: inherit; }
 .sl input { -webkit-appearance: none; appearance: none; position: absolute; top: 0; bottom: 0; left: 1px; width: calc(100% - 2px); margin: 0; background: transparent; cursor: pointer; z-index: 1; }
 .sl input::-webkit-slider-runnable-track { background: transparent; height: 24px; }
 .sl input::-moz-range-track { background: transparent; height: 24px; }
+.sl.auto-sl { margin-bottom: 44px; }
+.sl.auto-sl .ticks { height: 34px; }
+.ticks .tick-btn { position: absolute; left: calc(var(--t) * (100% - 20px) + 10px); transform: translateX(-50%); display: inline-flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+.ticks .tick-btn:hover:not(:disabled), .ticks .tick-btn[aria-pressed="true"] { color: var(--text); }
 .sl input::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: 3px; border-radius: 50%; background: var(--surface); border: 2px solid var(--c1); box-shadow: 0 1px 4px rgba(0, 0, 0, .25); }
 .sl input::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--surface); border: 2px solid var(--c1); box-shadow: 0 1px 4px rgba(0, 0, 0, .25); }
 .ticks { position: absolute; left: 0; right: 0; top: 28px; height: 16px; }
-.ticks span { position: absolute; left: calc(var(--t) * (100% - 20px) + 10px); transform: translateX(-50%); font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+.ticks > span { position: absolute; left: calc(var(--t) * (100% - 20px) + 10px); transform: translateX(-50%); font-size: 11.5px; color: var(--faint); white-space: nowrap; }
 
 /* ---- dialogs and panels ---- */
 #ws-dialog { position: fixed; inset: 0; z-index: 70; background: rgba(0, 0, 0, .18); display: flex; justify-content: center; align-items: flex-start; padding-top: 16vh; }
