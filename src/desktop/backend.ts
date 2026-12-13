@@ -4,6 +4,7 @@
 import { RelayMux } from "../connect/mux";
 import type { ChildTiming, DeviceAccountSnapshot, HostApi, RpcTransport } from "../core/types";
 import type { DesktopHost } from "./protocol";
+import type { DesktopPluginStatus } from "./plugins";
 import { createSettingsApi } from "./settings";
 import { createWorkspaceApi } from "./workspace";
 import { smartCompactPolicy } from "./smart-compact";
@@ -53,6 +54,28 @@ export function createDesktopBackend(link: DesktopHost = requiredHost()): Deskto
   // host (ADR 0046 §7). `workspace` needs the shell's file/Git bridge; `settings` needs the same sidecar link.
   mux.enableWorkspaceEditing();
   const host: HostApi = mux.host;
+  const plugins = typeof window === "undefined" ? undefined : window.cgsDesktop?.plugins;
+  if (plugins) {
+    const listeners = new Set<(enabled: boolean) => void>();
+    let enabled = false;
+    let changed = false;
+    const publish = (statuses: DesktopPluginStatus[]) => {
+      const next = statuses.some((p) => p.desktopAuto && p.enabled && !p.error);
+      if (next === enabled) return;
+      enabled = next;
+      for (const listener of listeners) listener(enabled);
+    };
+    plugins.onChanged((statuses) => {
+      changed = true;
+      publish(statuses);
+    });
+    void plugins.list().then((statuses) => { if (!changed) publish(statuses); }, () => {});
+    host.watchDesktopAuto = (listener) => {
+      listeners.add(listener);
+      listener(enabled);
+      return () => { listeners.delete(listener); };
+    };
+  }
   const workspace = createWorkspaceApi();
   if (workspace) host.workspace = workspace;
   host.watchAccount = (listener) => link.onEvent((name, data) => {

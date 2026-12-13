@@ -157,6 +157,24 @@ describe("session:content redaction and main activity controller", () => {
 });
 
 describe("plugin tool connector", () => {
+  test("the built-in picker can register and revoke its capability without exposing a model tool", async () => {
+    const registrations = [];
+    const connector = createPluginToolConnector({
+      async request(route, body) {
+        registrations.push([route, body]);
+        return { status: 200, body: { accepted: [] } };
+      },
+      onProblems() {},
+    });
+    connector.setOnline(true);
+    await connector.setDesktopAuto(true);
+    await connector.setDesktopAuto(false);
+    expect(registrations).toEqual([
+      ["/api/desktop/plugin-tools/catalog", { desktopAuto: true, tools: [] }],
+      ["/api/desktop/plugin-tools/catalog", { desktopAuto: false, tools: [] }],
+    ]);
+  });
+
   test("handles 503 retry, /check authorization, confirm deny/approve, 413 fallback, cancel, and offline abort", async () => {
     const requests = [];
     const problemsLog = [];
@@ -459,6 +477,43 @@ describe("security and robustness audit regressions", () => {
 });
 
 describe("Plugin SDK multi-locale i18n (BCP-47 matching + English fallback)", () => {
+  test("the packaged Auto plugin follows locale, revokes selection and stays disabled after restart", async () => {
+    const { createPluginRuntime } = await import("../../desktop/plugins/runtime.mjs");
+    const options = {
+      runtimeDir: path.resolve("desktop/plugins"),
+      stateDir: tempDir("cgs-auto-plugin-"),
+      resolveBun,
+      initialLocale: "zh-CN",
+    };
+    const runtime = createPluginRuntime(options);
+    const enabled = (list) => list.some((p) => p.desktopAuto && p.enabled && !p.error);
+    try {
+      await runtime.start();
+      expect(enabled(await runtime.list())).toBe(true);
+      const [zh] = await runtime.open("desktop-auto", 1);
+      const translated = Promise.withResolvers();
+      const off = runtime.subscribeSettings((id, schema) => {
+        if (id === "desktop-auto" && schema[0].title !== zh.title) translated.resolve(schema[0]);
+      });
+      runtime.setLocale("en-US");
+      const en = await translated.promise;
+      off();
+      expect(en.controls[0].items[0].description).not.toBe(zh.controls[0].items[0].description);
+      await runtime.close("desktop-auto", 1);
+      expect(enabled(await runtime.setEnabled("desktop-auto", false))).toBe(false);
+    } finally {
+      await runtime.shutdown();
+    }
+    const restarted = createPluginRuntime(options);
+    try {
+      await restarted.start();
+      expect(enabled(await restarted.list())).toBe(false);
+      expect(enabled(await restarted.setEnabled("desktop-auto", true))).toBe(true);
+    } finally {
+      await restarted.shutdown();
+    }
+  });
+
   test("supports plugin-adapted locales beyond client languages (e.g. ja-JP -> ja) and falls back to English", async () => {
     const { normalizeLocale, pickLocalized, translateMessages, localizeManifestMeta } = await import("../../desktop/plugins/locale.mjs");
     const { localizePluginMeta } = await import("../../src/desktop/plugins-i18n.ts");

@@ -74,6 +74,8 @@ export function createPluginRuntime({
     return catalog.map(({ id, name, description, i18n, version, mode, source, builtin }) => ({
       id, name, ...(description !== undefined ? { description } : {}), ...(i18n ? { i18n } : {}),
       version, mode, builtin: source === "builtin" || builtin === true,
+      // An installed upgrade can share a bundled ID, but cannot grant the native selection capability.
+      ...(id === "desktop-auto" && source === "builtin" && { desktopAuto: true }),
       enabled: !disabled.has(id),
       error: disabled.has(id) ? undefined : failures.get(id) ?? hostError,
       toolProblem: disabled.has(id) ? undefined : toolProblems.get(id),

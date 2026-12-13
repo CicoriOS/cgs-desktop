@@ -77,6 +77,9 @@ export function startDesktopPlugins({
     onTools: tools.setTools,
     onPermissionsChanged: () => attach?.broadcastContentConsent?.(),
   });
+  runtime.subscribe((statuses) => {
+    tools.setDesktopAuto(statuses.some((p) => p.desktopAuto && p.enabled && !p.error));
+  });
   surfaces.handle(session.defaultSession.protocol);
 
   async function approve(sender, { type, message, detail, button, cancel }) {

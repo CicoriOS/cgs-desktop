@@ -6,6 +6,7 @@ const same = (a, b) => a && b && a.id === b.id && a.key === b.key;
 /** Electron-main-only adapter. A link generation owns its catalog, poll and every dispatched call. */
 export function createPluginToolConnector({ request, invoke, cancel, confirm, onProblems }) {
   const plugins = new Map();
+  let desktopAuto = false;
   let desired = new Map();
   let revision = 0;
   let link;
@@ -37,16 +38,16 @@ export function createPluginToolConnector({ request, invoke, cancel, confirm, on
 
   function sync(state) {
     if (state.syncPromise) return state.syncPromise;
+    if (!state.sent && !desired.size && !desktopAuto) return;
     const run = (async () => {
       let backoffMs = 250;
       while (state === link && state.revision !== revision) {
         const tools = desired;
         state.revision = revision;
-        if (!state.sent && !tools.size) break;
         state.sent = true;
         let response;
         try {
-          response = await request(`${route}catalog`, { tools: Array.from(tools.values(), ({ definition }) => definition) });
+          response = await request(`${route}catalog`, { desktopAuto, tools: Array.from(tools.values(), ({ definition }) => definition) });
         } catch {
           response = { status: 0 };
         }
@@ -155,6 +156,12 @@ export function createPluginToolConnector({ request, invoke, cancel, confirm, on
 
   let duplicates = new Map();
   return {
+    setDesktopAuto(enabled) {
+      if (desktopAuto === enabled) return;
+      desktopAuto = enabled;
+      revision++;
+      if (link) return sync(link);
+    },
     setTools(id, definitions) {
       const clean = Array.isArray(definitions)
         ? definitions.filter((d) => d && typeof d === "object" && !Array.isArray(d) && typeof d.name === "string" && d.name.length > 0 && (d.risk === "safe" || d.risk === "confirm"))

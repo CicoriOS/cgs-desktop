@@ -60,6 +60,7 @@ export interface DesktopPluginStatus {
   version: string;
   mode: "normal" | "overlay";
   builtin: boolean;
+  desktopAuto?: boolean;
   enabled: boolean;
   error?: PluginErrorPayload;
   toolProblem?: { name: string; code: "builtin" | "conflict" | "invalid" | "unsupported" | "injection" };

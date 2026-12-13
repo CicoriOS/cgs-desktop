@@ -1,0 +1,20 @@
+{
+  "apiVersion": 1,
+  "id": "desktop-auto",
+  "name": "Auto",
+  "description": "Choose a model and an agent team for the task from the model picker.",
+  "i18n": {
+    "zh": {
+      "name": "自动模式",
+      "description": "在模型选择器中按任务难度自动搭配主模型和子智能体。"
+    },
+    "en": {
+      "name": "Auto",
+      "description": "Choose a model and an agent team for the task from the model picker."
+    }
+  },
+  "version": "1.0.0",
+  "entry": "index.mjs",
+  "activation": "onDemand",
+  "permissions": []
+}
