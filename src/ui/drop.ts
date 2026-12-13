@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { useActions } from "./client-context";
 import { desktop } from "./desktop";
+import { useLink } from "./link-context";
+import { t } from "../i18n";
 import { dirName } from "./right/paths";
 import type { DraftController } from "./tabs/draft";
 
@@ -39,6 +41,7 @@ const isOnSidebar = (e: DragEvent) => e.target instanceof Element && e.target.cl
 /** Desktop only: files and folders dropped on the window become workspaces and references (the browser has no paths to offer). */
 export function useFileDrop(enabled = true, onAddWorkspace?: (cwd: string) => Promise<DraftController | undefined>) {
   const actions = useActions();
+  const remote = useLink()?.deviceName;
   useEffect(() => {
     const shell = desktop;
     if (!shell || !enabled) return;
@@ -58,6 +61,10 @@ export function useFileDrop(enabled = true, onAddWorkspace?: (cwd: string) => Pr
       e.preventDefault();
       if (e.target instanceof Element && e.target.closest("#settings")) return;
       const onSidebar = isOnSidebar(e);
+      if (remote !== undefined) {
+        if (files.some((file) => !file.type.startsWith("image/"))) actions.notify(t("remote.path"));
+        return;
+      }
       void shell.inspectDrop(files).then(async (paths) => {
         const plan = planDrop(paths.map((p, i) => ({ ...p, image: files[i]!.type.startsWith("image/") })), onSidebar);
         let draft: DraftController | undefined;
@@ -84,5 +91,5 @@ export function useFileDrop(enabled = true, onAddWorkspace?: (cwd: string) => Pr
       document.removeEventListener("drop", drop);
       setTarget(false);
     };
-  }, [actions, enabled, onAddWorkspace]);
+  }, [actions, enabled, onAddWorkspace, remote]);
 }

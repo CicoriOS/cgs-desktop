@@ -149,7 +149,7 @@ export interface ModelCapabilities {
   instant?: boolean;
   subagents_allowed?: boolean;
   tools?: boolean;
-  auto_compact?: { idle_seconds: number; tool_use_threshold: number };
+  auto_compact?: { threshold_percent: number; mode: "snapcompact" | "soft"; tool_use_threshold: number; idle_seconds: number };
 }
 
 export interface InstantMainAgent {
@@ -371,7 +371,7 @@ export interface Actions {
   reportDialogActivity(id: string, active: boolean, timeoutMs?: number): void;
   compact(mode: CompactMode): Promise<void>;
   newSession(cwd?: string): Promise<void>;
-  openSession(path: string, cwd: string): Promise<void>;
+  openSession(path: string, cwd: string, reopen?: boolean): Promise<void>;
   /** Registers a (possibly new) directory as a workspace and opens a new session in it. The device's home directory asks first (`homeChoice`). */
   addWorkspace(cwd: string): Promise<void>;
   /** Answers the question `homeChoice` raised; `cancel` adds nothing. */
@@ -494,7 +494,7 @@ export interface ChildTiming {
 
 /** What the host provides beyond omp (session files, workspaces, process ownership). */
 export interface HostApi {
-  info(): Promise<{ cwd: string; device?: string }>;
+  info(): Promise<{ cwd: string; device?: string; coreVersion?: string; protocol?: number; capabilities?: string[] }>;
   sessions(): Promise<Workspace[]>;
   complete(typed: string): Promise<{ exists: boolean; entries: string[] }>;
   /**

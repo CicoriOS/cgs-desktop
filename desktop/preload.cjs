@@ -99,7 +99,7 @@ contextBridge.exposeInMainWorld("cgsDesktop", {
   tabs: {
     initial: () => ipcRenderer.invoke("cgs:tabs:initial"),
     report: (state) => ipcRenderer.send("cgs:tabs:report", state),
-    findSession: (sessionPath) => ipcRenderer.invoke("cgs:tabs:find-session", sessionPath),
+    findSession: (sessionPath, deviceKey) => ipcRenderer.invoke("cgs:tabs:find-session", sessionPath, deviceKey),
     dragMove: (point) => ipcRenderer.send("cgs:tabs:drag-move", point),
     drop: (payload, point) => ipcRenderer.invoke("cgs:tabs:drop", payload, point),
     tearOff: (payload) => ipcRenderer.invoke("cgs:tabs:tear-off", payload),
@@ -172,6 +172,14 @@ contextBridge.exposeInMainWorld("cgsDesktop", {
       },
     };
   })(),
+  remoteBroker: {
+    send: (message) => ipcRenderer.send("cgs:remote:send", message),
+    subscribe(callback) {
+      const forward = (_event, message) => callback(message);
+      ipcRenderer.on("cgs:remote:event", forward);
+      return () => ipcRenderer.removeListener("cgs:remote:event", forward);
+    },
+  },
   /** Session archive trash (ADR 0069): main validates the path with the host, then moves it to the OS trash. */
   archive: {
     trash: async (sessionPath) => {

@@ -217,7 +217,7 @@ export async function startFakeCgs(options = {}) {
           models: Object.fromEntries(models.map((id) => [id, {
             display_name: id === "qwen3-coder" ? "Qwen3 Coder" : id,
             family: "openai",
-            capabilities: { input: ["text"], thinking_levels: [], context_window: 128000, max_output_tokens: 8192, auto_compact_threshold: 85 },
+            capabilities: { input: ["text"], thinking_levels: [], context_window: 128000, max_output_tokens: 8192, auto_compact: { threshold_percent: 85, mode: "soft", tool_use_threshold: 20, idle_seconds: 1800 } },
             pricing_nano: {
               input_per_m_nano: Math.round(0.15 * NANO_PER_UNIT),
               output_per_m_nano: Math.round(0.6 * NANO_PER_UNIT),

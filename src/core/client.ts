@@ -1,4 +1,4 @@
-import { type AutoCompactDecision, type CompactMode, compactCommand, compactFailed, compactFallback } from "./compact";
+import { type CompactMode, compactCommand, compactFailed, compactFallback } from "./compact";
 import { isReadOnlyFrame } from "./frames";
 import { type EventFrame, applyFrame, initialState, newTurnId, ringFor, subagentsFromTools } from "./reducer";
 import { type HistoryCache, type SessionEntry, activeBranch, resumePoint, turnsFromEntries, turnsFromMessages, turnTailIds } from "./history";
@@ -44,10 +44,10 @@ export interface ClientOptions {
     get(): string | null;
     subscribe(cb: () => void): () => void;
   };
-  /** Optional host policy; browser clients do not evaluate automatic compaction. */
+  /** Controlling desktop's preference. The session host evaluates all scheduling conditions. */
   autoCompact?: {
     enabled(): boolean;
-    decide(model: ModelRef, used: number, window: number): Promise<AutoCompactDecision | undefined>;
+    subscribe(listener: () => void): () => void;
   };
   /** Whether to retain raw RPC JSON strings in memory for RpcDrawer debugging (desktop disables this). */
   rawLog?: boolean;
@@ -459,9 +459,6 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   function settle(): void {
     if (!state.run.streaming && !state.turns.some((t) => t.pending || t.state === "running")) return;
     const info = endInfo;
-    const last = state.turns.at(-1);
-    const completed = info?.status === "completed" && last?.state === "running" && hasUserMessage(last)
-      && !last.user.text.trimStart().startsWith("/") ? last.id : undefined;
     const outcome = info?.status === "error" ? "fail" : info?.status && info.status !== "completed" ? "stop" : "done";
     resetRing();
     let restore: { text: string; images?: ImageRef[] } | undefined;
@@ -477,7 +474,6 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     remember();
     void refreshState();
     void refreshSessions();
-    if (completed && opts.autoCompact?.enabled()) void maybeAutoCompact(completed, opts.autoCompact);
   }
 
   function onPromptResult(f: PromptResult): void {
@@ -511,6 +507,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       todos: st.todoPhases === undefined ? s.todos : parsePhases(st.todoPhases),
       run: streaming === s.run.streaming ? s.run : { streaming, state: streaming ? "work" : settledRing(s.turns.at(-1)) },
     }));
+    syncSmartCompact();
   }
 
   async function refreshState(): Promise<void> {
@@ -705,7 +702,6 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     resetRun();
     deliveringQueue = false;
     compactFallbackMode = undefined;
-    autoCompaction = undefined;
     dropToolUpdates();
     if (!keepView) resume = undefined;
     if (!keepView) clearRawStorage();
@@ -817,6 +813,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         remember();
         hydrating = false;
         snapshot = undefined;
+        syncSmartCompact();
         attached?.resolve(true);
       };
       // Apply on the response frame itself, before any subsequent live event. Earlier persisted events are in the entries.
@@ -912,6 +909,8 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
 
   function detach(): void {
     ++epoch;
+    smartReopen = false;
+    smartEnabledSent = undefined;
     pendingModeSwitch?.settle(false);
     ++desktopAutoVersion;
     cancelPendingResolve(false);
@@ -926,12 +925,13 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     transport = undefined;
   }
 
-  function attach(child: ChildStatus): void {
+  function attach(child: ChildStatus, reopen = false): void {
     if (state.childId === child.id && state.connection !== "closed") return;
     const keepView = !!child.sessionPath && child.sessionPath === state.sessionFile;
     paging = undefined;
     detach();
     resetSession(keepView);
+    smartReopen = reopen && !child.fresh;
     hydrating = true;
     attached = Promise.withResolvers<boolean>();
     const ready = attached;
@@ -952,19 +952,24 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     }));
     if (child.sessionPath) void preview(child.sessionPath);
     let firstAttachment = child.fresh === true;
+    let previouslyReady = false;
     transport = connect(child.id);
     const offFrame = transport.onFrame(onFrame);
     const offStatus = transport.onStatus((status) => {
       transportReady = status === "ready";
+      smartEnabledSent = undefined;
+      if (previouslyReady) smartReopen = false;
       if (status !== "ready") {
         awaitingInitialSnapshot = false;
         ++epoch;
         rejectPending();
         if (status === "closed") attached?.resolve(false);
         else attached = Promise.withResolvers<boolean>();
-        set((s) => ({ ...s, connection: status, loading: status === "closed" ? false : s.loading }));
+        set((s) => ({ ...s, connection: status, control: undefined, loading: status === "closed" ? false : s.loading }));
         return;
       }
+      previouslyReady = true;
+      set((s) => ({ ...s, control: undefined }));
       resetSession(true);
       hydrating = true;
       if (newSessionStartedAt !== undefined) performance.measure("cgs.new-session.streamReady", { start: newSessionStartedAt });
@@ -977,7 +982,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
     unsubscribeTransport = () => { offFrame(); offStatus(); };
   }
 
-  function navigate(cwd: string, path?: string, keepView = false): Promise<boolean> {
+  function navigate(cwd: string, path?: string, keepView = false, reopen = false): Promise<boolean> {
     const request = ++navigation;
     cancelLocalDialogs();
     const optimistic = opts.draftFirst && !path;
@@ -991,7 +996,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
           const child = await host.openChild(cwd, path, opts.incognito ? { incognito: true } : taking ? { yield: true } : undefined);
           if (request !== navigation || closed) return false;
           if (newSessionStartedAt !== undefined) performance.measure("cgs.new-session.openChild", { start: newSessionStartedAt });
-          attach(child);
+          attach(child, reopen);
           return true;
         } catch (e) {
           if (request !== navigation || closed) return false;
@@ -1100,6 +1105,8 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       // Control is independent of the history load: the host sends it right after the stream opens, and a page that
       // dropped it while hydrating would keep writing into a conversation it no longer controls (ADR 0047).
       set((s) => applyFrame(s, ev, now()));
+      if (!state.control?.you) smartEnabledSent = undefined;
+      else syncSmartCompact();
       if (wasWritable && !canWrite()) {
         ++desktopAutoVersion;
         cancelPendingResolve(true);
@@ -1115,6 +1122,24 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       if (state.model && !state.model.capabilities?.instant) return;
       showInstantQuota(ev as unknown as InstantSessionState);
       void refreshAccount(true);
+      return;
+    }
+    if (ev.type === "smart_compact") {
+      if (!opts.autoCompact || !canWrite() || (ev.reason !== "tools" && ev.reason !== "context" && ev.reason !== "idle")
+        || (ev.mode !== "snapcompact" && ev.mode !== "soft")) return;
+      const description = [t(`compact.auto.${ev.reason}`), t(`compact.mode.${ev.mode}`)];
+      if (ev.fallback === true) description.push(t("compact.auto.usedFallback"));
+      const label = description.join(" · ");
+      if (ev.phase === "start") {
+        set((s) => ({ ...s, compacting: true, autoCompactReason: label }));
+        toast(label);
+      } else if (ev.phase === "end" && typeof ev.success === "boolean") {
+        endCompaction();
+        description.push(t(ev.success ? "compact.auto.completed" : "compact.auto.failed"));
+        if (!ev.success && typeof ev.error === "string" && ev.error) description.push(ev.error);
+        toast(description.join(" · "));
+        if (ev.success) void refreshState();
+      }
       return;
     }
     if (ev.type === "bridge_snapshot") {
@@ -1158,7 +1183,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
         return;
       case "command_output":
         // What a slash command printed; the compaction in flight is the one this client asked for.
-        if (state.compacting) {
+        if (state.compacting && !state.autoCompactReason) {
           const text = String(ev.text ?? "");
           if (state.model?.capabilities?.instant) {
             const failed = compactFailed(text);
@@ -1175,13 +1200,8 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
             void startCompaction(next);
             return;
           }
-          if (autoCompaction && !compactFailed(text)) {
-            const after = /^Compaction complete\. Tokens: \d+ -> (\d+) /.exec(text)?.[1];
-            if (after !== undefined) autoCompaction.anchor.tokens = Number(after);
-          }
-          const finalReason = autoCompaction?.reason;
           endCompaction();
-          toast(finalReason ? `${finalReason} · ${text}` : text);
+          toast(text);
           void refreshState();
         }
         return;
@@ -1206,44 +1226,29 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
   // ------------------------------------------------------------------ compaction
   /** The mode to run when the one in flight fails (quick compaction falls back to a local summary); cleared once it is used or the run ends. */
   let compactFallbackMode: CompactMode | undefined;
-  const autoAnchors = opts.autoCompact && new Map<string, { turn: string; tokens: number }>();
-  let autoCompaction: { reason: string; anchor: { turn: string; tokens: number } } | undefined;
+  let smartReopen = false;
+  let smartEnabledSent: boolean | undefined;
+  const stopSmartCompact = opts.autoCompact?.subscribe(syncSmartCompact);
 
   function endCompaction(): void {
-    autoCompaction = undefined;
     set((s) => ({ ...s, compacting: false, autoCompactReason: undefined }));
   }
 
-  async function maybeAutoCompact(turn: string, policy: NonNullable<ClientOptions["autoCompact"]>): Promise<void> {
-    const current = epoch;
-    const model = state.model;
-    const key = state.sessionFile ?? state.childId;
-    if (!key || !model || model.capabilities?.instant) return;
-    const idle = () => epoch === current && !closed && policy.enabled() && canWrite() && state.connection === "ready"
-      && !state.run.streaming && !state.compacting && !state.progress.compaction && state.queue.length === 0
-      && state.turns.at(-1)?.id === turn && state.model?.id === model.id && state.model.provider === model.provider && !state.model.capabilities?.instant;
-    const previous = autoAnchors?.get(key);
-    if (!idle() || previous?.turn === turn) return;
-    try {
-      const stats = await rpc<SessionTotals>({ type: "get_session_stats" });
-      const { tokens, contextWindow } = stats.contextUsage ?? {};
-      if (!idle() || typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= (previous?.tokens ?? 0)
-        || typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) return;
-      const decision = await policy.decide(model, tokens, contextWindow);
-      if (!decision || !idle()) return;
-      const anchor = { turn, tokens };
-      autoAnchors?.set(key, anchor);
-      const reason = decision.threshold === undefined
-        ? t("compact.auto.fallback", { percent: decision.percent })
-        : t("compact.auto.cloud", { percent: decision.percent, threshold: decision.threshold });
-      autoCompaction = { reason, anchor };
-      compactFallbackMode = compactFallback(decision.mode);
-      set((s) => ({ ...s, autoCompactReason: reason }));
-      toast(`${reason} · ${t(`compact.mode.${decision.mode}`)}`);
-      await startCompaction(decision.mode);
-    } catch {
-      // Missing stats or an unavailable policy cannot be treated as a successful appraisal.
+  function syncSmartCompact(): void {
+    if (!opts.autoCompact || closed || !transportReady || hydrating || state.connection !== "ready"
+      || !state.control?.you || !state.model) return;
+    if (state.model.capabilities?.instant) {
+      smartReopen = false;
+      // No ordinary policy RPC on a fresh Instant session. Revoke a previous ordinary-model grant.
+      if (smartEnabledSent !== true) return;
     }
+    const enabled = !state.model.capabilities?.instant && opts.autoCompact.enabled();
+    if (enabled === smartEnabledSent) return;
+    const reopen = enabled && smartReopen;
+    smartReopen = false;
+    smartEnabledSent = enabled;
+    // Unsupported older children have no policy; never fall back to a renderer scheduler.
+    void rpc({ type: "set_smart_compact", enabled, reopen }).catch(() => {});
   }
 
   /** The result arrives as command_output. An omitted mode leaves Instant routing to the session host. */
@@ -1559,8 +1564,8 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       const target = cwd || state.activeCwd || state.workspaces[0]?.cwd;
       if (target) await navigate(target);
     },
-    openSession: async (path, cwd) => {
-      if (path !== state.sessionFile || state.connection === "closed") await navigate(cwd, path);
+    openSession: async (path, cwd, reopen = true) => {
+      if (path !== state.sessionFile || state.connection === "closed") await navigate(cwd, path, false, reopen);
     },
     addWorkspace: (cwd) => guard(() => addWorkspaceAs(cwd)),
     chooseHome: (choice) =>
@@ -1889,6 +1894,7 @@ export function createClient(connect: (childId: string) => RpcTransport, host: H
       clearInterval(poll);
       clearInterval(accountPoll);
       stopAccountWatch?.();
+      stopSmartCompact?.();
       stopDesktopAutoWatch?.();
       pendingModeSwitch?.settle(false);
       resetRing();

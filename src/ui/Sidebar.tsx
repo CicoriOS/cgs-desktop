@@ -33,6 +33,7 @@ function useNow(everyMs: number): number {
  * tabs instead of replacing the conversation on screen. Absent in the PWA, which keeps its single-conversation sidebar.
  */
 export interface SidebarTabs extends Pick<ClientState, "account" | "providerQuotas"> {
+  remote?: boolean;
   workspaces: readonly Workspace[];
   children: readonly ChildStatus[];
   liveSessions: ReadonlyMap<string, ReturnType<typeof tabRing>>;
@@ -45,10 +46,10 @@ export interface SidebarTabs extends Pick<ClientState, "account" | "providerQuot
   onOpenWorkspace(cwd: string): void;
   onOpenSession(sessionPath: string, cwd: string): void;
   onAddWorkspace(): void;
-  onIncognito(): void;
-  onOpenArchive(): void;
-  onPinWorkspace(cwd: string, pinned: boolean): void;
-  onRemoveWorkspace(cwd: string): void;
+  onIncognito?(): void;
+  onOpenArchive?(): void;
+  onPinWorkspace?(cwd: string, pinned: boolean): void;
+  onRemoveWorkspace?(cwd: string): void;
   /** ADR 0069 session menu (desktop only): the same conversation in its own window, or into the archive. */
   onOpenWindow?(sessionPath: string, cwd: string): void;
   onArchiveSession?(sessionPath: string, cwd: string, title: string): void;
@@ -163,7 +164,7 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
   };
 
   return (
-    <aside id="sidebar" data-drop={desktop ? WORKSPACE_DROP : undefined}>
+    <aside id="sidebar" data-drop={desktop && !tabs?.remote ? WORKSPACE_DROP : undefined}>
       <div className="brand">
         <img src={`${import.meta.env.BASE_URL}cgs-logo.svg`} alt="" width={30} height={30} />
         <span>{desktop ? "CGS Desktop" : t("app.title")}</span>
@@ -176,12 +177,12 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
               <FolderPlusIcon />
               <span>{t("side.addWorkspace")}</span>
             </button>
-            <button type="button" id="open-archive" className="pill" title={t("side.archive")} aria-label={t("side.archive")} onClick={() => (navigate(), tabs.onOpenArchive())}>
+            {tabs.onOpenArchive && <button type="button" id="open-archive" className="pill" title={t("side.archive")} aria-label={t("side.archive")} onClick={() => (navigate(), tabs.onOpenArchive?.())}>
               <ArchiveIcon />
-            </button>
-            <button type="button" id="new-incognito" className="pill" title={t("side.incognito")} aria-label={t("side.incognito")} onClick={() => (navigate(), tabs.onIncognito())}>
+            </button>}
+            {tabs.onIncognito && <button type="button" id="new-incognito" className="pill" title={t("side.incognito")} aria-label={t("side.incognito")} onClick={() => (navigate(), tabs.onIncognito?.())}>
               <IncognitoIcon />
-            </button>
+            </button>}
           </>
         ) : hasWorkspace ? (
           <>
@@ -221,7 +222,7 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
                   if (!w.sessions.length) return navigate(), newChat(w.cwd);
                   setPicked(w.cwd);
                 }}
-                onContextMenu={desktop && !readOnly ? (e) => { e.preventDefault(); setMenu({ cwd: w.cwd, pinned: w.pinnedAt !== undefined, x: e.clientX, y: e.clientY }); } : undefined}
+                onContextMenu={desktop && !readOnly && (!tabs || (tabs.onPinWorkspace && tabs.onRemoveWorkspace)) ? (e) => { e.preventDefault(); setMenu({ cwd: w.cwd, pinned: w.pinnedAt !== undefined, x: e.clientX, y: e.clientY }); } : undefined}
               >
                 <button
                   type="button"
@@ -311,7 +312,7 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
               setSessionMenu(undefined);
               void navigator.clipboard?.writeText(sessionMenu.sessionPath).catch(() => {});
             }}
-            onReportIssue={desktop?.report ? () => {
+            onReportIssue={!tabs?.remote && desktop?.report ? () => {
               setReportTarget({ sessionPath: sessionMenu.sessionPath, sessionId: sessionMenu.sessionId });
               setSessionMenu(undefined);
             } : undefined}
@@ -335,8 +336,8 @@ export function Sidebar({ onAddWorkspace, onNavigate, onOpenSettings, tabs }: { 
         <WorkspaceMenu
           {...menu}
           onClose={() => setMenu(undefined)}
-          onPin={(pinned) => (tabs ? tabs.onPinWorkspace(menu.cwd, pinned) : void actions.pinWorkspace(menu.cwd, pinned))}
-          onRemove={() => (tabs ? tabs.onRemoveWorkspace(menu.cwd) : void actions.removeWorkspace(menu.cwd))}
+          onPin={(pinned) => (tabs ? tabs.onPinWorkspace?.(menu.cwd, pinned) : void actions.pinWorkspace(menu.cwd, pinned))}
+          onRemove={() => (tabs ? tabs.onRemoveWorkspace?.(menu.cwd) : void actions.removeWorkspace(menu.cwd))}
         />
       )}
       {desktop && DesktopAccountFooter ? (

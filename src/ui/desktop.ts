@@ -2,7 +2,7 @@
 // web build and the desktop build stay one source (ADR 0032).
 import type { DesktopPlugins } from "../desktop/plugins";
 import type { DesktopReport } from "../desktop/report";
-import type { DesktopCore, DesktopHost, DesktopImagePreview, DesktopShell, DesktopTabs, DesktopUpdater } from "../desktop/protocol";
+import type { DesktopCore, DesktopHost, DesktopImagePreview, DesktopShell, DesktopTabs, DesktopUpdater, RemoteBroker } from "../desktop/protocol";
 
 interface CgsDesktop {
   platform: string;
@@ -12,6 +12,7 @@ interface CgsDesktop {
   appVersion?: string;
   /** The local host link (Electron main <-> sidecar); see cgsconnect/local-channel.md §8. */
   host?: DesktopHost;
+  remoteBroker?: RemoteBroker;
   /** Desktop updates (ADR 0046 §6); absent in a browser and in the demo. */
   updater?: DesktopUpdater;
   /** The core's update check and manual upgrade (ADR 0058); absent in a browser and in the demo. */

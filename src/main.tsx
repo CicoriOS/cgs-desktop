@@ -60,6 +60,15 @@ function AppRoot({ connect, host, autoCompact, profileUrl }: { connect: Connect;
   );
 }
 
+if (desktop?.remoteBroker && desktop.host && new URLSearchParams(location.search).has("remoteBroker")) {
+  const { runBroker } = await import("./desktop/remote-link");
+  runBroker(desktop.remoteBroker, desktop.host);
+  desktop.remoteBroker.send({ op: "broker-ready" });
+} else {
+  await mount();
+}
+
+async function mount() {
 const resolved = await backend();
 const server = import.meta.env.VITE_CGS_BASE_URL;
 const profileUrl = typeof server === "string" && /^https?:\/\//i.test(server) && URL.canParse(server) ? new URL("/profile", server).href : undefined;
@@ -90,4 +99,5 @@ if (resolved.kind === "desktop") {
       <ClosePrompt />
     </>,
   );
+}
 }

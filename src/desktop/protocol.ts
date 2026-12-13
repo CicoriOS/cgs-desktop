@@ -100,6 +100,7 @@ export interface DesktopCore {
 
 /** Where a notification click wants the page to go: the conversation that finished or needs attention. */
 export interface ShellChildTarget {
+  deviceKey?: string;
   id: string;
   tabId?: string;
   sessionPath?: string;
@@ -107,6 +108,7 @@ export interface ShellChildTarget {
 }
 
 export interface ShellAttentionPayload {
+  deviceKey?: string;
   tabId?: string;
   childId?: string;
   sessionPath?: string;
@@ -179,6 +181,7 @@ export interface TabDraftPayload {
 
 /** Everything a torn-off or merged tab needs to come back exactly as it was: identity, draft and the view anchors. */
 export interface TabWindowPayload {
+  deviceKey?: string;
   tabId: string;
   cwd: string;
   sessionPath?: string;
@@ -191,6 +194,7 @@ export interface TabWindowPayload {
 
 /** A tab as the main process needs it for cross-window dedupe; no content, only identity. */
 export interface TabWindowSummary {
+  deviceKey?: string;
   tabId: string;
   cwd: string;
   sessionPath?: string;
@@ -218,7 +222,7 @@ export interface DesktopTabs {
   initial(): Promise<TabWindowPayload | undefined>;
   report(state: TabsReport): void;
   /** Focuses the window/tab already showing this session; false when no window has it. */
-  findSession(sessionPath: string): Promise<boolean>;
+  findSession(sessionPath: string, deviceKey?: string): Promise<boolean>;
   dragMove(point: TabScreenPoint): void;
   /** Reserves a merge (token) or creates a torn-off window; the source removes its tab next. */
   drop(payload: TabWindowPayload, point: TabScreenPoint): Promise<{ token?: string; tearOff: boolean }>;
@@ -245,6 +249,11 @@ export interface DesktopHost {
   call<T = unknown>(method: string, params?: unknown): Promise<T>;
   /** Events pushed by the sidecar (`state`, `account`, …); returns the way to stop listening. */
   onEvent(callback: (name: string, data: unknown) => void): () => void;
+}
+
+export interface RemoteBroker {
+  send(message: unknown): void;
+  subscribe(callback: (message: unknown) => void): () => void;
 }
 
 /** Runtime type test for `event state` / `call('state')` payloads. */

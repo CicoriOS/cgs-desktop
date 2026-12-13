@@ -6,9 +6,11 @@ import { useShellOpenChild } from "./shell";
 
 /** What only the desktop app does while the conversation view is up: the window title and notification clicks (ADR 0046 §5). Renders nothing. */
 export default function DesktopEffects({
+  device,
   onOpenSession,
   onOpenTarget,
 }: {
+  device?: string;
   onOpenSession?: (sessionPath: string, cwd: string) => void;
   onOpenTarget?: (target: ShellChildTarget) => boolean;
 } = {}): null {
@@ -21,7 +23,7 @@ export default function DesktopEffects({
   });
   useShellOpenChild(onOpenSession, onOpenTarget);
   useEffect(() => {
-    document.title = title ? `CGS Desktop - ${title}` : "CGS Desktop";
-  }, [title]);
+    document.title = ["CGS Desktop", device, title].filter(Boolean).join(" - ");
+  }, [title, device]);
   return null;
 }

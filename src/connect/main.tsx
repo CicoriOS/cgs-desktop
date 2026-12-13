@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { getLocale } from "../i18n";
-// Applies the stored or system theme to the page at load.
+// Follow the browser's color scheme, including changes while connected.
 import "../ui/theme";
 import "../ui/styles/base.css";
 import "../ui/styles/chat.css";

@@ -7,6 +7,9 @@ import type { HomeChoice, HostApi, RpcTransport } from "../../core/types";
 import type { SettingsApi } from "../../core/settings";
 import { getEffectiveLocaleTag, getLocale, subscribeEffectiveLocale, t as translate, useT } from "../../i18n";
 import { ArchivePanel } from "../../desktop/ArchivePanel";
+import { DeviceGroups } from "../../desktop/device-groups";
+import { Devices, DeviceGate, deviceLabel } from "../../desktop/DeviceMenu";
+import { LinkProvider } from "../link-context";
 import { archiveErrorText, createArchiveApi } from "../../desktop/archive";
 import { clearAutoArchiveExemption, exemptFromAutoArchive } from "../../desktop/auto-archive";
 import { resolveSafeguardLanguage, subscribeSafeguardLanguage } from "../../desktop/safeguard-language";
@@ -55,7 +58,7 @@ export function TabsApp({ connect, host, autoCompact, profileUrl, settingsApi }:
     mode: "desktop",
     bridge: plugins,
   }), []);
-  const runtime = useMemo(() => new AppRuntime({
+  const groups = useMemo(() => new DeviceGroups({
     connect,
     host,
     autoCompact,
@@ -76,7 +79,9 @@ export function TabsApp({ connect, host, autoCompact, profileUrl, settingsApi }:
         body,
       });
     },
-  }), [connect, host, autoCompact, activity]);
+  }, autoCompact ? desktop?.host : undefined, desktop?.shell), [connect, host, autoCompact, activity]);
+  useSyncExternalStore(groups.subscribe, () => groups.version);
+  const runtime = groups.runtime;
   useSyncExternalStore(runtime.subscribe, () => runtime.version);
   const [booted, setBooted] = useState(false);
   const [previewScreenX, setPreviewScreenX] = useState<number>();
@@ -85,21 +90,21 @@ export function TabsApp({ connect, host, autoCompact, profileUrl, settingsApi }:
     const api = desktop?.tabs;
     const offs: (() => void)[] = [];
     if (api) {
-      offs.push(api.onActivate((tabId) => runtime.activate(tabId)));
+      offs.push(api.onActivate((tabId) => groups.activate(tabId)));
       offs.push(api.onReceive((message) => {
         setPreviewScreenX(undefined);
-        const index = message.screenX === undefined ? undefined : tabInsertIndex(message.screenX, runtime.tabs.length);
-        runtime.receive(message.payload, index);
+        const index = message.screenX === undefined || groups.runtime.deviceKey !== message.payload.deviceKey ? undefined : tabInsertIndex(message.screenX, groups.runtime.tabs.length);
+        groups.receive(message.payload, index);
       }));
       offs.push(api.onPreview((preview) => setPreviewScreenX(preview?.screenX)));
     }
     // ADR 0074 `session:control`: the plugin host only delivers this to the focused desktop main window. Selection
     // reuses a known tab (or the notification's open-session path); fill only edits the selected tab's draft, never sends.
     if (typeof plugins?.onSessionCommand === "function") {
-      offs.push(plugins.onSessionCommand((command) => runtime.sessionCommand(command)));
+      offs.push(plugins.onSessionCommand((command) => { if (!groups.active) groups.local.sessionCommand(command); }));
     }
     if (typeof plugins?.onSessionsChanged === "function") {
-      offs.push(plugins.onSessionsChanged(() => { void runtime.refreshSessions(); }));
+      offs.push(plugins.onSessionsChanged(() => { void groups.local.refreshSessions(); }));
     }
     if (plugins) {
       const syncLocale = () => plugins.setLocale(getEffectiveLocaleTag());
@@ -110,28 +115,38 @@ export function TabsApp({ connect, host, autoCompact, profileUrl, settingsApi }:
     void (async () => {
       const initial = api ? await api.initial().catch(() => undefined) : undefined;
       if (!live) return;
-      runtime.start(initial);
+      groups.start(initial);
       setBooted(true);
     })();
+    window.addEventListener("online", groups.resume);
+    window.addEventListener("focus", groups.resume);
     return () => {
       live = false;
+      window.removeEventListener("online", groups.resume);
+      window.removeEventListener("focus", groups.resume);
       for (const off of offs) off();
-      runtime.dispose();
+      groups.dispose();
     };
-    // The runtime is built once per window; changing connect/host would be a new product, not a new tab.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runtime]);
+  }, [groups, plugins]);
 
   const active = runtime.active;
-  if (!booted || !active) return null;
-  return (
-    <ClientProvider client={active.client}>
-      <TabbedChrome runtime={runtime} previewScreenX={previewScreenX} profileUrl={profileUrl} settingsApi={settingsApi} />
+  if (!booted) return null;
+  const remote = groups.active;
+  const state = remote?.link.getSnapshot();
+  const chrome = active && (
+    <ClientProvider key={runtime.deviceKey ?? "local"} client={active.client} readOnly={state?.phase === "readonly"} reconnecting={!!state && state.phase !== "ready" && state.phase !== "readonly"}>
+      <TabbedChrome groups={groups} runtime={runtime} previewScreenX={previewScreenX} profileUrl={profileUrl} settingsApi={remote ? undefined : settingsApi} />
     </ClientProvider>
   );
+  return <Devices.Provider value={groups}>
+    {state && remote ? <LinkProvider link={{ mode: state.transport, fingerprint: state.emoji, address: state.transport === "p2p" ? state.peer : groups.directory?.origin,
+      files: Boolean(runtime.host.workspace), deviceName: remote.device.name }}>{chrome}</LinkProvider> : chrome}
+    <DeviceGate groups={groups} />
+  </Devices.Provider>;
 }
 
-function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
+function TabbedChrome({ groups, runtime, previewScreenX, profileUrl, settingsApi }: {
+  groups: DeviceGroups;
   runtime: AppRuntime;
   previewScreenX?: number;
   profileUrl?: string;
@@ -142,7 +157,11 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
   const empty = useClientState((s) => !s.autoPreview && s.turns.length === 0 && (!s.loading || !!active?.incognito));
   const noWorkspace = useClientState((s) => s.workspacesLoaded && s.workspaces.length === 0 && !s.activeCwd);
   const title = useClientState((s) => s.title);
-  const [side, setSide] = useState(() => !isMobile());
+  const remote = groups.active;
+  const phase = remote?.link.getSnapshot().phase;
+  const blocked = !!remote && phase !== "ready";
+  const [side, setSide] = useState(() => runtime.sideOpen ?? !isMobile());
+  useEffect(() => { runtime.sideOpen = side; }, [side, runtime]);
   const [uiByTab, setUiByTab] = useState<Record<string, ViewUi>>({});
   const [workspaceDialog, setWorkspaceDialog] = useState(false);
   const [homeChoice, setHomeChoice] = useState<string>();
@@ -151,7 +170,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
   const [confirmIncognito, setConfirmIncognito] = useState<TabSession>();
   const [trashRequest, setTrashRequest] = useState<TrashSessionRequest>();
   const [busyArchive, setBusyArchive] = useState<{ sessionPath: string; cwd: string; tabId?: string }>();
-  const archiveApi = useMemo(() => createArchiveApi(runtime.host), [runtime]);
+  const archiveApi = useMemo(() => createArchiveApi(runtime.host, runtime.deviceKey ? null : undefined), [runtime]);
 
   const patchUi = useCallback((tabId: string, patch: Partial<ViewUi>) => {
     setUiByTab((all) => ({ ...all, [tabId]: { ...(all[tabId] ?? INITIAL_VIEW_UI), ...patch } }));
@@ -197,13 +216,13 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
     }
   }, [active, runtime]);
 
-  const openSettings = useCallback(() => setSettings(true), []);
+  const openSettings = useCallback(() => { if (!remote) setSettings(true); }, [remote]);
 
   const archiveNow = useCallback(async (sessionPath: string, cwd: string, tabId?: string) => {
     if (!archiveApi) return;
     try {
       await archiveApi.setArchived(sessionPath, true);
-      clearAutoArchiveExemption(sessionPath);
+      if (!runtime.deviceKey) clearAutoArchiveExemption(sessionPath);
       if (tabId) {
         forgetUi(tabId);
         runtime.closeTab(tabId);
@@ -224,15 +243,16 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
   // Window shortcuts (ADR 0066 §5.3): new/close/switch tabs and reopen the last closed one.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || event.isComposing || groups.pending) return;
       const mod = event.ctrlKey || event.metaKey;
       if (!mod || event.altKey) return;
       const key = event.key.toLowerCase();
       if (key === "," && !event.shiftKey) {
         event.preventDefault();
-        setSettings((open) => !open);
+        if (!remote) setSettings((open) => !open);
         return;
       }
+      if (blocked && key === "t") return;
       if (key === "t" && event.shiftKey) {
         event.preventDefault();
         if (!event.repeat) runtime.restoreClosed();
@@ -271,7 +291,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [requestClose, runtime]);
+  }, [requestClose, runtime, remote, groups, blocked]);
 
   if (!active) return null;
   const workspaces = runtime.workspaces;
@@ -285,6 +305,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
   }
   const account = runtime.account;
   const tabs: SidebarTabs = {
+    remote: !!remote,
     workspaces,
     children: runtime.children,
     liveSessions,
@@ -300,17 +321,17 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
     onOpenWorkspace: (cwd) => runtime.openWorkspace(cwd),
     onOpenSession: (sessionPath, cwd) => void runtime.openSession(sessionPath, cwd),
     onAddWorkspace: addWorkspace,
-    onIncognito: () => runtime.openIncognito(),
-    onOpenArchive: openArchive,
-    onPinWorkspace: (cwd, pinned) => {
+    onIncognito: remote ? undefined : () => runtime.openIncognito(),
+    onOpenArchive: remote && !archiveApi ? undefined : openArchive,
+    onPinWorkspace: remote && !runtime.host.pinWorkspace ? undefined : (cwd, pinned) => {
       void active.client.actions.pinWorkspace(cwd, pinned).then(() => runtime.refresh());
     },
-    onRemoveWorkspace: (cwd) => {
+    onRemoveWorkspace: remote && !runtime.host.removeWorkspace ? undefined : (cwd) => {
       void active.client.actions.removeWorkspace(cwd).then(() => runtime.refresh());
     },
     onOpenWindow: (sessionPath, cwd) => void runtime.openInWindow(sessionPath, cwd),
-    onArchiveSession: (sessionPath, cwd) => archiveSession(sessionPath, cwd),
-    onTrashSession: (sessionPath, cwd, title) => {
+    onArchiveSession: !blocked && archiveApi ? (sessionPath, cwd) => archiveSession(sessionPath, cwd) : undefined,
+    onTrashSession: remote ? undefined : (sessionPath, cwd, title) => {
       if (archiveApi) setTrashRequest({ sessionPath, cwd, title, active: false });
     },
   };
@@ -340,7 +361,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
               if (index < 0) return;
               for (const other of runtime.tabs.slice(index + 1)) requestClose(other);
             }}
-            onArchiveTab={archiveApi ? archiveTab : undefined}
+            onArchiveTab={archiveApi && !blocked ? archiveTab : undefined}
           />
           <div id="body">
             {runtime.tabs.map((tab) => {
@@ -348,7 +369,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
               return (
                 <div className="tab-view" key={tab.id} data-active={isActive || undefined} inert={!isActive || undefined}>
                   <TabDraftContext.Provider value={tab.draft}>
-                    <ClientProvider client={tab.client}>
+                    <ClientProvider client={tab.client} readOnly={phase === "readonly"} reconnecting={blocked && phase !== "readonly"}>
                       <ConversationView
                         active={isActive}
                         dialogActive={isActive && !overlayOpen}
@@ -422,7 +443,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
                   const pending = busyArchive;
                   setBusyArchive(undefined);
                   void archiveApi.setArchived(pending.sessionPath, true, true).then(() => {
-                    clearAutoArchiveExemption(pending.sessionPath);
+                    if (!remote) clearAutoArchiveExemption(pending.sessionPath);
                     if (pending.tabId) {
                       forgetUi(pending.tabId);
                       runtime.closeTab(pending.tabId);
@@ -437,7 +458,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
           </div>
         </div>
       )}
-      {settings && (
+      {settings && !remote && (
         <Suspense fallback={null}>
           <SettingsPage profileUrl={profileUrl} api={settingsApi} onClose={() => setSettings(false)}
             pluginPage={desktop?.plugins ? {
@@ -456,7 +477,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
             void runtime.openSession(sessionPath, cwd);
           }}
           onSessionsChanged={(change) => {
-            if (change.kind === "restore") exemptFromAutoArchive(change.sessionPath, Date.now());
+            if (!remote && change.kind === "restore") exemptFromAutoArchive(change.sessionPath, Date.now());
             runtime.refresh();
             if (change.kind === "trash") runtime.closeSessionTabs(change.sessionPath);
           }}
@@ -471,11 +492,11 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
           </div>
         </div>
       ))}
-      {trashRequest && archiveApi && (
+      {trashRequest && archiveApi?.trash && (
         <TrashSessionDialog
           request={trashRequest}
           onCancel={() => setTrashRequest(undefined)}
-          onConfirm={(sessionPath) => archiveApi.trash(sessionPath).then(() => undefined)}
+          onConfirm={(sessionPath) => archiveApi.trash!(sessionPath).then(() => undefined)}
           onTrashed={(sessionPath) => {
             setTrashRequest(undefined);
             runtime.closeSessionTabs(sessionPath);
@@ -486,23 +507,7 @@ function TabbedChrome({ runtime, previewScreenX, profileUrl, settingsApi }: {
       <Toast />
       {desktop === undefined && <ImageLightbox />}
       <Suspense fallback={null}>
-        <DesktopEffects
-          onOpenSession={(sessionPath, cwd) => void runtime.openSession(sessionPath, cwd)}
-          onOpenTarget={(target) => {
-            if (target.tabId && runtime.tabs.some((tab) => tab.id === target.tabId)) {
-              runtime.activate(target.tabId);
-              return true;
-            }
-            if (target.id) {
-              const byChild = runtime.tabs.find((tab) => tab.state.childId === target.id);
-              if (byChild) {
-                runtime.activate(byChild.id);
-                return true;
-              }
-            }
-            return false;
-          }}
-        />
+        <DesktopEffects device={deviceLabel(groups)} onOpenTarget={(target) => groups.openTarget(target)} />
       </Suspense>
     </div>
   );

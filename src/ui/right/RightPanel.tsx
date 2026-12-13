@@ -46,9 +46,10 @@ export function RightPanel({ active = true, onClose }: { active?: boolean; onClo
   const [collapse, setCollapse] = useState(0);
   const [width, setWidth] = useState(storedWidth);
   const link = useLink();
+  const workspace = FEATURES.rightPanel && (!link || link.files === true);
 
   const tabsMeta: { id: RightTab; label: string; icon: typeof Folder }[] = [
-    ...(FEATURES.rightPanel
+    ...(workspace
       ? [
           { id: "task" as const, label: t("right.tab.task"), icon: FilePenLine },
           { id: "git" as const, label: t("right.tab.git"), icon: GitBranch },
@@ -86,7 +87,7 @@ export function RightPanel({ active = true, onClose }: { active?: boolean; onClo
   return (
     <>
       {onClose && <div className="right-scrim" onClick={onClose} />}
-      {FEATURES.rightPanel ? <DesktopRightPanel {...shared} /> : <RightPanelShell {...shared} git={NO_GIT} taskCount={0} reload={0} />}
+      {workspace ? <DesktopRightPanel {...shared} /> : <RightPanelShell {...shared} git={NO_GIT} taskCount={0} reload={0} />}
     </>
   );
 }

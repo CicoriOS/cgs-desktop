@@ -3,6 +3,7 @@ import type { RingState, ToolCall, Turn } from "../../core/types";
 import { streamReportContext } from "../../desktop/report";
 import { useActions, useClientState, useReadOnly } from "../client-context";
 import { desktop } from "../desktop";
+import { useLink } from "../link-context";
 import { formatDuration } from "../format";
 import { compactModeName, useCompactBusy } from "../CompactButton";
 import { getCompactMode, useCompactMode } from "../compact-mode";
@@ -134,7 +135,8 @@ export const TurnView = memo(function TurnView({ turn, index, isLast, tools }: {
   const interrupted = turn.state === "interrupted" || turn.state === "failed";
   const lastMessage = turn.assistant.at(-1);
   const errorText = lastMessage?.stopReason === "error" && lastMessage.errorMessage ? lastMessage.errorMessage : turn.errorText;
-  const reportContext = !readOnly && interrupted && desktop?.report && StreamReportButton ? streamReportContext(errorText) : undefined;
+  const remote = useLink();
+  const reportContext = !remote && !readOnly && interrupted && desktop?.report && StreamReportButton ? streamReportContext(errorText) : undefined;
   const showAssistant = live || turn.assistant.length > 0 || !!errorText;
   const canFork = !streaming && turn.state === "done" && turn.assistant.length > 0;
   const userImages = (turn.user.images ?? []).map((image, i) => ({

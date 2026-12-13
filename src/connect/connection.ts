@@ -54,6 +54,11 @@ const KNOWN_CLOSE_REASONS = new Set([
 type DiagnosticEvent = Diagnostic extends infer D ? D extends Diagnostic ? Omit<D, "at"> : never : never;
 
 export interface RelayDeps extends RtcDeps {
+  /** Desktop credentials stay in the local sidecar. Browser connections use the same-origin ticket endpoint. */
+  ticket?: () => Promise<string>;
+  scopeKey?: string;
+  verifyInfo?: (info: unknown) => void;
+  receiveMux?: (message: MuxMessage) => void;
   /** The call signature only: Bun's global `fetch` also carries `preconnect`, which no caller uses. */
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
   createSocket(url: string): WebSocket;
@@ -114,7 +119,7 @@ function toWire(m: MuxMessage): WireMessage | null {
     // The body is what the bridge would have sent as JSON: keys holding undefined do not exist there, and the wire refuses them.
     case "req": return m.body === undefined ? { k: "req", id: m.id, method: "GET", path: m.path } : { k: "req", id: m.id, method: "POST", path: m.path, body: JSON.parse(JSON.stringify(m.body)) };
     // The device attaches a stream to the child named in the path, as the bridge does for `/ws?child=<id>`.
-    case "open": return { k: "open", cid: m.cid, path: `${m.path}?child=${encodeURIComponent(m.cid)}` };
+    case "open": return { k: "open", cid: m.cid, path: m.path.includes("?") ? m.path : `${m.path}?child=${encodeURIComponent(m.cid)}` };
     case "frame": return { k: "frame", cid: m.cid, text: m.text };
     case "close": return { k: "close", cid: m.cid };
     default: return null;
@@ -137,11 +142,12 @@ function retryAfterMs(res: Response): number {
   return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 3600) * 1000 : LIMITED_RETRY_MS;
 }
 
-class Failure extends Error {
+export class RelayFailure extends Error {
   constructor(readonly phase: Phase, readonly detail?: string, readonly retryMs?: number) {
     super(detail ?? phase);
   }
 }
+const Failure = RelayFailure;
 
 export class RelayConnection {
   readonly #deps: RelayDeps;
@@ -168,6 +174,8 @@ export class RelayConnection {
   #probeTimer: unknown;
   #retries = 0;
   #control = false;
+  #verified = false;
+  #verifying = false;
   #wantControl = false;
   #passive = false;
   #waiting = false;
@@ -187,7 +195,7 @@ export class RelayConnection {
     const positiveInt = /^[1-9][0-9]*$/;
     this.#userId = positiveInt.test(userId) ? Number(userId) : 0;
     this.#deviceId = positiveInt.test(deviceId) ? Number(deviceId) : 0;
-    const scopeKey = `${userId}:${deviceId}`;
+    const scopeKey = deps.scopeKey ?? `${userId}:${deviceId}`;
     this.#store = deviceStore(deps.idb, scopeKey);
     this.history = deviceHistory(deps.idb, scopeKey);
     this.#state = { phase: "connecting", everLive: false, reconnecting: false, emoji: [], name: defaultBrowserName(deps.userAgent) };
@@ -202,6 +210,11 @@ export class RelayConnection {
 
   get host(): HostApi { return this.#mux.host; }
   get transport(): (childId: string) => RpcTransport { return this.#mux.transport; }
+  /** Desktop window muxes share this authenticated link, never the browser's control or handshake channel. */
+  sendMux(message: MuxMessage): boolean {
+    if (this.#state.phase !== "ready" && this.#state.phase !== "readonly") return false;
+    return this.#fromMux(message);
+  }
   /** The relay endpoint this page dials, shown in the right side bar's Connection tab. */
   get address(): string {
     const url = new URL("/cgi/relay", this.#deps.origin);
@@ -428,6 +441,7 @@ export class RelayConnection {
   }
 
   async #ticket(): Promise<string> {
+    if (this.#deps.ticket) return this.#deps.ticket();
     let res = await this.#requestTicket();
     if (res.status === 401) {
       await this.#refreshSession();
@@ -469,7 +483,7 @@ export class RelayConnection {
     }
   }
 
-  #fail(f: Failure): void {
+  #fail(f: RelayFailure): void {
     this.#teardownSocketOnly();
     this.#set({
       phase: f.phase,
@@ -491,6 +505,8 @@ export class RelayConnection {
     this.#socket = null;
     this.#session = null;
     this.#control = false;
+    this.#verified = false;
+    this.#verifying = false;
     this.#waiting = false;
     this.#mux.linkLost();
     if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
@@ -687,7 +703,10 @@ export class RelayConnection {
         return;
       default: {
         const mux = toMux(m);
-        if (mux) this.#mux.receive(mux);
+        if (mux) {
+          this.#mux.receive(mux);
+          this.#deps.receiveMux?.(mux);
+        }
       }
     }
   }
@@ -704,6 +723,22 @@ export class RelayConnection {
     this.#wantControl = false;
     this.#mux.setReadOnly(this.#passive);
     if (this.#needsConfirm) this.#set({ phase: "fingerprint" });
+    else if (this.#deps.verifyInfo && !this.#verified) {
+      if (this.#verifying) return;
+      const generation = this.#generation;
+      this.#verifying = true;
+      this.#set({ phase: "connecting" });
+      void this.#mux.host.info().then((info) => {
+        if (generation !== this.#generation) return;
+        this.#deps.verifyInfo!(info);
+        this.#verified = true;
+        this.#verifying = false;
+        this.#settle();
+      }).catch((e: unknown) => {
+        if (generation !== this.#generation) return;
+        this.#fail(new Failure("error", e instanceof Error ? e.message : undefined));
+      });
+    }
     else if (this.#passive) this.#showReadOnly();
     else if (this.#state.phase !== "ready") this.#set({ phase: "ready" });
   }

@@ -22,7 +22,6 @@
 //   The mux stops reconnecting when the transport is closed, replaced, or the mux is disconnected.
 
 import { FrameAssembler } from "@cgs/wire";
-import type { ModelCompactionCapability } from "../desktop/smart-compact";
 import { isReadOnlyFrame } from "../core/frames";
 import type { ArchivedSession, ChildStatus, HostApi, RpcTransport, Workspace } from "../core/types";
 
@@ -74,28 +73,23 @@ export class RelayMux {
   }
 
   /** The workspace list and its pins belong to the device: only the desktop's mux may edit them (the host refuses anyone else too); a remote client just reads them from `sessions`. */
-  enableWorkspaceEditing(): void {
+  enableWorkspaceEditing(archive = true): void {
     this.host.removeWorkspace = async (cwd) => void (await this.#request("/api/workspace/remove", { cwd }, true));
     this.host.pinWorkspace = async (cwd, pinned) => void (await this.#request("/api/workspace/pin", { cwd, pinned }, true));
     this.host.setActiveWorkspace = async (cwd) => void (await this.#request("/api/workspace/active", { cwd }, true));
+    if (archive) this.enableArchive();
+  }
+
+  enableArchive(): void {
     this.host.archivedSessions = async () =>
       (await this.#request<{ sessions: ArchivedSession[] }>("/api/sessions/archived")).sessions;
     this.host.archiveSession = async (sessionPath, archived, confirmed) =>
       void (await this.#request("/api/sessions/archive", { sessionPath, archived, confirmed }, true));
   }
 
-  /** ADR 0072, desktop only: omitted model declarations are not errors. */
-  async modelCompactionCapability(id: string): Promise<ModelCompactionCapability | undefined> {
-    try {
-      const { capability } = await this.#request<{ capability: ModelCompactionCapability }>(
-        `/api/capabilities?model=${encodeURIComponent(id)}`,
-      );
-      return capability;
-    } catch (e) {
-      if (e instanceof Error && e.message === "capability_not_found") return;
-      throw e;
-    }
-  }
+  /** Passed to the capability-gated desktop files adapter only. */
+  readonly workspaceRequest = (path: string, body: unknown, mutates: boolean): Promise<unknown> =>
+    this.#request(path, body, mutates);
 
   /** HostApi over `req`/`res`, with the same routes and bodies as `bridgeHost` (core/transport.ts). */
   readonly host: HostApi = {

@@ -1,5 +1,5 @@
 // Phase 3 end-to-end verification in real Electron + Xvfb + real sidecar + daemon + patched omp (ADR 0065-0073):
-// 1. ADR 0072: GET /api/capabilities returns cloud auto_compact_threshold, and Settings toggles Smart Compact.
+// 1. ADR 0107: GET /api/capabilities returns the model's policy, and Settings toggles Smart Compact.
 // 2. ADR 0065: Warm standby pool + onTiming push event (`warm: true`) claimed on the second tab in the same workspace.
 // 3. ADR 0066: Multi-tab switching, incognito `--no-session` (zero session file, destroyed on close), and window tear-off.
 // 4. ADR 0069: Session right-click ContextMenu -> Archive -> ArchivePanel restore.
@@ -258,23 +258,23 @@ app.whenReady().then(async () => {
     tabWindows.registerIpc();
     win = createWindow();
 
-    // 1. Login + Smart Compact capabilities + toggle (ADR 0072)
-    await runItem(1, "login, /api/capabilities cloud threshold (ADR 0072), and Smart Compact setting", async () => {
+    await runItem(1, "login, /api/capabilities cloud policy (ADR 0107), and Smart Compact setting", async () => {
       await waitPage(`document.querySelector('[data-host-state="signed-out"]') !== null`, 30000, "login gate");
       await click(".login-btn.primary");
       await waitPage(`document.querySelector('#sidebar') !== null`, 40000, "main UI after login");
       await page(`window.__e2eTimings = []; window.__e2eTimingOff = window.cgsDesktop.host.onEvent((name, data) => { if (name === "timing") window.__e2eTimings.push(data); }); true`);
 
       const cap = await hostRequest("/api/capabilities?model=qwen3-coder");
-      assert(cap.status === 200 && cap.body?.capability?.auto_compact_threshold === 85, `unexpected capability: ${JSON.stringify(cap)}`);
+      assert(cap.status === 200 && cap.body?.capability?.auto_compact?.threshold_percent === 85, `unexpected capability: ${JSON.stringify(cap)}`);
 
       await waitPage(`document.querySelector('#side-user .gear') !== null`, 15000, "settings gear");
       await click("#side-user .gear");
       await waitPage(`document.querySelector('#settings') !== null`, 10000, "settings open");
       await clickByText("#settings-nav .set-nav-item", "Intelligence|智能");
       await waitPage(`document.querySelector('#settings-main .sw') !== null`, 10000, "intelligence switches");
+      assert((await page(`document.querySelector('#settings-main .sw')?.getAttribute("aria-checked")`)) === "true", "Smart Compact did not default on");
       await click("#settings-main .sw");
-      assert((await page(`localStorage.getItem("cgs.smartCompact")`)) === "true", "Smart Compact toggle did not persist");
+      assert((await page(`localStorage.getItem("cgs.smartCompact")`)) === "false", "Smart Compact toggle did not persist");
       await click(".set-back");
       await waitPage(`document.querySelector('#settings') === null`, 10000, "settings closed");
     });

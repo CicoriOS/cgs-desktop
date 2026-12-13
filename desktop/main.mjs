@@ -9,6 +9,7 @@ import { app, BrowserWindow, ClipboardItem, clipboard, crashReporter, dialog, ip
 import packageMetadata from "../package.json" with { type: "json" };
 import { APP_URL, handleAppRequests, registerAppScheme } from "./app-protocol.mjs";
 import { registerArchiveIpc } from "./archive.mjs";
+import { registerRemoteBroker } from "./remote-broker.mjs";
 import { SHELL_SYNC, createCliSync, registerCliSyncIpc, restartConfirmer } from "./cli-sync.mjs";
 import { CORE_CHANNELS, createCoreUpdate, registerCoreUpdateIpc } from "./core-update.mjs";
 import { startDesktopCrashReporter } from "./crash-reporter.mjs";
@@ -312,6 +313,7 @@ registerWorkspaceIpc(ipcMain);
 // Session archive/trash (ADR 0069): the host validates and main moves the file to the OS trash; the page never names a file.
 registerArchiveIpc(ipcMain, { shell, requestHost });
 if (!demo) {
+  registerRemoteBroker({ ipcMain, BrowserWindow, mainWindows, url });
   registerReportIpc({
     ipcMain,
     BrowserWindow,

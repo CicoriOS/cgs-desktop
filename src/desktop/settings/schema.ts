@@ -146,7 +146,7 @@ export const PAGES: Page[] = [
     sections: [
       {
         title: "set.sec.compaction",
-        rows: [toggle("set.row.autoCompact", false)],
+        rows: [toggle("set.row.autoCompact", true)],
       },
       {
         title: "set.sec.memory",

@@ -416,6 +416,7 @@ export function startResident({
       }
       const target = {
         id: typeof payload.childId === "string" ? payload.childId : "",
+        ...(typeof payload.deviceKey === "string" ? { deviceKey: payload.deviceKey } : {}),
         ...(typeof payload.tabId === "string" ? { tabId: payload.tabId } : {}),
         ...(typeof payload.sessionPath === "string" ? { sessionPath: payload.sessionPath } : {}),
         ...(typeof payload.cwd === "string" ? { cwd: payload.cwd } : {}),

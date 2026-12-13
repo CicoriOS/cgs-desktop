@@ -47,6 +47,8 @@ export interface AttentionEvent {
 }
 
 export interface TabRuntimeDeps {
+  deviceKey?: string;
+  initialWorkspaces?: Workspace[];
   connect: (childId: string) => RpcTransport;
   host: HostApi;
   autoCompact?: ClientOptions["autoCompact"];
@@ -57,12 +59,14 @@ export interface TabRuntimeDeps {
   activity?: PluginActivityReporter;
   /** ADR 0084 §3: notifies the desktop shell when a background tab or unfocused window receives an interactive dialog. */
   onAttention?: (event: AttentionEvent) => void;
+  onFinished?: (tab: TabSession) => void;
 }
 let tabSeq = 0;
 const newTabId = () => `t${Date.now().toString(36)}-${++tabSeq}-${Math.random().toString(36).slice(2, 6)}`;
 
 /** One tab's independent conversation, draft and view anchors (ADR 0066 §2.2). */
 export class TabSession {
+  readonly deviceKey?: string;
   readonly id: string;
   readonly incognito: boolean;
   readonly draft: DraftController;
@@ -84,6 +88,7 @@ export class TabSession {
   suspended = false;
 
   constructor(init: TabInit, deps: TabRuntimeDeps) {
+    this.deviceKey = deps.deviceKey;
     this.id = init.id ?? newTabId();
     this.incognito = init.incognito === true;
     this.cwd = init.cwd;
@@ -97,7 +102,7 @@ export class TabSession {
     const options: ClientOptions = {
       draftFirst: true,
       rawLog: false,
-      reportStreamErrors: !this.incognito && !!desktop?.report,
+      reportStreamErrors: !deps.deviceKey && !this.incognito && !!desktop?.report,
       ...(this.incognito ? { incognito: true } : {}),
       ...(deps.autoCompact ? { autoCompact: deps.autoCompact } : {}),
       ...(deps.safeguardLanguage ? { safeguardLanguage: deps.safeguardLanguage } : {}),
@@ -107,7 +112,7 @@ export class TabSession {
     if (!this.incognito) {
       if (init.mode === "session" && init.sessionPath) void this.client.actions.openSession(init.sessionPath, init.cwd);
       else if (init.mode === "new" && init.cwd) void this.client.actions.newSession(init.cwd);
-      else if (init.mode === "restore" && init.sessionPath) void this.client.actions.openSession(init.sessionPath, init.cwd);
+      else if (init.mode === "restore" && init.sessionPath) void this.client.actions.openSession(init.sessionPath, init.cwd, false);
       else if (init.mode === "restore" && init.cwd) void this.client.actions.newSession(init.cwd);
     }
   }
@@ -166,6 +171,7 @@ export class TabSession {
   /** The transferable state a tear-off/merge carries. Never called for incognito tabs. */
   payload(): TabWindowPayload {
     return {
+      ...(this.deviceKey ? { deviceKey: this.deviceKey } : {}),
       tabId: this.id,
       cwd: this.cwd,
       ...(this.sessionPath ? { sessionPath: this.sessionPath } : {}),
@@ -187,6 +193,10 @@ export class TabSession {
  * `/api/children`, `/api/sessions` and `/api/account`, so N tabs still make one poll each.
  */
 export class AppRuntime {
+  readonly deviceKey?: string;
+  sideOpen?: boolean;
+  #foreground = true;
+  #onFinished?: TabRuntimeDeps["onFinished"];
   readonly tabs: TabSession[] = [];
   activeId = "";
   readonly tabWindow: boolean;
@@ -232,12 +242,15 @@ export class AppRuntime {
   #lastActiveCwd = "";
   #onFocus = () => {
     this.#focused = true;
+    if (!this.#foreground) return;
     if (this.active) this.#markTabRead(this.active);
     this.touchActiveWorkspace();
   };
   #onBlur = () => { this.#focused = false; };
 
   constructor(deps: TabRuntimeDeps) {
+    this.deviceKey = deps.deviceKey;
+    this.#onFinished = deps.onFinished;
     this.#connect = deps.connect;
     this.#rawHost = deps.host;
     this.#tabsApi = deps.tabs;
@@ -246,7 +259,7 @@ export class AppRuntime {
     this.#activity = deps.activity;
     this.#onAttention = deps.onAttention;
     this.tabWindow = deps.tabWindow === true;
-    if (!this.tabWindow && typeof deps.host.archiveSession === "function") this.#autoArchive = createAutoArchiver(deps.host);
+    if (!deps.deviceKey && !this.tabWindow && typeof deps.host.archiveSession === "function") this.#autoArchive = createAutoArchiver(deps.host);
     this.host = this.#makeHost();
     this.#stopAccountWatch = deps.host.watchAccount?.((account) => {
       this.#account = account ?? undefined;
@@ -265,14 +278,36 @@ export class AppRuntime {
       window.addEventListener("blur", this.#onBlur);
     }
     this.#timers.push(
-      setInterval(() => void this.#refreshChildren(), CHILD_POLL_MS),
-      setInterval(() => void this.#refreshSessions(), SESSION_POLL_MS),
-      setInterval(() => void this.#refreshAccount(), ACCOUNT_POLL_MS),
+      setInterval(() => void this.#refreshChildren().catch(() => {}), CHILD_POLL_MS),
+      setInterval(() => void this.#refreshSessions().catch(() => {}), SESSION_POLL_MS),
+      setInterval(() => void this.#refreshAccount().catch(() => {}), ACCOUNT_POLL_MS),
       setInterval(() => this.#sweep(), SWEEP_MS),
     );
-    void this.#refreshChildren();
-    void this.#refreshSessions();
-    void this.#refreshAccount();
+    if (deps.initialWorkspaces) {
+      this.#workspaces = deps.initialWorkspaces;
+      this.#workspacesLoaded = true;
+      this.#sessionsAt = Date.now();
+      void this.#refreshChildren().catch(() => {});
+    } else this.refresh();
+    void this.#refreshAccount().catch(() => {});
+  }
+
+  /** Losing window focus and switching to a different device both leave running tasks alive. */
+  setForeground(active: boolean): void {
+    this.#foreground = active;
+    this.#activity?.select(active ? this.activeId : "");
+    if (active && this.active) this.activate(this.activeId);
+  }
+
+  snapshot() {
+    return { tabs: this.tabs.map((tab) => tab.payload()), activeId: this.activeId, closed: this.#closed, sideOpen: this.sideOpen };
+  }
+
+  restore(snapshot: ReturnType<AppRuntime["snapshot"]>): void {
+    this.sideOpen = snapshot.sideOpen;
+    this.#closed = snapshot.closed;
+    for (const payload of snapshot.tabs) this.receive(payload);
+    this.activate(snapshot.activeId);
   }
 
   get version(): number {
@@ -307,6 +342,7 @@ export class AppRuntime {
   /** Starts the window: the tab it was torn off with, or the usual "most recent conversation" first tab. */
   start(initial?: TabWindowPayload): void {
     if (initial) {
+      if (initial.deviceKey !== this.deviceKey) throw new Error("wrong_device");
       this.create({
         id: initial.tabId,
         cwd: initial.cwd,
@@ -316,7 +352,7 @@ export class AppRuntime {
         scrollTop: initial.scrollTop,
         right: initial.right,
         autoFollow: initial.autoFollow,
-        mode: initial.incognito ? "incognito" : initial.sessionPath ? "session" : "restore",
+        mode: initial.incognito ? "incognito" : "restore",
       });
     } else {
       this.create({ cwd: "", mode: "auto" });
@@ -325,6 +361,7 @@ export class AppRuntime {
   }
 
   create(init: TabInit): TabSession {
+    if (this.deviceKey && init.incognito) throw new Error("desktop_only");
     // One conversation, one tab (ADR 0066 §3.3): a second open of the same file activates the tab that has it instead.
     if (init.sessionPath && !init.incognito) {
       const open = this.tabs.find((tab) => tab.sessionPath === init.sessionPath);
@@ -334,6 +371,7 @@ export class AppRuntime {
       }
     }
     const tab = new TabSession(init, {
+      deviceKey: this.deviceKey,
       connect: this.#connect,
       host: this.host,
       autoCompact: this.#autoCompact,
@@ -404,7 +442,8 @@ export class AppRuntime {
     if (this.#opening.has(sessionPath)) return;
     this.#opening.add(sessionPath);
     try {
-      if (this.#tabsApi && await this.#tabsApi.findSession(sessionPath).catch(() => false)) return;
+      if (this.#tabsApi && await this.#tabsApi.findSession(sessionPath, this.deviceKey).catch(() => false)) return;
+      if (this.#disposed) return;
       this.create({ cwd, sessionPath, mode: "session" });
     } finally {
       this.#opening.delete(sessionPath);
@@ -413,6 +452,7 @@ export class AppRuntime {
 
   /** A tab received from another window (ADR 0066 §5.1). */
   receive(payload: TabWindowPayload, index?: number): void {
+    if (payload.deviceKey !== this.deviceKey || (payload.incognito && this.deviceKey)) throw new Error("wrong_device");
     const existing = this.tabs.find((tab) => tab.id === payload.tabId);
     if (existing) {
       this.activate(existing.id);
@@ -434,9 +474,10 @@ export class AppRuntime {
         scrollTop: payload.scrollTop,
         autoFollow: payload.autoFollow,
         right: payload.right,
-        mode: payload.incognito ? "incognito" : payload.sessionPath ? "session" : "restore",
+        mode: payload.incognito ? "incognito" : "restore",
       },
       {
+        deviceKey: this.deviceKey,
         connect: this.#connect,
         host: this.host,
         autoCompact: this.#autoCompact,
@@ -535,8 +576,8 @@ export class AppRuntime {
       return true;
     }
     if (!this.#tabsApi) return false;
-    if (await this.#tabsApi.findSession(sessionPath).catch(() => false)) return true;
-    return this.#tabsApi.tearOff({ tabId: newTabId(), cwd, sessionPath }).catch(() => false);
+    if (await this.#tabsApi.findSession(sessionPath, this.deviceKey).catch(() => false)) return true;
+    return this.#tabsApi.tearOff({ tabId: newTabId(), cwd, sessionPath, deviceKey: this.deviceKey }).catch(() => false);
   }
 
   /** ADR 0074 `session:control`: select a known tab/child, or put text in the selected tab's draft. Never sends. */
@@ -567,8 +608,8 @@ export class AppRuntime {
 
   /** Refreshes the shared workspace/child/account picture now (after a pin, remove, restore or trash). */
   refresh(): void {
-    void this.#refreshSessions();
-    void this.#refreshChildren();
+    void this.#refreshSessions().catch(() => {});
+    void this.#refreshChildren().catch(() => {});
   }
 
   /** An import may have landed after an in-flight sidebar poll began. Fetch again after that poll. */
@@ -584,7 +625,7 @@ export class AppRuntime {
 
   /** The focusable workspace of the active tab, for `POST /api/workspace/active` (desktop only, never incognito). */
   touchActiveWorkspace(): void {
-    if (!this.#focused) return;
+    if (!this.#focused || !this.#foreground) return;
     const tab = this.active;
     if (tab?.incognito) return;
     const cwd = tab?.state.activeCwd || tab?.cwd || this.#workspaces[0]?.cwd;
@@ -627,6 +668,7 @@ export class AppRuntime {
       this.#reportTimer = undefined;
       this.#tabsApi?.report({
         tabs: this.tabs.map((tab) => ({
+          ...(this.deviceKey ? { deviceKey: this.deviceKey } : {}),
           tabId: tab.id,
           cwd: tab.cwd,
           ...(tab.sessionPath ? { sessionPath: tab.sessionPath } : {}),
@@ -710,7 +752,7 @@ export class AppRuntime {
       liveKeys.add(child.id);
       if (child.sessionPath) liveKeys.add(child.sessionPath);
       const isActiveTab = Boolean(
-        this.#focused &&
+        this.#foreground && this.#focused &&
           active &&
           ((activeChildId && child.id === activeChildId) || (activeSessionPath && child.sessionPath === activeSessionPath)),
       );
@@ -758,9 +800,10 @@ export class AppRuntime {
     tab.syncIdentity();
     if (!tab.busy()) tab.idleSince = tab.idleSince || Date.now();
     else tab.idleSince = 0;
-    const isActive = tab.id === this.activeId;
+    const isActive = this.#foreground && tab.id === this.activeId;
     tab.noteActivity(isActive);
     const windowActive = typeof document === "undefined" ? true : document.visibilityState === "visible" && document.hasFocus();
+    if ((!isActive || !windowActive) && previous.run.streaming && !state.run.streaming && !state.loading && state.connection === "ready") this.#onFinished?.(tab);
     let seen = this.#notifiedDialogs.get(tab.id);
     const openIds = new Set(tab.state.dialogs.map((d) => d.id));
     if (seen) {

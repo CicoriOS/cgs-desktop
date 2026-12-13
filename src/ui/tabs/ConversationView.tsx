@@ -133,7 +133,10 @@ export function ConversationView({ active = true, dialogActive, tab, ui, onClose
     pinToBottom(el);
   }, [pinToBottom]);
 
+  const lastSubagent = useRef(activeSubagent);
   useEffect(() => {
+    if (lastSubagent.current === activeSubagent) return;
+    lastSubagent.current = activeSubagent;
     const el = scrollerRef.current;
     if (!el) return;
     if (activeSubagent) {
@@ -242,14 +245,17 @@ export function ConversationView({ active = true, dialogActive, tab, ui, onClose
     };
   }, [tab, empty, noWorkspace, activeSubagent, pinToBottom, syncBottomButton]);
 
+  const restored = useRef<string | undefined>(undefined);
   const lastSession = useRef(session);
   if (lastSession.current !== session) {
     lastSession.current = session;
-    autoFollowRef.current = true;
-    if (tab) tab.autoFollow = true;
+    // The initial hydration of a transferred tab must not wipe its saved scroll anchor.
+    if (!tab || tab.autoFollow || restored.current === tab.id) {
+      autoFollowRef.current = true;
+      if (tab) tab.autoFollow = true;
+    }
   }
 
-  const restored = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (!el || empty || noWorkspace) return;

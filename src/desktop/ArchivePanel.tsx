@@ -199,9 +199,9 @@ export function ArchivePanel({ api, onClose, onOpenSession, onSessionsChanged, o
                         <button type="button" className="archive-restore" disabled={busyPath === row.sessionPath} onClick={() => void restore(row)}>
                           {t(busyPath === row.sessionPath ? "archive.restoring" : "archive.restore")}
                         </button>
-                        <button type="button" className="archive-trash" onClick={() => setTrashRow(row)}>
+                        {api.trash && <button type="button" className="archive-trash" onClick={() => setTrashRow(row)}>
                           {t("archive.trash")}
-                        </button>
+                        </button>}
                       </div>
                     </div>
                   ))}
@@ -211,10 +211,10 @@ export function ArchivePanel({ api, onClose, onOpenSession, onSessionsChanged, o
           </div>
         </section>
       </div>
-      {trashRow && (
+      {trashRow && api.trash && (
         <TrashSessionDialog
           request={{ sessionPath: trashRow.sessionPath, cwd: trashRow.cwd, title: trashRow.title, active: open.has(trashRow.sessionPath) }}
-          onConfirm={(sessionPath) => api.trash(sessionPath).then(() => {})}
+          onConfirm={(sessionPath) => api.trash!(sessionPath).then(() => {})}
           onCancel={() => setTrashRow(undefined)}
           onTrashed={(sessionPath) => {
             const cwd = trashRow.cwd;

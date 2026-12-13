@@ -12,7 +12,7 @@ export interface ArchiveApi {
   /** `confirmed` is the answer to a `session_busy` refusal from the host (the user agreed to archive a running session). */
   setArchived(sessionPath: string, archived: boolean, confirmed?: boolean): Promise<void>;
   /** Electron main validates the path, calls `/api/sessions/trash-prepare` itself, then moves the canonical file to the OS trash. */
-  trash(sessionPath: string): Promise<{ sessionPath: string }>;
+  trash?(sessionPath: string): Promise<{ sessionPath: string }>;
 }
 
 export type ArchiveChange = { kind: "restore" | "trash"; sessionPath: string; cwd: string };
@@ -37,12 +37,13 @@ export function desktopArchiveBridge(): ArchiveBridge | undefined {
  * The `ArchiveApi` the app edge injects into the panel and menus: host routes for list/write, the Electron bridge for the
  * trash (main does its own trash-prepare). Undefined when this build or host has no archive capability.
  */
-export function createArchiveApi(host: ArchiveHost, bridge: ArchiveBridge | undefined = desktopArchiveBridge()): ArchiveApi | undefined {
-  if (!host.archivedSessions || !host.archiveSession || !bridge) return undefined;
+export function createArchiveApi(host: ArchiveHost, bridge: ArchiveBridge | null | undefined = desktopArchiveBridge()): ArchiveApi | undefined {
+  // Explicit null selects remote archive: it must never consult the local trash bridge.
+  if (!host.archivedSessions || !host.archiveSession || bridge === undefined) return undefined;
   return {
     list: () => host.archivedSessions!(),
     setArchived: (sessionPath, archived, confirmed) => host.archiveSession!(sessionPath, archived, confirmed),
-    trash: (sessionPath) => bridge.trash(sessionPath),
+    ...(bridge && { trash: (sessionPath: string) => bridge.trash(sessionPath) }),
   };
 }
 

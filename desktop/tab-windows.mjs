@@ -53,6 +53,7 @@ export function sanitizeTabPayload(value) {
   const cwd = cleanString(value.cwd, MAX_PATH);
   const sessionPath = cleanString(value.sessionPath, MAX_PATH);
   const incognito = value.incognito === true;
+  if (value.deviceKey !== undefined && (typeof value.deviceKey !== "string" || !value.deviceKey || value.deviceKey.length > MAX_PATH || incognito)) return undefined;
   if (!tabId || sessionPath === "" || (cwd === undefined && !incognito)) return undefined;
   const draft = value.draft && typeof value.draft === "object" ? value.draft : undefined;
   const images = [];
@@ -75,6 +76,7 @@ export function sanitizeTabPayload(value) {
   return {
     tabId,
     cwd: cwd ?? "",
+    ...(value.deviceKey ? { deviceKey: value.deviceKey } : {}),
     ...(sessionPath ? { sessionPath } : {}),
     ...(incognito ? { incognito: true } : {}),
     ...(draft
@@ -98,6 +100,7 @@ export function sanitizeTabReport(value) {
     tabs.push({
       tabId,
       cwd: cleanString(raw.cwd, MAX_PATH) ?? "",
+      ...(raw.deviceKey !== undefined ? { deviceKey: raw.deviceKey } : {}),
       ...(sessionPath ? { sessionPath } : {}),
       ...(raw.incognito === true ? { incognito: true } : {}),
       ...(cleanString(raw.title, MAX_TITLE) ? { title: cleanString(raw.title, MAX_TITLE) } : {}),
@@ -170,11 +173,11 @@ export function createTabWindows({ ipcMain, screen, createWindow }) {
     return true;
   }
 
-  function findSession(sessionPath) {
+  function findSession(sessionPath, deviceKey) {
     if (typeof sessionPath !== "string" || !sessionPath) return undefined;
     for (const entry of windows.values()) {
       if (!isAlive(entry)) continue;
-      const tab = entry.tabs.find((row) => !row.incognito && row.sessionPath === sessionPath);
+      const tab = entry.tabs.find((row) => !row.incognito && row.deviceKey === deviceKey && row.sessionPath === sessionPath);
       if (tab) return { entry, tab };
     }
     return undefined;
@@ -247,8 +250,8 @@ export function createTabWindows({ ipcMain, screen, createWindow }) {
       entry.tabs = clean.tabs;
       entry.activeId = clean.activeId;
     });
-    ipcMain.handle(TAB_CHANNELS.findSession, (_event, sessionPath) => {
-      const found = findSession(sessionPath);
+    ipcMain.handle(TAB_CHANNELS.findSession, (_event, sessionPath, deviceKey) => {
+      const found = findSession(sessionPath, deviceKey);
       if (!found) return false;
       focusWindow(found.entry);
       safeSend(found.entry.win.webContents, TAB_CHANNELS.activate, found.tab.tabId);

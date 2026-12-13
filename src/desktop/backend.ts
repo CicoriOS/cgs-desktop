@@ -86,7 +86,7 @@ export function createDesktopBackend(link: DesktopHost = requiredHost()): Deskto
   });
   const settings = createSettingsApi(link);
   if (settings) host.settings = settings;
-  return { connect: mux.transport, host, autoCompact: smartCompactPolicy((id) => mux.modelCompactionCapability(id)) };
+  return { connect: mux.transport, host, autoCompact: smartCompactPolicy() };
 }
 
 function requiredHost(): DesktopHost {

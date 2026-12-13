@@ -1,6 +1,21 @@
 import type { hostZh } from "./host.zh";
 
 export const hostEn: Record<keyof typeof hostZh, string> = {
+  "remote.switch": "Switch work device",
+  "remote.local": "This computer",
+  "remote.online": "Online",
+  "remote.offline": "Offline",
+  "remote.off": "Remote access off",
+  "remote.unavailable": "Device unavailable or access denied",
+  "remote.old": "Core update required",
+  "remote.upgrade": "Cannot verify core compatibility on {name} ({version}). Run cgs update on that device, then reconnect.",
+  "remote.retry": "Couldn't refresh devices. Click to retry.",
+  "remote.relay": "Relay",
+  "remote.p2p": "Direct",
+  "remote.reconnecting": "Reconnecting",
+  "remote.readonly": "Read only",
+  "remote.finished": "Task complete",
+  "remote.path": "Use a path on the remote device. Local file references are unavailable.",
   "host.starting.title": "Starting the local service…",
   "host.starting.body": "Connecting to the local CGS backend.",
   "host.missing.title": "The local CGS CLI was not found",

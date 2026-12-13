@@ -9,6 +9,8 @@ export interface LinkMark {
 
 /** What this page's link to the device looks like, for the right side bar's Connection tab. Absent outside the Connect page. */
 export interface LinkSnapshot {
+  deviceName?: string;
+  files?: boolean;
   /** The path the session actually uses; undefined before the first ready and while the link is down. */
   mode?: "p2p" | "relay";
   /** Where traffic goes: the P2P peer's `ip:port proto` when the path is P2P, the relay endpoint only over the relay. */

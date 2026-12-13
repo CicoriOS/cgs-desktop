@@ -1,6 +1,7 @@
 import { ArrowRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useActions } from "./client-context";
+import { useLink } from "./link-context";
 import { baseName, cx, isWindowsPath } from "./format";
 import { FolderIcon } from "./icons";
 import { useT } from "../i18n";
@@ -35,6 +36,7 @@ export function WorkspaceDialog({ onClose, onAddWorkspace }: { onClose: () => vo
 export function WorkspacePicker({ onClose, onAddWorkspace }: { onClose?: () => void; onAddWorkspace?: (cwd: string) => void }) {
   const t = useT();
   const actions = useActions();
+  const target = useLink()?.deviceName;
   const [value, setValue] = useState("");
   const [entries, setEntries] = useState<string[]>([]);
   const input = useRef<HTMLInputElement>(null);
@@ -101,6 +103,7 @@ export function WorkspacePicker({ onClose, onAddWorkspace }: { onClose?: () => v
   return (
     <>
       <div className="ws-card" role="dialog" aria-label={t("ws.aria")}>
+        {target && <p className="muted">{target} · {t("remote.path")}</p>}
         <div className="ws-input">
         <input
           ref={input}

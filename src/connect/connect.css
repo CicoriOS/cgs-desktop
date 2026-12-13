@@ -46,29 +46,6 @@
   color: var(--text);
 }
 
-.connect-controls {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  margin-inline-start: auto;
-}
-
-.connect-controls button {
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-  color: var(--muted);
-}
-
-.connect-controls button:hover {
-  color: var(--text);
-  background: var(--hover);
-}
-
-.connect-theme {
-  font-size: 18px;
-}
-
 .connect-card h1 {
   margin: 4px 0 0;
   font-size: 20px;

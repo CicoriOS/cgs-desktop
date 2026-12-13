@@ -198,7 +198,11 @@ test("createArchiveApi composes host routes with the Electron trash bridge and d
   await expect(api!.list()).resolves.toBe(rows);
   await api!.setArchived("/s/a.jsonl", true, true);
   expect(host.archiveSession).toHaveBeenCalledWith("/s/a.jsonl", true, true);
-  await expect(api!.trash("/s/a.jsonl")).resolves.toEqual({ sessionPath: "/s/a.jsonl" });
+  await expect(api!.trash!("/s/a.jsonl")).resolves.toEqual({ sessionPath: "/s/a.jsonl" });
+  const remote = createArchiveApi(host, null);
+  expect(remote?.trash).toBeUndefined();
+  await remote!.setArchived("/s/b.jsonl", false);
+  expect(host.archiveSession).toHaveBeenCalledWith("/s/b.jsonl", false, undefined);
   expect(createArchiveApi({ archivedSessions: host.archivedSessions }, bridge)).toBeUndefined();
   expect(createArchiveApi(host, undefined)).toBeUndefined();
 });

@@ -174,67 +174,106 @@ test("Inject now does not cut a queued turn that has already started", async () 
   expect(c.getState().turns.at(-1)?.user.text).toBe("next");
 });
 
-test("desktop auto compaction uses the cloud threshold and waits after compaction for new growth", async () => {
-  const policy = smartCompactPolicy(async () => ({ input: ["text", "image"], auto_compact_threshold: 40 }));
-  const { t, c } = await connected(0, { autoCompact: { ...policy, enabled: () => true } });
-  const model = { id: "m", provider: "cgs-openai" };
-  t.push({ type: "model_changed" });
-  t.respond("get_state", { model });
+const fallbackLabel = () => t("compact.auto.usedFallback");
+
+test("desktop smart compact syncs preference, true reopen, model changes, and host progress events", async () => {
+  const listeners = new Set<() => void>();
+  let enabled = true;
+  const autoCompact = {
+    enabled: () => enabled,
+    subscribe: (listener: () => void) => (listeners.add(listener), () => listeners.delete(listener)),
+  };
+  const toggle = (next: boolean) => {
+    enabled = next;
+    for (const listener of listeners) listener();
+  };
+  const policyFrames = (socket: ReturnType<typeof fakeTransport>) =>
+    socket.sent.filter((f) => f.type === "set_smart_compact").map(({ enabled: on, reopen }) => ({ enabled: on, reopen }));
+
+  const { t, c } = await connected(0, { autoCompact });
+  expect(policyFrames(t)).toEqual([]);
+
+  t.push({ type: "cgs_control", childId: "a", you: true });
+  expect(policyFrames(t)).toEqual([{ enabled: true, reopen: false }]);
+
+  // Stream reconnect on the same attachment does not report a user reopen.
+  t.open();
+  t.respond("set_title_language");
+  t.respond("get_state", { model: { provider: "p", id: "m", name: "M" }, isStreaming: false });
   await tick();
-  function settle(text: string) {
-    t.push({ type: "agent_start" });
-    t.push({ type: "message_start", message: { role: "user", content: text } });
-    t.push({ type: "prompt_result", status: "completed" });
-    t.push({ type: "session_settled" });
-    t.respond("get_state", { model });
-  }
-  const commands = () => t.sent.filter((f) => f.type === "prompt").map((f) => f.message);
-  settle("below the cloud threshold");
-  t.respond("get_session_stats", { contextUsage: { tokens: 39_999, contextWindow: 100_000 } });
+  t.respond("get_entries", { entries: [], leafId: null });
   await tick();
-  expect(commands()).toEqual([]);
-  settle("at the threshold");
-  t.respond("get_session_stats", { contextUsage: { tokens: 40_000, contextWindow: 100_000 } });
-  await tick();
-  expect(commands()).toEqual(["/compact snapcompact"]);
-  expect(c.getState().autoCompactReason).toContain("40%");
-  t.respond("prompt");
-  t.push({ type: "command_output", text: "Compaction failed: synthetic encoding error" });
-  expect(commands()).toEqual(["/compact snapcompact", "/compact soft"]);
-  t.respond("prompt");
-  t.push({ type: "command_output", text: "Compaction complete. Tokens: 40000 -> 40000 (saved 0)." });
-  t.respond("get_state", { model });
-  t.push({ type: "session_settled" });
+  t.push({ type: "cgs_control", childId: "a", you: true });
+  expect(policyFrames(t)).toEqual([
+    { enabled: true, reopen: false },
+    { enabled: true, reopen: false },
+  ]);
+
+  // Host progress frames drive compacting indicator and outcome toasts.
+  t.push({ type: "smart_compact", phase: "start", reason: "tools", mode: "snapcompact" });
+  expect(c.getState().compacting).toBe(true);
+  expect(c.getState().autoCompactReason).toBeTruthy();
+  t.push({ type: "smart_compact", phase: "end", reason: "tools", mode: "soft", fallback: true, success: true });
+  expect(c.getState().compacting).toBe(false);
   expect(c.getState().autoCompactReason).toBeUndefined();
-  expect(t.sent.filter((f) => f.type === "get_session_stats")).toHaveLength(2);
-  settle("new round without growth");
-  t.respond("get_session_stats", { contextUsage: { tokens: 40_000, contextWindow: 100_000 } });
+  expect(c.getState().toast?.text).toContain(fallbackLabel());
+  t.respond("get_state", { model: { provider: "p", id: "m", name: "M" }, isStreaming: false });
+
+  // Cross-window/live toggle revokes and re-grants without reopen.
+  toggle(false);
+  expect(policyFrames(t).at(-1)).toEqual({ enabled: false, reopen: false });
+  toggle(true);
+  expect(policyFrames(t).at(-1)).toEqual({ enabled: true, reopen: false });
+
+  // Losing write control blocks remote smart_compact feedback and re-syncs when control returns.
+  t.push({ type: "cgs_control", childId: "a", controller: { name: "Phone", kind: "remote" }, you: false });
+  t.push({ type: "smart_compact", phase: "start", reason: "context", mode: "soft" });
+  expect(c.getState().compacting).toBe(false);
+  t.push({ type: "cgs_control", childId: "a", you: true });
+  expect(policyFrames(t).at(-1)).toEqual({ enabled: true, reopen: false });
+
+  // Switching to Instant revokes ordinary policy; switching back grants it again.
+  t.push({ type: "model_changed" });
+  t.respond("get_state", { model: { provider: "cgs-openai", id: "cgs-instant", capabilities: { instant: true } } });
   await tick();
-  expect(commands()).toHaveLength(2);
-  settle("new round with growth");
-  t.respond("get_session_stats", { contextUsage: { tokens: 40_001, contextWindow: 100_000 } });
+  expect(policyFrames(t).at(-1)).toEqual({ enabled: false, reopen: false });
+  t.push({ type: "model_changed" });
+  t.respond("get_state", { model: { provider: "p", id: "m2" } });
   await tick();
-  expect(commands()).toHaveLength(3);
+  expect(policyFrames(t).at(-1)).toEqual({ enabled: true, reopen: false });
+
+  // User opening an existing session marks reopen=true once, while restore passes reopen=false.
+  await c.actions.openSession("/existing.jsonl", "/work");
+  t.open();
+  t.respond("set_title_language");
+  t.respond("get_state", { model: { provider: "p", id: "m2" }, sessionFile: "/existing.jsonl", isStreaming: false });
+  await tick();
+  t.respond("get_entries", { entries: [], leafId: null });
+  await tick();
+  t.push({ type: "cgs_control", childId: "a", you: true });
+  expect(policyFrames(t).at(-1)).toEqual({ enabled: true, reopen: true });
+
+  await c.actions.openSession("/restored.jsonl", "/work", false);
+  t.open();
+  t.respond("set_title_language");
+  t.respond("get_state", { model: { provider: "p", id: "m2" }, sessionFile: "/restored.jsonl", isStreaming: false });
+  await tick();
+  t.respond("get_entries", { entries: [], leafId: null });
+  await tick();
+  t.push({ type: "cgs_control", childId: "a", you: true });
+  expect(policyFrames(t).at(-1)).toEqual({ enabled: true, reopen: false });
 });
 
-test.each(["web", "disabled", "viewer", "aborted", "queued"])("auto compaction never requests stats for %s", async (kind) => {
-  const policy = smartCompactPolicy(async () => undefined);
-  const { t } = await connected(0, kind === "web" ? undefined : { autoCompact: { ...policy, enabled: () => kind !== "disabled" } });
-  t.push({ type: "agent_start" });
-  t.push({ type: "message_start", message: { role: "user", content: "normal prompt" } });
-  if (kind === "viewer") t.push({ type: "cgs_control", childId: "a", controller: { name: "Phone", kind: "remote" }, you: false });
-  if (kind === "queued") t.push({ type: "queue_update", steering: ["next"], followUp: [] });
-  t.push({ type: "prompt_result", status: kind === "aborted" ? "aborted" : "completed" });
-  t.push({ type: "session_settled" });
-  expect(t.sent.some((f) => f.type === "get_session_stats")).toBe(false);
-});
+test("PWA and viewer clients never send set_smart_compact or schedule local compaction", async () => {
+  const web = await connected(0);
+  web.t.push({ type: "cgs_control", childId: "a", you: true });
+  web.t.push({ type: "smart_compact", phase: "start", reason: "context", mode: "soft" });
+  expect(web.t.sent.some((f) => f.type === "set_smart_compact" || f.type === "get_session_stats")).toBe(false);
+  expect(web.c.getState().compacting).toBe(false);
 
-test("custom model compaction uses runtime modality and only the local thresholds", async () => {
-  const policy = smartCompactPolicy(async () => ({ input: ["image"], auto_compact_threshold: 1 }));
-  const model = { id: "m", provider: "custom", name: "A custom model" };
-  expect(await policy.decide(model, 400_000, 800_000)).toBeUndefined();
-  expect(await policy.decide(model, 400_001, 2_000_000)).toMatchObject({ mode: "soft" });
-  expect(await policy.decide({ ...model, input: ["text", "image"] }, 400_001, 800_000)).toMatchObject({ mode: "snapcompact" });
+  const viewer = await connected(0, { autoCompact: smartCompactPolicy() });
+  viewer.t.push({ type: "cgs_control", childId: "a", controller: { name: "Phone", kind: "remote" }, you: false });
+  expect(viewer.t.sent.some((f) => f.type === "set_smart_compact")).toBe(false);
 });
 
 const instantModel = { provider: "cgs-openai", id: "cgs-instant", capabilities: { instant: true } };
@@ -312,13 +351,13 @@ test.each(["instant_request_in_progress", "instant_budget_paused", "instant_rech
 );
 
 test("Instant suppresses desktop compaction scheduling and ignores thinking changes", async () => {
-  const { t, c } = await connectedInstant({ autoCompact: { enabled: () => true, decide: async () => ({ mode: "soft", percent: 95 }) } });
+  const { t, c } = await connectedInstant({ autoCompact: { enabled: () => true, subscribe: () => () => {} } });
   await c.actions.setThinking("high");
   t.push({ type: "agent_start" });
   t.push({ type: "message_start", message: { role: "user", content: "instant prompt" } });
   t.push({ type: "prompt_result", status: "completed" });
   t.push({ type: "session_settled" });
-  expect(t.sent.some((f) => f.type === "get_session_stats" || f.type === "set_thinking_level")).toBe(false);
+  expect(t.sent.some((f) => f.type === "set_smart_compact" || f.type === "get_session_stats" || f.type === "set_thinking_level")).toBe(false);
 });
 
 test("an exhausted snapshot blocks submission with a preserved draft; reset permits the next explicit submission", async () => {

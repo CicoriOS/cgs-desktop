@@ -1,6 +1,21 @@
 // Strings of the desktop startup and link pages (src/desktop/state.tsx, src/desktop/gate.tsx). Same pattern as
 // settings.zh.ts: the English file is typed against this one.
 export const hostZh = {
+  "remote.switch": "切换工作设备",
+  "remote.local": "本机",
+  "remote.online": "在线",
+  "remote.offline": "离线",
+  "remote.off": "未启用远程连接",
+  "remote.unavailable": "设备不可用或无权限",
+  "remote.old": "需升级核心",
+  "remote.upgrade": "无法确认 {name} 的核心兼容性（{version}）。请在目标设备执行 cgs update 后重新连接。",
+  "remote.retry": "未能刷新设备列表，点击重试",
+  "remote.relay": "中继",
+  "remote.p2p": "直连",
+  "remote.reconnecting": "重连中",
+  "remote.readonly": "只读",
+  "remote.finished": "任务已完成",
+  "remote.path": "请输入目标设备上的路径，不能引用本机文件。",
   "host.starting.title": "正在启动本地服务…",
   "host.starting.body": "正在连接本机 CGS 后台。",
   "host.missing.title": "找不到本机 CGS",

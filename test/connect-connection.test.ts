@@ -276,21 +276,15 @@ test("a revoked saved browser returns a previously live app to the gate", async 
   expect(doc.getElementById("app")).toBeNull();
 });
 
-test("the gate follows the browser language and toggles light/dark theme without leaving the page", async () => {
+test("the gate uses the active language and leaves theme selection to its host", async () => {
   const { doc, root } = viewDom();
   setLocale("en");
-  setTheme("light");
+  setTheme("dark");
   await act(async () => root.render(createElement(MissingPage)));
   const card = doc.querySelector(".connect-card");
-  const theme = doc.querySelector<HTMLButtonElement>(".connect-theme")!;
-  expect(doc.querySelector(".connect-controls .lang")).toBeNull();
+  expect(card?.querySelector("header button")).toBeNull();
   expect(card?.querySelector("h1")?.textContent).toBe(t("connect.missing.title"));
-  expect(theme.getAttribute("aria-label")).toBe(t("connect.theme.toggle"));
-  await act(async () => theme.click());
   expect(doc.documentElement.dataset.theme).toBe("dark");
-  await act(async () => theme.click());
-  expect(doc.documentElement.dataset.theme).toBe("light");
-  expect(doc.querySelector(".connect-card")).toBe(card);
 });
 
 test("first connection: fingerprint to confirm, then the password, then the host API works end to end", async () => {

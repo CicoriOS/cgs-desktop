@@ -282,7 +282,7 @@ export const settingsEn: Record<keyof typeof settingsZh, string> = {
   "set.row.protectedPaths.d": "The agent never reads or writes these, one per line",
 
   "set.row.autoCompact": "Smart Compact",
-  "set.row.autoCompact.d": "Compact context after a completed turn when model usage reaches its threshold",
+  "set.row.autoCompact.d": "Automatically compact ordinary desktop sessions when context usage, tool calls, or idle reopen reaches the model's policy. Keeps prompts shorter, which may trade prompt-cache hits and full verbatim history for lower token cost; turning this off does not disable core native overflow protection.",
   "set.ui.compactSaveFailed": "Could not save the Smart Compact preference",
   "set.row.memoryBackend": "Memory backend",
   "set.row.memoryBackend.d": "Where memory across sessions is kept",

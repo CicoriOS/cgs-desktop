@@ -102,8 +102,9 @@ input, textarea, select { font: inherit; color: inherit; }
 .provider-quota { display: flex; flex: none; flex-direction: column; gap: 5px; padding: 8px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; line-height: 1.4; }
 .provider-quota .usage-head img { flex: none; width: 15px; height: 15px; object-fit: contain; border-radius: 3px; background: #fff; padding: 1px; }
 .provider-quota .usage-bar:not([data-tone]) > i { background: var(--accent); }
-.sidebar-subscriptions { flex: 0 1 auto; max-height: 21vh; overflow-y: auto; border-top: 1px solid var(--line); padding: 0 14px; color: var(--muted); font-size: 12px; line-height: 1.4; }
-.sidebar-subscriptions > button { position: sticky; top: 0; background: var(--side); padding: 5px 0; }
+.sidebar-subscriptions { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 28px; max-height: 21vh; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.4; }
+.sidebar-subscriptions > button { flex: none; background: transparent; padding: 5px 14px; }
+.sidebar-subscriptions > div { min-height: 0; overflow-y: auto; padding-inline: 14px; }
 .local-quotas .provider-quota { padding: 0 0 5px; gap: 3px; border: 0; }
 .local-quotas .provider-quota button { gap: 5px; min-height: 22px; }
 .local-plan { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 5px; border-radius: 5px; background: var(--active); color: var(--text); }

@@ -1,19 +1,9 @@
 import { type FormEvent, type ReactNode, useState } from "react";
 import { useLocale, useT } from "../i18n";
-import { setTheme, useTheme } from "../ui/theme";
 import type { DeviceMark, RelayConnection, RelayState } from "./connection";
 
 /** Plain shell for every connect page; the logo path follows the deployment base, not a fixed root. */
 export function Page({ children }: { children: ReactNode }) {
-  const t = useT();
-  const locale = useLocale();
-  const theme = useTheme();
-
-  const toggleTheme = () => {
-    const effective = theme === "system" ? document.documentElement.dataset.theme : theme;
-    setTheme(effective === "dark" ? "light" : "dark");
-  };
-
   return (
     <div className="connect-page">
       <main className="connect-card">
@@ -21,11 +11,6 @@ export function Page({ children }: { children: ReactNode }) {
           <div className="connect-brand">
             <img src={`${import.meta.env.BASE_URL}cgs-logo.svg`} alt="" width={24} height={24} />
             <span>CGS Connect</span>
-          </div>
-          <div className="connect-controls">
-            <button type="button" className="connect-theme" title={t("connect.theme.toggle")} aria-label={t("connect.theme.toggle")} onClick={toggleTheme}>
-              <span aria-hidden="true">◐</span>
-            </button>
           </div>
         </header>
         {children}
@@ -50,7 +35,9 @@ export function MissingPage() {
   return <Notice title={t("connect.missing.title")} body={t("connect.missing.body")} />;
 }
 
-function Retry({ relay }: { relay: RelayConnection }) {
+type GateActions = Pick<RelayConnection, "retry" | "takeover" | "password" | "confirm">;
+
+function Retry({ relay }: { relay: GateActions }) {
   const t = useT();
   return (
     <button type="button" className="primary" onClick={() => relay.retry()}>
@@ -119,7 +106,7 @@ function untilText(until: number | undefined, zh: boolean): string {
 }
 
 /** The initial connection and gates that require leaving the session. */
-export function StateScreen({ state, relay }: { state: RelayState; relay: RelayConnection }) {
+export function StateScreen({ state, relay }: { state: RelayState; relay: GateActions }) {
   const t = useT();
   const locale = useLocale();
   switch (state.phase) {

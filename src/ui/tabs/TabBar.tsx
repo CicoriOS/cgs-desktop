@@ -10,6 +10,7 @@ import { Ring, tabRing } from "../ring";
 import { WindowControls } from "../WindowControls";
 import { useT } from "../../i18n";
 import { TabContextMenu } from "../../desktop/ContextMenu";
+import { DeviceStatus } from "../../desktop/DeviceMenu";
 import type { DesktopTabs } from "../../desktop/protocol";
 import type { AppRuntime, TabSession } from "./runtime";
 
@@ -309,6 +310,7 @@ export function TabBar({
           <PlusIcon />
         </button>
       </div>
+      <DeviceStatus />
       {FEATURES.rightPanel && !firstRun && (
         <button type="button" className="icon" title={t("side.toggleRight")} onClick={onToggleRight}>
           <SidebarRightIcon />

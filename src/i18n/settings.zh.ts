@@ -282,7 +282,7 @@ export const settingsZh = {
   "set.row.protectedPaths.d": "智能体不会读写这些路径，每行一个",
 
   "set.row.autoCompact": "智能压缩",
-  "set.row.autoCompact.d": "上下文用量达到模型阈值时，在正常轮次结束后自动压缩",
+  "set.row.autoCompact.d": "普通桌面会话的上下文用量、工具调用次数或闲置重开达到模型策略时自动压缩。可缩短上下文以控制费用，但可能影响提示缓存命中与完整历史细节；关闭后不会禁用核心原生上下文溢出保护。",
   "set.ui.compactSaveFailed": "无法保存智能压缩设置",
   "set.row.memoryBackend": "记忆后端",
   "set.row.memoryBackend.d": "跨会话记忆的存放位置",

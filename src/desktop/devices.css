@@ -1,0 +1,19 @@
+.device-switch { position: relative; flex: 1; min-width: 0; }
+.device-user { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; border-radius: 8px; padding: 4px; margin-left: -4px; }
+.device-user:hover, .device-user[aria-expanded=true], .device-menu button:hover:not(:disabled) { background: var(--hover); }
+.device-user small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--accent); }
+.device-icon { position: relative; display: flex; color: var(--muted); }
+.device-icon svg + svg { position: absolute; top: -3px; right: -5px; background: var(--side); border-radius: 50%; }
+.device-menu { position: absolute; z-index: 40; bottom: calc(100% + 6px); left: -6px; width: 260px; max-height: min(440px, 65vh); padding: 5px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 6px 24px #0002; }
+.device-menu button { width: 100%; padding: 9px; border-radius: 7px; display: flex; gap: 9px; align-items: center; text-align: left; }
+.device-menu button span, .device-status span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.device-menu button:disabled, .device-menu small { color: var(--muted); }
+.device-menu .device-error { color: var(--danger); }
+.device-status { flex: 0 1 auto; min-width: 88px; max-width: 30%; border-radius: 7px; padding: 4px 8px; background: var(--hover); display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.device-status[data-phase=ready] { color: var(--accent); }
+.device-status button { color: var(--accent); white-space: nowrap; }
+.device-gate { width: min(480px, 94vw); padding: 0; border-radius: 14px; border: 1px solid var(--line); color: var(--text); background: var(--surface); }
+.device-gate::backdrop { background: #0005; }
+.device-gate > header { padding: 12px 20px; display: flex; justify-content: space-between; border-bottom: 1px solid var(--line); }
+.device-gate .connect-page { padding: 0; height: auto; }
+.device-gate .connect-card { border: none; box-shadow: none; }

@@ -15,7 +15,7 @@ function storedTheme(): Theme {
   return "system";
 }
 
-let theme = storedTheme();
+let theme: Theme = import.meta.env.MODE === "connect" ? "system" : storedTheme();
 function applyTheme(): void {
   if (typeof document === "undefined") return;
   document.documentElement.dataset.theme = theme === "system" ? (darkScheme?.matches ? "dark" : "light") : theme;

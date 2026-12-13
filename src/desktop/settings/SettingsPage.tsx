@@ -9,7 +9,7 @@ import { cx } from "../../ui/format";
 import { isMobile } from "../../ui/viewport";
 import { WindowControls } from "../../ui/WindowControls";
 import { autoArchiveEnabled, setAutoArchiveEnabled, subscribeAutoArchive } from "../auto-archive";
-import { setSmartCompactEnabled, smartCompactEnabled } from "../smart-compact";
+import { setSmartCompactEnabled, smartCompactEnabled, subscribeSmartCompact } from "../smart-compact";
 import { SettingRow } from "./controls";
 import { AgentsPanel } from "./AgentsPanel";
 import { DevicePanel } from "./DevicePanel";
@@ -42,6 +42,7 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api, p
   const [query, setQuery] = useState("");
   const [values, setValues] = useState(defaultValues);
   const autoArchive = useSyncExternalStore(subscribeAutoArchive, autoArchiveEnabled, autoArchiveEnabled);
+  const smartCompact = useSyncExternalStore(subscribeSmartCompact, smartCompactEnabled, smartCompactEnabled);
   const [navOpen, setNavOpen] = useState(isMobile); // on a narrow screen the list and the page take turns
   const back = useRef<HTMLButtonElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -70,14 +71,15 @@ export function SettingsPage({ onClose, profileUrl: configuredProfileUrl, api, p
   };
   const press = () => actions.notify(t("set.dummy"));
   const renderRow = (row: Row) => <SettingRow key={row.id} row={row}
-    value={row.id === "set.row.autoArchive" ? autoArchive : row.id === "set.row.autoCompact" ? smartCompactEnabled() : values[row.id]}
+    value={row.id === "set.row.autoArchive" ? autoArchive : row.id === "set.row.autoCompact" ? smartCompact : values[row.id]}
     onChange={(v: Value) => {
       if (row.id === "set.row.autoArchive") {
         setAutoArchiveEnabled(v === true);
         return;
       }
       if (row.id === "set.row.autoCompact") {
-        try { setSmartCompactEnabled(v === true); } catch { actions.notify(t("set.ui.compactSaveFailed")); return; }
+        try { setSmartCompactEnabled(v === true); } catch { actions.notify(t("set.ui.compactSaveFailed")); }
+        return;
       }
       setValues((s) => ({ ...s, [row.id]: v }));
     }} onPress={press} />;
